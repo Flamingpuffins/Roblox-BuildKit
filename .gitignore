@@ -27,6 +27,15 @@
 !/skills/
 !/skills/**
 
+# Markdown only, deliberately: docs/ is where a scratch note, an exported PNG or a
+# captured payload gets dropped, and the whitelist above exists to keep exactly that
+# out. Prose is tracked; anything else in here still has to be un-ignored on purpose.
+# Same shape as the plugin/ block above — un-ignoring a directory does NOT re-ignore
+# its contents (the root /* never reached them), so /docs/* has to do that explicitly.
+!/docs/
+/docs/*
+!/docs/*.md
+
 !/images/
 !/images/**
 
