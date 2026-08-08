@@ -1226,6 +1226,10 @@ server.registerTool(
           `${profile.materials.length} materials, wallThickness ${profile.geometry.wallThickness.confidence}, ` +
           `floorToFloor ${profile.geometry.floorToFloor.confidence}.` +
           (persist ? ` Pack saved to ${dir}.` : " Not saved (save:false).") +
+          // Reads the scan couldn't complete. Loud, because a property missing from the
+          // profile is indistinguishable from one that was never set — and apply will
+          // silently leave it alone either way.
+          (profile.source.warnings?.length ? `\nINCOMPLETE: ${profile.source.warnings.join(" | ")}` : "") +
           " Next: write brief.md via rbx_style(save_brief) — the brief is what stops drift; a pack with an empty brief will drift.";
         const content: any[] = [
           { type: "text" as const, text: summary },

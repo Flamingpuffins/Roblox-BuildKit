@@ -60,6 +60,10 @@ export interface ScanResult {
   environment: Record<string, unknown>;
   terrain: { materialsPainted: string[]; hasWater: boolean };
   bbox: [number, number, number];
+  // Reads the scan could not complete (e.g. Lighting.Technology). Surfaced at extract
+  // time: an environment property that silently fails to record also silently fails to
+  // apply, and the agent sees a successful apply over a place that doesn't match.
+  warnings?: string[];
 }
 
 export interface PaletteEntry {
@@ -69,6 +73,11 @@ export interface PaletteEntry {
   partPct: number;
   topMaterials: string[];
   role: "dominant" | "secondary" | "accent";
+  // Area-weighted p90 member-to-centroid deltaE of the cluster (see clusterSpread).
+  // `check` treats a color within paletteDeltaE of this ball as reference-covered —
+  // without the spread, a wide ramp (a grey cluster spanning 25 deltaE) measured
+  // against its own centroid looks off-palette and check-vs-self fires.
+  spread: number;
 }
 
 export interface MaterialEntry {
@@ -124,6 +133,7 @@ export interface Profile {
     sampled: boolean;
     tuples: number;
     stride?: number;
+    warnings?: string[];
   };
   palette: PaletteEntry[];
   materials: MaterialEntry[];
@@ -333,6 +343,7 @@ export function clusterPalette(tuples: ScanTuple[], k: number = PALETTE_K): Pale
       const rgb = labToRgb(c);
       const area = m.reduce((s, i) => s + points[i].area, 0);
       const count = m.reduce((s, i) => s + points[i].count, 0);
+      const spread = clusterSpread(m, points, c);
       const byMat = new Map<string, number>();
       for (const i of m) byMat.set(points[i].material, (byMat.get(points[i].material) ?? 0) + points[i].area);
       const topMaterials = [...byMat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
@@ -343,6 +354,7 @@ export function clusterPalette(tuples: ScanTuple[], k: number = PALETTE_K): Pale
         partPct: totalCount > 0 ? (count / totalCount) * 100 : 0,
         topMaterials,
         role: "secondary" as PaletteEntry["role"],
+        spread: round1(spread),
       };
     })
     .sort((a, b) => b.areaPct - a.areaPct);
@@ -357,6 +369,29 @@ export function clusterPalette(tuples: ScanTuple[], k: number = PALETTE_K): Pale
     areaPct: round1(e.areaPct),
     partPct: round1(e.partPct),
   }));
+}
+
+// Cluster spread: the AREA-WEIGHTED 90th-percentile member distance from the centroid,
+// NOT the max. `check` widens each palette entry's acceptance ball by this, so a max
+// lets one negligible tuple set the tolerance for the whole cluster — measured, a tuple
+// carrying 0.05% of the area took a tight cluster from spread 1.5 to 12.5, an 8x wider
+// ball, with nothing in the profile showing why. Everything else here is area-weighted
+// (decision 0.3); this is the same rule. p90 keeps the ball sized by the colors that
+// actually cover surface, while still absorbing the reference's own range.
+function clusterSpread(members: number[], points: LabPoint[], c: [number, number, number]): number {
+  if (members.length === 0) return 0;
+  const ds = members
+    .map((i) => ({ d: deltaE(points[i].lab, c), w: points[i].area }))
+    .sort((a, b) => a.d - b.d);
+  const total = ds.reduce((s, e) => s + e.w, 0);
+  if (total <= 0) return ds[ds.length - 1].d; // no area anywhere (count-only scan): fall back to max
+  const target = total * 0.9;
+  let acc = 0;
+  for (const e of ds) {
+    acc += e.w;
+    if (acc >= target) return e.d;
+  }
+  return ds[ds.length - 1].d;
 }
 
 function centroid(members: number[], points: LabPoint[]): [number, number, number] {
@@ -621,6 +656,7 @@ export function buildProfile(scan: ScanResult, opts: BuildProfileOptions): Profi
       sampled: scan.sampled,
       tuples: scan.tuples.length,
       stride: scan.stride,
+      warnings: scan.warnings?.length ? scan.warnings : undefined,
     },
     palette: clusterPalette(scan.tuples),
     materials: materialHistogram(scan.tuples),
@@ -689,21 +725,35 @@ const KIND_CLASSES: Record<string, string[]> = {
   stove: ["metal"],
   toilet: ["plastic", "masonry"],
   bathtub: ["plastic", "masonry"],
-  room: ["masonry", "wood"],
-  slab: ["masonry", "wood"],
-  stairs: ["masonry", "wood"],
+  room: ["masonry", "wood", "plastic"],
+  slab: ["masonry", "wood", "plastic"],
+  stairs: ["masonry", "wood", "plastic"],
   prop: [],
 };
+
+// A class must cover at least this much area to outrank a later class. Below it,
+// the material is present but incidental — not what the map is "made of".
+const MIN_CLASS_AREA_PCT = 5;
 
 export function bestMaterialFor(profile: Profile, kind: string): string | undefined {
   const classes = KIND_CLASSES[kind];
   if (!classes || classes.length === 0) return undefined;
+  // Class order is a PREFERENCE gated on materiality, because both pure strategies
+  // are wrong. Pure class-first-hit picked 0.4% Slate over dominant Plastic for
+  // walls. Pure highest-area ignores the class list entirely, which puts Concrete
+  // on a toilet in any concrete-heavy map. So: take the highest-area material in
+  // the first class that actually covers meaningful surface, and only fall through
+  // when it doesn't. materials[] is area-sorted, so the first match within a class
+  // IS that class's max-area material.
   for (const cls of classes) {
     const names = new Set(MATERIAL_CLASSES[cls]);
-    const hit = profile.materials.find((m) => names.has(m.name) && m.areaPct > 0);
-    if (hit) return hit.name;
+    const hit = profile.materials.find((m) => m.areaPct > 0 && names.has(m.name));
+    if (hit && hit.areaPct >= MIN_CLASS_AREA_PCT) return hit.name;
   }
-  return undefined;
+  // No listed class covers meaningful surface — take the highest-area compatible
+  // material of any of them rather than committing to the first class's scraps.
+  const allowed = new Set(classes.flatMap((cls) => MATERIAL_CLASSES[cls] ?? []));
+  return profile.materials.find((m) => m.areaPct > 0 && allowed.has(m.name))?.name;
 }
 
 // Default width/depth (studs) for a size-less room whose height comes from the style.
@@ -817,6 +867,13 @@ export function checkProfile(candidate: Profile, reference: Profile, scan?: Scan
   // can't act on is noise. Paths are optional: gate on drifted AREA, not on having
   // paths (a scan without collectPaths still drifted, and "check says clean" is the
   // worst failure mode this tool has). Without a scan we degrade to palette clusters.
+  // Per-entry coverage: an entry covers a ball of its cluster spread around its
+  // centroid — the reference's own color range. A tuple is off-palette when it sits
+  // beyond the base tolerance OUTSIDE that ball: min over entries of (deltaE - spread)
+  // > paletteDeltaE. Every reference color lies inside its own cluster's ball (spread
+  // is the max member distance), so check-vs-self fires nothing BY CONSTRUCTION —
+  // a flat centroid threshold would flag a wide ramp against its own centroid.
+  const refEntries = reference.palette.map((p) => ({ lab: rgbToLab(p.rgb), spread: p.spread ?? 0 }));
   let offAreaPct = 0;
   let offFinding: Finding | null = null;
   if (scan) {
@@ -825,11 +882,14 @@ export function checkProfile(candidate: Profile, reference: Profile, scan?: Scan
     for (const t of scan.tuples) {
       total += t.area;
       const lab = labOf(t);
-      const dE = Math.min(...refLabs.map((r) => deltaE(lab, r)));
-      if (dE > tol.paletteDeltaE) {
+      let beyond = Infinity;
+      for (const r of refEntries) {
+        beyond = Math.min(beyond, deltaE(lab, r.lab) - r.spread);
+      }
+      if (beyond > tol.paletteDeltaE) {
         offAreaPct += t.area;
         const firstPath = t.paths?.[0];
-        if (firstPath) offenders.push({ path: firstPath, hex: rgbToHex(t.color), dE, area: t.area });
+        if (firstPath) offenders.push({ path: firstPath, hex: rgbToHex(t.color), dE: beyond, area: t.area });
       }
     }
     const pct = total > 0 ? (offAreaPct / total) * 100 : 0;
@@ -838,9 +898,9 @@ export function checkProfile(candidate: Profile, reference: Profile, scan?: Scan
       offFinding = finding(
         "off-palette",
         offenders.length > 0
-          ? `${round1(pct)}% of surface area (${offenders.length} tuples) is off-palette (nearest reference color > ${tol.paletteDeltaE} deltaE). Worst offenders:`
-          : `${round1(pct)}% of surface area is off-palette (nearest reference color > ${tol.paletteDeltaE} deltaE) — re-scan with collectPaths for instance paths`,
-        offenders.length ? offenders.slice(0, 5).map((o) => `${o.path} — ${o.hex} (deltaE ${round1(o.dE)})`) : undefined
+          ? `${round1(pct)}% of surface area (${offenders.length} tuples) is off-palette (nearest reference color cluster is > ${tol.paletteDeltaE} deltaE beyond its spread). Worst offenders:`
+          : `${round1(pct)}% of surface area is off-palette (nearest reference color cluster is > ${tol.paletteDeltaE} deltaE beyond its spread) — re-scan with collectPaths for instance paths`,
+        offenders.length ? offenders.slice(0, 5).map((o) => `${o.path} — ${o.hex} (deltaE ${round1(o.dE)} beyond spread)`) : undefined
       );
       offFinding.severity = pct > 10 ? "high" : pct > 3 ? "medium" : "low";
       findings.push(offFinding);

@@ -4613,8 +4613,22 @@ function handlers.style_scan(args)
 		end
 		return out
 	end
+	-- Reads that failed and therefore are NOT in the profile. Returned to the server so
+	-- extract can surface them, rather than letting an absent property read as "unset".
+	local envWarnings = {}
 	local function serializeEnvironment()
-		local env = { technology = Lighting.Technology.Name }
+		local env = {}
+		-- Technology (Voxel/ShadowMap/Future) is the single highest-impact property in
+		-- the block: Future vs Voxel changes the look more than every other lighting
+		-- value combined. If the read fails we must SAY so — silently omitting it means
+		-- apply never sets it, the new place keeps its default, and the agent sees a
+		-- successful apply over a place that doesn't match the reference.
+		local okTech, tech = pcall(function() return Lighting.Technology end)
+		if okTech and tech then
+			env.technology = tech.Name
+		else
+			envWarnings[#envWarnings + 1] = "Lighting.Technology could not be read — it is NOT in this profile and apply will leave the target's own lighting technology unchanged (Future vs Voxel is the biggest single visual difference)"
+		end
 		local lighting = readProps(Lighting, LIGHT_PROPS)
 		if next(lighting) then env.lighting = lighting end
 		local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
@@ -4774,6 +4788,9 @@ function handlers.style_scan(args)
 		openings = openings,
 		assets = { meshes = meshList, textures = texList, surfaceAppearances = surfList },
 		environment = serializeEnvironment(),
+		-- nil when empty: an empty Lua table is ambiguous over JSON ({} vs []), and a
+		-- missing key is unambiguous.
+		warnings = #envWarnings > 0 and envWarnings or nil,
 		terrain = serializeTerrain(),
 		bbox = bboxMin
 			and { styleRound(bboxMax.X - bboxMin.X), styleRound(bboxMax.Y - bboxMin.Y), styleRound(bboxMax.Z - bboxMin.Z) }
@@ -4828,6 +4845,11 @@ function handlers.style_apply_env(args)
 	recorded("BuildKit style apply", function()
 		if env.technology and type(env.technology) == "string" then
 			setProp(Lighting, "Technology", env.technology, "Technology")
+		else
+			-- Say it at the point of consumption too: the pack not carrying a Technology
+			-- is not the same as the target already matching it, and this is the property
+			-- whose absence is most visible in the result.
+			skipped[#skipped + 1] = "Technology (not recorded in this pack — target keeps its own; re-extract if the reference was Future)"
 		end
 		if type(env.lighting) == "table" then
 			for prop, val in pairs(env.lighting) do setProp(Lighting, prop, val) end

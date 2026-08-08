@@ -284,6 +284,105 @@ describe("checkProfile", () => {
     expect(findings).toEqual([]);
   });
 
+  it("round trip: pack checked against its own scan fires no off-palette (self-consistency)", () => {
+    // The extract->check round trip must be closed: a pack checked against the map
+    // it was extracted from is being compared to itself. Real maps have wide color
+    // ramps whose members sit far from their cluster CENTROID (that's what the
+    // profile stores), so a flat 15-deltaE threshold flags the reference's own
+    // colors as off-palette. Per-entry cluster spread must absorb the ramp.
+    // Fixture = real scan payload (noir map), same data both sides.
+    const p = buildProfile(fixture as unknown as ScanResult, { name: "noir" });
+    const { findings } = checkProfile(p, p, fixture as unknown as ScanResult);
+    expect(findings.filter((f) => f.code === "off-palette")).toEqual([]);
+  });
+
+  it("round trip: a wide grey ramp fires nothing on self-check, and spread is what prevents it", () => {
+    // Deliberately noisy 60-tuple grey ramp + dark/accent pockets (deterministic
+    // PRNG) — k-means spreads it into wide clusters, the exact shape that made
+    // check-vs-self fire. Teeth: zeroing spread must bring the finding BACK. That
+    // beats asserting `spread > N` — the old teeth were a magic number that broke
+    // the moment spread went from max to area-weighted p90, without anything being
+    // wrong. This asserts the mechanism does necessary work, whatever the statistic.
+    let seed = 12345;
+    const rnd = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const tuples: ScanTuple[] = [];
+    for (let i = 0; i < 60; i++) {
+      const g = 30 + rnd() * 75;
+      tuples.push({
+        color: [Math.round(g + (rnd() - 0.5) * 6), Math.round(g + (rnd() - 0.5) * 6), Math.round(g + 5 + (rnd() - 0.5) * 8)],
+        material: "Concrete",
+        shape: "Block",
+        count: Math.round(rnd() * 80),
+        area: Math.round(500 + Math.pow(rnd(), 3) * 120000),
+        sizes: [[10, 10, 10]],
+        transparency: 0,
+        reflectance: 0,
+      });
+    }
+    for (let i = 0; i < 20; i++) {
+      tuples.push({
+        color: [Math.round(10 + rnd() * 10), Math.round(12 + rnd() * 10), Math.round(14 + rnd() * 10)],
+        material: "Plastic", shape: "Block", count: 20, area: 3000, sizes: [[10, 10, 10]], transparency: 0, reflectance: 0,
+      });
+    }
+    for (let i = 0; i < 20; i++) {
+      tuples.push({
+        color: [Math.round(120 + rnd() * 60), Math.round(90 + rnd() * 40), Math.round(40 + rnd() * 30)],
+        material: "Plastic", shape: "Block", count: 20, area: 2000, sizes: [[10, 10, 10]], transparency: 0, reflectance: 0,
+      });
+    }
+    const scan = mkScan({ partCount: 10000, tuples });
+    const prof = buildProfile(scan, { name: "self" });
+    const { findings } = checkProfile(prof, prof, scan);
+    expect(findings.filter((f) => f.code === "off-palette")).toEqual([]); // closure: no self-findings
+
+    // Teeth: same profile with spread stripped must fire, or the closure above is vacuous.
+    const flat = { ...prof, palette: prof.palette.map((e) => ({ ...e, spread: 0 })) };
+    const { findings: flatFindings } = checkProfile(flat, flat, scan);
+    expect(flatFindings.some((f) => f.code === "off-palette")).toBe(true);
+  });
+
+  it("a negligible-area outlier does not inflate a cluster's spread", () => {
+    // spread is area-weighted p90, not max, so one tuple covering 0.05% of the surface
+    // cannot widen the acceptance ball for the whole cluster. With max, this took a
+    // tight cluster from spread 1.5 to 12.5 — an 8x wider ball that silently swallowed
+    // every genuinely off-palette color in the ring, with nothing in the profile
+    // showing why.
+    const tight: ScanTuple[] = [
+      greyWall(10, 50_000, [40, 40, 44]),
+      greyWall(10, 40_000, [44, 44, 48]),
+      greyWall(10, 30_000, [38, 38, 42]),
+    ];
+    const clean = clusterPalette(tight);
+    // 14 deltaE away: under the 15 seed threshold, so it JOINS the cluster rather
+    // than seeding its own — the case where an outlier can do damage.
+    const withOutlier = clusterPalette([...tight, greyWall(10, 60, [70, 64, 60])]);
+    expect(clean).toHaveLength(1);
+    expect(withOutlier).toHaveLength(1);
+    expect(withOutlier[0].spread).toBeLessThan(clean[0].spread + 1);
+  });
+
+  it("still fires off-palette against a reference with wide clusters", () => {
+    // The false-negative guard for spread: absorbing the reference's own color range
+    // must not absorb a genuine intruder. Without this, the self-check fix could be
+    // "made to pass" by widening the ball until nothing ever fires — and "check says
+    // clean" is the worst failure mode this tool has.
+    const ramp: ScanTuple[] = [];
+    for (let v = 20; v <= 120; v += 10) ramp.push(greyWall(10, 1000, [v, v, v + 4]));
+    const ref = buildProfile(mkScan({ partCount: 110, tuples: ramp }), { name: "ref" });
+    expect(ref.palette.some((e) => e.spread > 0)).toBe(true); // the clusters really are wide
+
+    for (const rgb of [[200, 40, 40], [210, 190, 150], [60, 130, 130], [245, 245, 245]] as [number, number, number][]) {
+      const intruder = mkScan({ partCount: 10, tuples: [greyWall(10, 5000, rgb)] });
+      const cand = buildProfile(intruder, { name: "cand" });
+      const { findings } = checkProfile(cand, ref, intruder);
+      expect(findings.some((f) => f.code === "off-palette")).toBe(true);
+    }
+  });
+
   it("fires off-palette with instance paths", () => {
     const ref = officeProfile();
     const scan = officeScan({
@@ -481,6 +580,42 @@ describe("fillSpecFromProfile", () => {
     expect(spec.color).toBeDefined(); // color is palette-agnostic, still fills
     expect(spec.material).toBeUndefined(); // no fabric/wood on the map — fall back to the builder's default
     expect(fills.some((f) => f.startsWith("material"))).toBe(false);
+  });
+
+  it("fills rooms with the dominant compatible material, not a rare class-first one", () => {
+    // Reference: plastic world with a 0.4% Slate scrap (knifecase shape). The old
+    // first-class-first-hit picker returned Slate for a room; the highest-area
+    // compatible material (Plastic, the map's actual walls) must win.
+    const scan = mkScan({
+      tuples: [
+        { color: [162, 161, 164], material: "Plastic", shape: "Block", count: 900, area: 90_000, sizes: [], transparency: 0, reflectance: 0 },
+        { color: [162, 161, 164], material: "Plastic", shape: "Block", count: 300, area: 60_000, sizes: [], transparency: 0, reflectance: 0 },
+        { color: [162, 161, 164], material: "Slate", shape: "Block", count: 5, area: 400, sizes: [], transparency: 0, reflectance: 0 },
+        { color: [162, 161, 164], material: "Wood", shape: "Block", count: 5, area: 120, sizes: [], transparency: 0, reflectance: 0 },
+      ],
+    });
+    const p = buildProfile(scan, { name: "plastic-world" });
+    const { spec, fills } = fillSpecFromProfile({ kind: "room", center: [0, 0, 0] }, p);
+    expect(spec.material).toBe("Plastic");
+    expect(fills.some((f) => f === "material Plastic")).toBe(true);
+  });
+
+  it("keeps class priority when the preferred class covers meaningful area", () => {
+    // The other half of the picker. Fixing "0.4% Slate beat dominant Plastic" by
+    // taking pure highest-area across ALL compatible classes overshoots: it drops
+    // class preference entirely, so a concrete-heavy map hands a toilet Concrete.
+    // Class order is a preference GATED on materiality, not a tiebreak.
+    const scan = mkScan({
+      tuples: [
+        { color: [120, 120, 120], material: "Concrete", shape: "Block", count: 900, area: 200_000, sizes: [], transparency: 0, reflectance: 0 },
+        { color: [240, 240, 240], material: "SmoothPlastic", shape: "Block", count: 60, area: 20_000, sizes: [], transparency: 0, reflectance: 0 },
+      ],
+    });
+    const p = buildProfile(scan, { name: "concrete-world" });
+    // toilet prefers [plastic, masonry]; SmoothPlastic is ~9% area, over the gate.
+    expect(fillSpecFromProfile({ kind: "toilet", center: [0, 0, 0] }, p).spec.material).toBe("SmoothPlastic");
+    // room prefers [masonry, ...]; Concrete dominates, so it stays masonry.
+    expect(fillSpecFromProfile({ kind: "room", center: [0, 0, 0] }, p).spec.material).toBe("Concrete");
   });
 
   it("fills room wall thickness + height only at high confidence", () => {
