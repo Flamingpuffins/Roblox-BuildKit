@@ -3097,6 +3097,23 @@ function handlers.frame_dir_coords(args)
 	}
 end
 
+-- Place the camera at an absolute position looking at a point (style-pack interior
+-- shots: eye-level inside a room). Forces CameraType=Scriptable like frame, so the
+-- caller must pair it with save_camera/restore_camera.
+function handlers.set_camera(args)
+	local cam = camera()
+	local p = args.pos and #args.pos == 3 and Vector3.new(args.pos[1], args.pos[2], args.pos[3])
+	if p then
+		if args.look and #args.look == 3 then
+			cam.CFrame = CFrame.lookAt(p, Vector3.new(args.look[1], args.look[2], args.look[3]))
+			cam.Focus = CFrame.new(Vector3.new(args.look[1], args.look[2], args.look[3]))
+		else
+			cam.CFrame = CFrame.new(p)
+		end
+	end
+	return { pos = { cam.CFrame.Position.X, cam.CFrame.Position.Y, cam.CFrame.Position.Z } }
+end
+
 -- Edit an existing target in place (so build -> see -> fix needs no raw Luau).
 function handlers.edit(args)
 	local inst = findInst(args.target)
@@ -4473,6 +4490,385 @@ function handlers.optimize(args)
 		unanchored = unanchored, preciseMeshes = #precise, streamingEnabled = streaming,
 		warnings = warnings, fixedCollisionFidelity = fixed,
 	}
+end
+
+-- rbx_style(extract): distill a reference map into raw tallies for src/style.ts.
+-- Decision 0.1/0.2: the plugin ONLY walks the scene and collapses parts into tuples
+-- keyed on (color, material, shape) — no percentages, no clustering, no mode-finding.
+-- All statistics live in the pure-TS layer where vitest can reach it. A 20k-part map
+-- collapses to a few hundred tuples here, so the bridge payload stays small.
+local function styleRound(v, d)
+	return math.round(v * 10 ^ (d or 1)) / 10 ^ (d or 1)
+end
+function handlers.style_scan(args)
+	args = args or {}
+	local root = findInst(args.target) or workspace
+	local descendants = root:GetDescendants()
+	local n = #descendants
+	local sampleLimit = args.sampleLimit or 60000
+	local sampled = n > sampleLimit
+	local stride = sampled and math.max(1, math.ceil(n / sampleLimit)) or 1
+	local collectPaths = args.collectPaths or false
+
+	local tuples = {}
+	local tupleIndex = {}
+	local scannedParts = 0
+	local partCount = 0
+
+	-- Slab candidates for the wall/floor heuristics (decision 0.4): Blocks whose
+	-- max/min size >= 4. Cap at 4000 — the modes are stable well before that.
+	local slabs = {}
+	local slabCount = 0
+	local SLAB_CAP = 4000
+	local function maybeSlab(d)
+		if slabCount >= SLAB_CAP then return end
+		local s = d.Size
+		local mx = math.max(s.X, s.Y, s.Z)
+		local mn = math.min(s.X, s.Y, s.Z)
+		if mn <= 0.001 or mx / mn < 4 then return end
+		slabCount += 1
+		slabs[slabCount] = {
+			minDim = styleRound(mn),
+			isVertical = s.Y > mn * 3,
+			centerY = styleRound(d.Position.Y),
+			footprintArea = styleRound(s.X * s.Z),
+		}
+	end
+
+	-- Assets: reusable kit — MeshId / texture ids / SurfaceAppearance ColorMaps.
+	local meshList, meshMap = {}, {}
+	local texList, texMap = {}, {}
+	local surfList, surfMap = {}, {}
+	local function bumpMesh(id)
+		local e = meshMap[id]
+		if not e then
+			e = { id = id, uses = 0 }
+			meshMap[id] = e
+			meshList[#meshList + 1] = e
+		end
+		e.uses += 1
+	end
+	local function bumpTexture(tex, id)
+		local e = texMap[id]
+		if not e then
+			e = { id = id, uses = 0 }
+			if tex:IsA("Texture") then
+				local okU, u = pcall(function() return tex.StudsPerTileU end)
+				local okV, v = pcall(function() return tex.StudsPerTileV end)
+				if okU and type(u) == "number" then e.studsPerTileU = styleRound(u, 2) end
+				if okV and type(v) == "number" then e.studsPerTileV = styleRound(v, 2) end
+			end
+			texMap[id] = e
+			texList[#texList + 1] = e
+		end
+		e.uses += 1
+	end
+	local function bumpSurface(id)
+		local e = surfMap[id]
+		if not e then
+			e = { colorMap = id, uses = 0 }
+			surfMap[id] = e
+			surfList[#surfList + 1] = e
+		end
+		e.uses += 1
+	end
+
+	-- Environment: Lighting + children, serialized for VERBATIM re-apply (C.1).
+	local LIGHT_PROPS = {
+		"ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "ExposureCompensation",
+		"FogEnd", "FogColor", "GeographicLatitude", "EnvironmentDiffuseScale", "EnvironmentSpecularScale",
+	}
+	local ATMO_PROPS = { "Density", "Offset", "Color", "Decay", "Glare", "Haze" }
+	local SKY_PROPS = {
+		"SkyboxUp", "SkyboxDown", "SkyboxLeft", "SkyboxRight", "SkyboxBack", "SkyboxFront",
+		"StarCount", "SunAngularSize", "MoonAngularSize", "SunTextureId", "MoonTextureId",
+	}
+	local EFFECT_PROPS = {
+		ColorCorrectionEffect = { "Saturation", "Contrast", "Brightness", "TintColor" },
+		BloomEffect = { "Intensity", "Size", "Threshold" },
+		BlurEffect = { "Size" },
+		SunRaysEffect = { "Intensity", "Spread" },
+		DepthOfFieldEffect = { "FocusDistance", "InFocusRadius", "FarIntensity", "NearIntensity", "FarBlurRadius", "NearBlurRadius" },
+	}
+	local function ser(v)
+		local t = typeof(v)
+		if t == "number" then
+			return styleRound(v, 3)
+		elseif t == "boolean" or t == "string" then
+			return v
+		elseif t == "Color3" then
+			return { math.round(v.R * 255), math.round(v.G * 255), math.round(v.B * 255) }
+		elseif t == "Vector3" then
+			return { styleRound(v.X, 2), styleRound(v.Y, 2), styleRound(v.Z, 2) }
+		elseif t == "EnumItem" then
+			return v.Name
+		end
+		return tostring(v)
+	end
+	local function readProps(inst, props)
+		local out = {}
+		for _, p in ipairs(props) do
+			local ok, v = pcall(function() return inst[p] end)
+			if ok then out[p] = ser(v) end
+		end
+		return out
+	end
+	local function serializeEnvironment()
+		local env = { technology = Lighting.Technology.Name }
+		local lighting = readProps(Lighting, LIGHT_PROPS)
+		if next(lighting) then env.lighting = lighting end
+		local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+		if atmo then
+			local a = readProps(atmo, ATMO_PROPS)
+			if next(a) then env.atmosphere = a end
+		end
+		local sky = Lighting:FindFirstChildOfClass("Sky")
+		if sky then
+			local s = readProps(sky, SKY_PROPS)
+			if next(s) then env.sky = s end
+		end
+		local effects = {}
+		for _, e in ipairs(Lighting:GetChildren()) do
+			local props = EFFECT_PROPS[e.ClassName]
+			if props then
+				local pr = readProps(e, props)
+				if next(pr) then effects[#effects + 1] = { class = e.ClassName, props = pr } end
+			end
+		end
+		if #effects > 0 then env.effects = effects end
+		return env
+	end
+
+	-- Terrain: coarse material read — sample the cell grid with a stride so a huge
+	-- region never triggers a full voxel dump (GetCells on a region returns every
+	-- cell in it, so sub-regions + stride keep both memory and latency bounded).
+	local function serializeTerrain()
+		local terrain = workspace:FindFirstChildOfClass("Terrain")
+		if not terrain then return { materialsPainted = {}, hasWater = false } end
+		local okR, region = pcall(function() return terrain.MaxExtents end)
+		if not okR or typeof(region) ~= "Region3int16" then return { materialsPainted = {}, hasWater = false } end
+		local mn, mx = region.Min, region.Max
+		local sx, sy, sz = mx.X - mn.X + 1, mx.Y - mn.Y + 1, mx.Z - mn.Z + 1
+		if sx <= 0 or sy <= 0 or sz <= 0 then return { materialsPainted = {}, hasWater = false } end
+		local XS, YS, ZS = 8, 2, 8
+		local gx = math.max(1, math.ceil(sx / 128))
+		local gy = math.max(1, math.ceil(sy / 32))
+		local gz = math.max(1, math.ceil(sz / 128))
+		local calls = math.ceil(sx / gx) * math.ceil(sy / gy) * math.ceil(sz / gz)
+		if calls > 512 then
+			local f = math.sqrt(calls / 512)
+			gx = math.max(1, math.ceil(gx * f))
+			gz = math.max(1, math.ceil(gz * f))
+		end
+		local counts, hasWater = {}, false
+		-- Air/Empty may not exist in every stdlib build; resolve them once, pcall-guarded.
+		local skipMats = {}
+		for _, matName in ipairs({ "Air", "Empty" }) do
+			local okV, v = pcall(function() return Enum.CellMaterial[matName] end)
+			if okV and v then skipMats[v] = true end
+		end
+		for x = mn.X, mx.X, gx do
+			for y = mn.Y, mx.Y, gy do
+				for z = mn.Z, mx.Z, gz do
+					local reg = Region3int16.new(
+						Vector3int16.new(x, y, z),
+						Vector3int16.new(math.min(x + XS - 1, mx.X), math.min(y + YS - 1, mx.Y), math.min(z + ZS - 1, mx.Z))
+					)
+					local okC, cells = pcall(function() return terrain:GetCells(reg) end)
+					if okC and cells then
+						for _, m in ipairs(cells) do
+							if not skipMats[m] then
+								if m == Enum.CellMaterial.Water then
+									hasWater = true
+								else
+									counts[m.Name] = (counts[m.Name] or 0) + 1
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		local mats = {}
+		for name in pairs(counts) do mats[#mats + 1] = name end
+		table.sort(mats)
+		return { materialsPainted = mats, hasWater = hasWater }
+	end
+
+	local bboxMin, bboxMax
+	local openings = {}
+	for i = 1, n, stride do
+		local d = descendants[i]
+		if d:IsA("BasePart") and not d:IsA("Terrain") then
+			scannedParts += 1
+			local c = d.Position
+			local hs = d.Size / 2
+			local lo = Vector3.new(c.X - hs.X, c.Y - hs.Y, c.Z - hs.Z)
+			local hi = Vector3.new(c.X + hs.X, c.Y + hs.Y, c.Z + hs.Z)
+			if not bboxMin then
+				bboxMin, bboxMax = lo, hi
+			else
+				bboxMin = Vector3.new(math.min(bboxMin.X, lo.X), math.min(bboxMin.Y, lo.Y), math.min(bboxMin.Z, lo.Z))
+				bboxMax = Vector3.new(math.max(bboxMax.X, hi.X), math.max(bboxMax.Y, hi.Y), math.max(bboxMax.Z, hi.Z))
+			end
+			local shape = d.ClassName
+			if shape == "Part" then shape = d.Shape.Name end
+			local sz = d.Size
+			local area = 2 * (sz.X * sz.Y + sz.Y * sz.Z + sz.X * sz.Z)
+			local partCol = d.Color
+			local r, g, b = math.round(partCol.R * 255), math.round(partCol.G * 255), math.round(partCol.B * 255)
+			local mat = d.Material.Name
+			local key = string.format("%d,%d,%d|%s|%s", r, g, b, mat, shape)
+			local t = tupleIndex[key]
+			if not t then
+				t = { color = { r, g, b }, material = mat, shape = shape, count = 0, area = 0, sizes = {}, transparency = 0, reflectance = 0 }
+				tupleIndex[key] = t
+				tuples[#tuples + 1] = t
+			end
+			t.count += 1
+			t.area += area
+			t.transparency += d.Transparency
+			local okRefl, refl = pcall(function() return d.Reflectance end)
+			if okRefl then t.reflectance += refl end
+			if #t.sizes < 20 then t.sizes[#t.sizes + 1] = { styleRound(sz.X), styleRound(sz.Y), styleRound(sz.Z) } end
+			if collectPaths and t.paths == nil then t.paths = {} end
+			if collectPaths and #t.paths < 20 then t.paths[#t.paths + 1] = d:GetFullName() end
+			if shape == "Block" then maybeSlab(d) end
+			if shape == "MeshPart" then
+				local okM, mid = pcall(function() return d.MeshId end)
+				if okM and mid and mid ~= "" then bumpMesh(mid) end
+			end
+			local nameLower = d.Name:lower()
+			if string.find(nameLower, "door", 1, true) or string.find(nameLower, "window", 1, true)
+				or string.find(nameLower, "frame", 1, true) or string.find(nameLower, "opening", 1, true) then
+				openings[#openings + 1] = { name = d.Name, size = { styleRound(sz.X), styleRound(sz.Y), styleRound(sz.Z) } }
+			end
+			if shape == "MeshPart" or shape == "Wedge" or shape == "Block" or shape == "Ball" or shape == "Cylinder" then
+				for _, ch in ipairs(d:GetChildren()) do
+					if ch:IsA("Texture") or ch:IsA("Decal") then
+						local okT, tid = pcall(function() return ch.Texture end)
+						if okT and tid and tid ~= "" then bumpTexture(ch, tid) end
+					elseif ch:IsA("SurfaceAppearance") then
+						local okS, sid = pcall(function() return ch.ColorMap end)
+						if okS and sid and sid ~= "" then bumpSurface(sid) end
+					end
+				end
+			end
+		end
+	end
+	partCount = sampled and scannedParts * stride or scannedParts
+	for _, t in ipairs(tuples) do
+		t.area = styleRound(t.area)
+		t.transparency = styleRound(t.transparency, 3)
+		t.reflectance = styleRound(t.reflectance, 3)
+	end
+	return {
+		place = game.Name,
+		target = root:GetFullName(),
+		partCount = partCount,
+		scannedParts = scannedParts,
+		sampled = sampled,
+		stride = sampled and stride or nil,
+		tuples = tuples,
+		slabs = slabs,
+		openings = openings,
+		assets = { meshes = meshList, textures = texList, surfaceAppearances = surfList },
+		environment = serializeEnvironment(),
+		terrain = serializeTerrain(),
+		bbox = bboxMin
+			and { styleRound(bboxMax.X - bboxMin.X), styleRound(bboxMax.Y - bboxMin.Y), styleRound(bboxMax.Z - bboxMin.Z) }
+			or { 0, 0, 0 },
+	}
+end
+
+-- rbx_style(apply): push a pack's environment snapshot onto the current place,
+-- VERBATIM (C.1). One undo step; find-or-create Atmosphere/Sky/effects; every
+-- property assignment is pcall-guarded so a profile from a NEWER Studio that names
+-- a property this client lacks is reported, never silently dropped.
+local function envValueOf(propType, val)
+	if propType == "Color3" and type(val) == "table" and #val == 3 then
+		return Color3.fromRGB(val[1], val[2], val[3])
+	elseif propType == "Vector3" and type(val) == "table" and #val == 3 then
+		return Vector3.new(val[1], val[2], val[3])
+	elseif propType == "number" and type(val) == "number" then
+		return val
+	elseif propType == "boolean" and type(val) == "boolean" then
+		return val
+	elseif propType == "string" and type(val) == "string" then
+		return val
+	end
+	return nil
+end
+function handlers.style_apply_env(args)
+	args = args or {}
+	local env = args.profile and args.profile.environment
+	if type(env) ~= "table" then
+		return { applied = 0, skipped = { "no environment block in profile" } }
+	end
+	local applied, skipped = 0, {}
+	local function setProp(inst, prop, val, enumName)
+		local cur = inst[prop]
+		local ok
+		if enumName then
+			ok = pcall(function() inst[prop] = Enum[enumName][val] end)
+		else
+			local converted = envValueOf(typeof(cur), val)
+			if converted == nil then
+				ok = false
+			else
+				ok = pcall(function() inst[prop] = converted end)
+			end
+		end
+		if ok then
+			applied += 1
+		else
+			skipped[#skipped + 1] = prop .. " (unsupported/unsettable)"
+		end
+	end
+	recorded("BuildKit style apply", function()
+		if env.technology and type(env.technology) == "string" then
+			setProp(Lighting, "Technology", env.technology, "Technology")
+		end
+		if type(env.lighting) == "table" then
+			for prop, val in pairs(env.lighting) do setProp(Lighting, prop, val) end
+		end
+		if type(env.atmosphere) == "table" then
+			local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+			if not atmo then
+				atmo = Instance.new("Atmosphere")
+				atmo.Parent = Lighting
+			end
+			for prop, val in pairs(env.atmosphere) do setProp(atmo, prop, val) end
+		end
+		if type(env.sky) == "table" then
+			local sky = Lighting:FindFirstChildOfClass("Sky")
+			if not sky then
+				sky = Instance.new("Sky")
+				sky.Parent = Lighting
+			end
+			for prop, val in pairs(env.sky) do setProp(sky, prop, val) end
+		end
+		if type(env.effects) == "table" then
+			for _, e in ipairs(env.effects) do
+				if type(e) == "table" and type(e.class) == "string" then
+					local inst = Lighting:FindFirstChildOfClass(e.class)
+					if not inst then
+						local okC, created = pcall(function() return Instance.new(e.class) end)
+						if not okC or not created then
+							skipped[#skipped + 1] = e.class .. " (class not available)"
+							continue
+						end
+						inst = created
+						inst.Parent = Lighting
+					end
+					if type(e.props) == "table" then
+						for prop, val in pairs(e.props) do setProp(inst, prop, val) end
+					end
+				end
+			end
+		end
+	end)
+	return { applied = applied, skipped = skipped }
 end
 
 -- Isolate: hide every BasePart not under `target` by Transparency=1 (NOT

@@ -31,6 +31,16 @@ describe("BUILD_SPEC (shared by rbx_build and rbx_batch)", () => {
     expect(r.success).toBe(false);
   });
 
+  it("accepts furniture without size (plugin auto-sizes; docs say size is optional for those)", () => {
+    const r = BUILD_SPEC.safeParse({ kind: "chair", center: [0, 0, 0] });
+    expect(r.success).toBe(true);
+  });
+
+  it("accepts the style-pack accent flag", () => {
+    const r = BUILD_SPEC.safeParse({ kind: "slab", center: [0, 0, 0], size: [1, 2, 3], accent: true });
+    expect(r.success).toBe(true);
+  });
+
   it("rejects a missing center", () => {
     const r = BUILD_SPEC.safeParse({ kind: "slab", size: [1, 2, 3] });
     expect(r.success).toBe(false);
@@ -74,5 +84,41 @@ describe("validateBatchOps", () => {
   it("rejects a malformed size in a build op", () => {
     const ops = [{ action: "build" as const, args: { kind: "slab", center: [0, 0, 0], size: [1, 2] } }];
     expect(() => validateBatchOps(ops as any)).toThrow(/op 1 \(build\)/);
+  });
+
+  it("rejects a size-less room/slab/stairs op with a clear message", () => {
+    const ops = [{ action: "build" as const, args: { kind: "room", center: [0, 0, 0] } }];
+    expect(() => validateBatchOps(ops as any)).toThrow(/needs size/);
+  });
+
+  it("fills omitted fields from an active style profile", () => {
+    const style = {
+      name: "office",
+      profile: {
+        schema: 1,
+        name: "office",
+        created: "",
+        source: { place: "P", target: "w", partsScanned: 1, sampled: false, tuples: 1 },
+        palette: [{ rgb: [45, 45, 50], hex: "#2d2d32", areaPct: 100, partPct: 100, topMaterials: ["Concrete"], role: "dominant" as const }],
+        materials: [{ name: "Concrete", areaPct: 100, partPct: 100 }],
+        surface: { neonAreaPct: 0, glassAreaPct: 0, transparentPartPct: 0, meanReflectance: 0 },
+        assets: { meshes: [], textures: [], surfaceAppearances: [] },
+        environment: {},
+        terrain: { materialsPainted: [], hasWater: false },
+        geometry: {
+          partCount: 1,
+          shapeMix: { Block: 100 },
+          sizeQuantiles: { p10: [1, 1, 1], p50: [1, 1, 1], p90: [1, 1, 1] },
+          wallThickness: { modes: [1.6], confidence: "high" as const },
+          floorToFloor: { values: [14], mode: 14, confidence: "high" as const },
+          openings: { door: [], window: [], confidence: "none" as const },
+          density: { partsPer100Studs3: 1, bboxStuds: [10, 10, 10] },
+        },
+        tolerance: { paletteDeltaE: 15, minMaterialAreaPct: 1, densityLowRatio: 0.5, densityHighRatio: 2 },
+      },
+    };
+    const ops = [{ action: "build" as const, args: { kind: "slab", center: [0, 0, 0], size: [10, 1, 10] } }];
+    const [out] = validateBatchOps(ops as any, style);
+    expect((out.args as any).color).toEqual([45, 45, 50]);
   });
 });

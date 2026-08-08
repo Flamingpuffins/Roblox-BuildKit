@@ -15,6 +15,25 @@ import { Bridge } from "./bridge.js";
 import { captureWindow } from "./capture.js";
 import { guiNode, normalizeGuiSpec, THEME_NAMES } from "./gui.js";
 import { mapFile, classOf } from "./sync.js";
+import {
+  buildProfile,
+  checkProfile,
+  fillSpecFromProfile,
+  type Profile,
+  type ScanResult,
+} from "./style.js";
+import {
+  addShots,
+  listPacks,
+  loadPack,
+  packDir,
+  recordShot,
+  saveBrief,
+  savePack,
+  shotPath,
+  slugify,
+  type Pack,
+} from "./styles.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CAPTURE_PS1 = path.resolve(__dirname, "..", "scripts", "capture.ps1");
@@ -110,7 +129,7 @@ server.registerTool(
       }
       saved = await bridge.sendCommand("save_camera");
       const framed = await bridge.sendCommand("frame", { target: a.target, view: a.view ?? "iso", zoom: a.zoom ?? 1.1 });
-      const b64 = await captureWindow(CAPTURE_PS1, saved?.viewport);
+      const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
       const tags = `${a.isolate ? " [isolated]" : ""}${a.annotate ? " [annotated]" : ""}${a.contrast ? " [contrast]" : ""}`;
       return imageResult(b64, `framed ${a.target ?? "workspace"} view=${a.view ?? "iso"} size=${JSON.stringify(framed?.size)}${tags}`);
     } catch (e) {
@@ -160,7 +179,7 @@ server.registerTool(
         );
       }
       await bridge.sendCommand("frame", { target: a.target, view: "top", zoom: a.zoom ?? 1.05 });
-      const b64 = await captureWindow(CAPTURE_PS1, saved?.viewport);
+      const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
       return imageResult(b64, `floor plan of ${a.target} (hid ${cut?.hiddenCount} parts above y=${a.ceilingY})`);
     } catch (e) {
       return errResult(e);
@@ -233,7 +252,7 @@ server.registerTool(
       for (const s of shots) {
         try {
           await bridge.sendCommand("frame_dir", { target: a.target, azimuth: s.az, elevation: s.el, zoom }, FRAME_MS);
-          const b64 = await captureWindow(CAPTURE_PS1, saved?.viewport);
+          const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
           content.push({ type: "text" as const, text: `--- ${s.label} ---` });
           content.push({ type: "image" as const, data: b64, mimeType: "image/png" });
         } catch (e) {
@@ -352,7 +371,11 @@ export const BUILD_SPEC = z
     mattressColor: z.array(z.number()).length(3).optional().describe("bed: [r,g,b] mattress color."),
     name: z.string().optional(),
     center: z.array(z.number()).length(3).describe("[x,y,z] center of the volume (prop: the origin parts offset from)."),
-    size: z.array(z.number()).length(3).optional().describe("[width,height,depth]. Required for all kinds except 'prop' (which uses per-part sizes)."),
+    size: z
+      .array(z.number())
+      .length(3)
+      .optional()
+      .describe("[width,height,depth]. Required for kinds without a default size (room/slab/stairs); furniture auto-sizes to real proportions when omitted, and an active style pack fills room height/thickness."),
     thickness: z.number().optional().describe("Wall/slab thickness (cabinet: carcass panel thickness, default 0.4)."),
     material: z.string().optional().describe("Roblox Material enum name, e.g. Brick, Concrete, WoodPlanks."),
     color: z.array(z.number()).length(3).optional().describe("[r,g,b] 0-255."),
@@ -372,6 +395,7 @@ export const BUILD_SPEC = z
       .enum(["victorian", "midcentury", "rustic", "modern", "artdeco"])
       .optional()
       .describe("era/style preset — bundles color/material/style/hardware (your explicit fields still win)."),
+    accent: z.boolean().optional().describe("style packs: use the reference's ACCENT palette entry instead of its dominant one for `color`."),
     weather: z.boolean().optional().describe("subtle per-part color variation so surfaces aren't dead-flat uniform."),
     csg: z.boolean().optional().describe("union the static carcass into one smooth shell via CSG (drawers/doors/sink stay separate; guarded — falls back to parts on any failure)."),
     plinth: z.boolean().optional().describe("dresser/case goods: add a 2-tier plinth base."),
@@ -415,6 +439,44 @@ export const BUILD_SPEC = z
   })
   .passthrough();
 
+// --- style packs -----------------------------------------------------------
+// C.2 — server-side build defaults. The active profile is held here (set by
+// rbx_style mode:'use'/'apply'); rbx_build/rbx_batch fill ONLY omitted fields from
+// it before the spec goes over the bridge. Explicit user values always win.
+let activeStyle: { name: string; profile: Profile } | null = null;
+
+// Kinds with no default size in the plugin (prepSpec DEFAULT_SIZE) — a size-less
+// spec of these kinds is a hard error unless the style filled one.
+const REQUIRES_SIZE = new Set(["room", "slab", "stairs"]);
+
+// Resolve the style for a build: explicit `style` arg (pack name) wins over the
+// session default. Returns null when no usable profile.
+async function styleForBuild(style?: string): Promise<{ name: string; profile: Profile } | null> {
+  if (style && style !== "active") {
+    const pack = await loadPack(style);
+    if (!pack.profile) {
+      throw new Error(`pack "${style}" has no profile (shots-only) — cannot fill build defaults`);
+    }
+    return { name: pack.name, profile: pack.profile };
+  }
+  return activeStyle;
+}
+
+// Apply the style fill + the size-requirement check shared by rbx_build and rbx_batch.
+function buildSpecWithStyle(
+  spec: Record<string, unknown>,
+  style: { name: string; profile: Profile } | null,
+  ctx: string
+): { spec: Record<string, unknown>; fills: string[] } {
+  const { spec: filled, fills } = style ? fillSpecFromProfile(spec, style.profile) : { spec, fills: [] };
+  const kind = String(spec.kind ?? "");
+  if (REQUIRES_SIZE.has(kind) && !filled.size) {
+    const why = style ? `(the style "${style.name}" couldn't fill it — no high-confidence floor-to-floor)` : "(no active style)";
+    throw new Error(`${ctx}: kind "${kind}" needs size: [w,h,d] ${why}`);
+  }
+  return { spec: filled, fills };
+}
+
 server.registerTool(
   "rbx_build",
   {
@@ -429,16 +491,21 @@ server.registerTool(
       "get real pull-out drawers and swing-out doors driven by a ProximityPrompt controller Script; chair/sofa/armchair get a sit-on Seat. " +
       "`csg:true` unions the static shell into one smooth solid (moving parts stay separate), and inside a prop any part marked `negate:true` is SUBTRACTED first — that's how you get " +
       "genuinely hollow mugs/bowls. CSG output is a final bake, no longer parametric. " +
+      "With an active style pack (`rbx_style use <name>`), OMITTED fields are filled from the pack's palette/materials/proportions — explicit values always win, and each fill is reported back. " +
       "\n\nReturns the model name and part count. Verify with rbx_qa, then capture (rbx_frame + the official screen_capture). Per-kind options are documented on the fields below.",
     inputSchema: {
       spec: BUILD_SPEC,
+      style: z.string().optional().describe("Pack name to fill defaults from for THIS build only ('active' = the session default). Explicit spec fields always win."),
     },
   },
   async (a) => {
     try {
       // a.spec is validated against BUILD_SPEC by the MCP SDK before we get here, so
       // kind is guaranteed present — no need for the old kindless-spec check.
-      return textResult(await bridge.sendCommand("build", a.spec, 60_000));
+      const style = await styleForBuild(a.style);
+      const { spec, fills } = buildSpecWithStyle(a.spec as unknown as Record<string, unknown>, style, "rbx_build");
+      const res = await bridge.sendCommand("build", spec, 60_000);
+      return textResult({ ...res, styleFills: fills.length ? fills : undefined });
     } catch (e) {
       return errResult(e);
     }
@@ -497,7 +564,7 @@ server.registerTool(
     try {
       const spec = normalizeGuiSpec(a as any);
       const res = await bridge.sendCommand("build_gui", spec, 60_000);
-      const b64 = await captureWindow(CAPTURE_PS1, res?.viewport);
+      const { base64: b64 } = await captureWindow(CAPTURE_PS1, res?.viewport);
       return imageResult(
         b64,
         `built GUI "${res?.name}" theme=${spec.themeName} enabled=${res?.enabled} (real in StarterGui, edit-preview in CoreGui). ` +
@@ -527,7 +594,7 @@ server.registerTool(
     try {
       const res = await bridge.sendCommand("gui_preview", { name: a.name, mode: a.mode });
       if (a.mode === "on") {
-        const b64 = await captureWindow(CAPTURE_PS1, res?.viewport);
+        const { base64: b64 } = await captureWindow(CAPTURE_PS1, res?.viewport);
         return imageResult(b64, `preview ON for "${a.name}"`);
       }
       return textResult({ name: a.name, preview: "off", cleared: res?.cleared ?? 0 });
@@ -675,7 +742,8 @@ server.registerTool(
 // throwing a cryptic error (or worse, silently building wrong geometry through the
 // plugin's clamped-size fallback). Exported for the test suite.
 export function validateBatchOps(
-  ops: { action: "build" | "edit"; args: Record<string, unknown> }[]
+  ops: { action: "build" | "edit"; args: Record<string, unknown> }[],
+  style?: { name: string; profile: Profile } | null
 ): { action: "build" | "edit"; args: unknown }[] {
   return ops.map((op, i) => {
     if (op.action === "build") {
@@ -687,7 +755,10 @@ export function validateBatchOps(
             `Each build op is {action:'build',args:{kind:'chair',center:[x,y,z],size:[w,h,d]}}.`
         );
       }
-      return { action: "build" as const, args: spec.data };
+      // Style fill happens HERE (not in the handler) so a batch gets the same
+      // defaults as a single build — otherwise batch output drifts from rbx_build.
+      const { spec: filled } = buildSpecWithStyle(spec.data as unknown as Record<string, unknown>, style ?? null, `rbx_batch op ${i + 1} (build)`);
+      return { action: "build" as const, args: filled };
     }
     return op;
   });
@@ -710,11 +781,13 @@ server.registerTool(
           })
         )
         .describe("Ordered ops, run in one ChangeHistory recording."),
+      style: z.string().optional().describe("Pack name to fill omitted build fields from ('active' = the session default). Explicit fields always win."),
     },
   },
   async (a) => {
     try {
-      const validated = validateBatchOps(a.ops);
+      const style = await styleForBuild(a.style);
+      const validated = validateBatchOps(a.ops, style);
       return textResult(await bridge.sendCommand("batch", { ops: validated }, 120_000));
     } catch (e) {
       return errResult(e);
@@ -1101,6 +1174,212 @@ server.registerTool(
   }
 );
 
+// --- style packs: extract / persist / apply / check -------------------------
+// A style pack = profile.json (numbers) + shots/*.png (vibe) + brief.md (judgment).
+// All three layers matter; ship all three or the feature doesn't work (§plan 0).
+const KIND_RANK: Record<string, number> = { exterior: 0, interior: 1 };
+server.registerTool(
+  "rbx_style",
+  {
+    title: "Style packs (extract / use / check)",
+    description:
+      "Distill an existing map into a reusable STYLE PACK, then build new maps that look like it. A pack has three layers — profile.json (palette/materials/proportions/density/environment), shots/*.png (what it looks like), brief.md (prose judgment) — and all three matter.\n" +
+      "modes:\n" +
+      "  extract: scan `target` (omit = whole workspace), build a profile, save it as pack `name`, and shoot the shot sweep. REQUIRES STUDIO FOREGROUNDED for the sweep (OS window grab); pass shots:false for a headless scan. Then WRITE THE BRIEF via save_brief — a pack with an empty brief drifts.\n" +
+      "  shots: import your own PNG/JPG screenshots into a pack (mode:'shots-only') — for reference maps you can't open in Studio. Valid and useful with no profile.\n" +
+      "  list: one line per pack. load: profile + brief + up to 8 shots in one response — the payload that survives a session boundary.\n" +
+      "  use: make the pack the server-side build-defaults style for rbx_build/rbx_batch (fills only OMITTED color/material/thickness/room-height).\n" +
+      "  save_brief: write brief.md (silhouette, surface story, repetition, density gradient, light, and the three things that would instantly read as wrong).\n" +
+      "  apply: push profile.environment onto the current place VERBATIM (what:['env']), and/or activate build defaults (what:['defaults']). One undo step.\n" +
+      "  check: scan `target` and diff against the pack — drift report with actionable instance paths (off-palette offenders, density drift, foreign/missing materials, wall thickness, env drift).\n" +
+      "LIMITS: the profile governs palette/material/proportion/density/atmosphere — composition comes from shots + brief. Door/window openings are read from NAMED instances only in v1. Heuristics assume rectilinear architecture; on organic maps they report confidence 'none' and check skips them. Requires a reference you can open in Studio (else use mode:'shots').",
+    inputSchema: {
+      mode: z.enum(["extract", "shots", "list", "load", "use", "save_brief", "apply", "check"]),
+      name: z.string().optional().describe("Pack slug. extract/use/save_brief/apply/check/load: the pack; list: unused; shots: pack to import into (created if absent)."),
+      target: z.string().optional().describe("Instance name to scan (recursive). Omit = whole workspace."),
+      save: z.boolean().optional().describe("extract: persist the pack to disk (default true). shots:false + save:false = pure read-only scan."),
+      shots: z.boolean().optional().describe("extract: run the shot sweep (default true). Needs Studio foregrounded; false works headless."),
+      interiorAt: z.array(z.number()).length(3).optional().describe("extract: also shoot one eye-level interior at this [x,y,z] (camera at y+5)."),
+      sampleLimit: z.number().optional().describe("extract/check: max parts to scan (default 60000; beyond that every Nth is sampled and marked sampled:true)."),
+      files: z
+        .array(z.object({ path: z.string().describe("Absolute path to a PNG/JPG on disk."), label: z.string(), kind: z.string().optional() }))
+        .optional()
+        .describe("shots: images to import (validated by magic bytes, not extension)."),
+      brief: z.string().optional().describe("save_brief: the prose brief — max a paragraph each on silhouette/massing, surface story, repetition & rhythm, density gradient, light & time, and three things that would instantly read as wrong."),
+      what: z.array(z.enum(["env", "defaults"])).optional().describe("apply: 'env' = apply environment verbatim (default), 'defaults' = activate build defaults. Default ['env','defaults']."),
+    },
+  },
+  async (a) => {
+    try {
+      // --- extract: scan -> profile -> save -> shot sweep -----------------
+      if (a.mode === "extract") {
+        const name = (a.name || "style").trim();
+        const scan = (await bridge.sendCommand("style_scan", { target: a.target, sampleLimit: a.sampleLimit }, 60_000)) as ScanResult;
+        const profile = buildProfile(scan, { name });
+        const persist = a.save !== false;
+        let dir = "";
+        if (persist) dir = await savePack(name, { profile });
+        const dominant = profile.palette[0];
+        const summary =
+          `${profile.source.partsScanned} parts (${scan.tuples.length} collapsed tuples), ` +
+          `dominant ${dominant?.hex ?? "?"} @ ${dominant?.areaPct ?? 0}% area, density ${profile.geometry.density.partsPer100Studs3}/100studs3, ` +
+          `${profile.materials.length} materials, wallThickness ${profile.geometry.wallThickness.confidence}, ` +
+          `floorToFloor ${profile.geometry.floorToFloor.confidence}.` +
+          (persist ? ` Pack saved to ${dir}.` : " Not saved (save:false).") +
+          " Next: write brief.md via rbx_style(save_brief) — the brief is what stops drift; a pack with an empty brief will drift.";
+        const content: any[] = [
+          { type: "text" as const, text: summary },
+          { type: "text" as const, text: `PROFILE ${name}:\n` + JSON.stringify(profile, null, 2) },
+        ];
+        if (a.shots !== false) {
+          // B.3 shot sweep — same save/restore-camera discipline as rbx_capture,
+          // teardown in finally. Shots go through OUR capture (decision 0.5): the
+          // official screen_capture returns bytes to the agent, never to the server.
+          let savedCam: any = null;
+          try {
+            savedCam = await bridge.sendCommand("save_camera");
+            const plan: { action: string; args: any; label: string; kind: string; desc: string }[] = [
+              { action: "frame", args: { target: a.target, view: "iso", zoom: 1.2 }, label: "iso-front", kind: "exterior", desc: "exterior 3/4 from SE (iso)" },
+              { action: "frame_dir", args: { target: a.target, azimuth: 120, elevation: 20, zoom: 1.15 }, label: "az-120", kind: "exterior", desc: "exterior from azimuth 120" },
+              { action: "frame_dir", args: { target: a.target, azimuth: 240, elevation: 20, zoom: 1.15 }, label: "az-240", kind: "exterior", desc: "exterior from azimuth 240" },
+              { action: "frame", args: { target: a.target, view: "top", zoom: 1.05 }, label: "top-plan", kind: "floorplan", desc: "top-down plan" },
+            ];
+            if (a.interiorAt) {
+              const p = a.interiorAt;
+              plan.push({
+                action: "set_camera",
+                args: { pos: [p[0], p[1] + 5, p[2]], look: [p[0], p[1] + 5, p[2] + 10] },
+                label: "interior-eye",
+                kind: "interior",
+                desc: "eye-level interior",
+              });
+            }
+            for (const s of plan) {
+              try {
+                await bridge.sendCommand(s.action, s.args, FRAME_MS);
+                // B.2: captureWindow writes the PNG straight into the pack via keepAt —
+                // ONE persist path (no base64 round trip); recordShot only logs the
+                // manifest entry. keepAt:undefined when save:false = ephemeral shots.
+                const dest = persist ? path.join(packDir(name), "shots", `${Date.now()}-${slugify(s.label)}.png`) : undefined;
+                const { base64 } = await captureWindow(CAPTURE_PS1, savedCam?.viewport, dest);
+                if (persist && dest) await recordShot(name, path.basename(dest), s.label, s.kind, "capture");
+                content.push({ type: "text" as const, text: `--- ${s.desc} ---` });
+                content.push({ type: "image" as const, data: base64, mimeType: "image/png" });
+              } catch (e) {
+                content.push({ type: "text" as const, text: `${s.desc}: ERROR ${e instanceof Error ? e.message : String(e)}` });
+              }
+            }
+            content.push({
+              type: "text" as const,
+              text: "Look at the shots and write brief.md now (rbx_style mode:save_brief) — silhouette/massing, surface story, repetition & rhythm, density gradient, light & time, and the three things that would instantly read as wrong.",
+            });
+          } finally {
+            await teardown([savedCam ? { action: "restore_camera", args: savedCam } : null]);
+          }
+        }
+        return { content };
+      }
+
+      // --- shots: import user screenshots (shots-only packs are born here) ---
+      if (a.mode === "shots") {
+        if (!a.name || !a.files?.length) return errResult("shots mode needs a name and at least one file");
+        const manifest = await addShots(a.name, a.files);
+        return textResult({ pack: a.name, dir: packDir(a.name), manifest, note: "shots-only pack — profile is null by design; write the brief via save_brief" });
+      }
+
+      // --- list -------------------------------------------------------------
+      if (a.mode === "list") {
+        const packs = await listPacks();
+        if (packs.length === 0) return textResult("no style packs yet — rbx_style(extract) one from a map you can open in Studio");
+        return textResult(
+          packs
+            .map((p) => `${p.hasProfile ? "[profile]" : "[shots-only]"} ${p.name} — ${p.created?.slice(0, 10) ?? "?"} — ${p.shotCount} shot(s)${p.hasBrief ? " — brief ✓" : " — NO brief ✗"}`)
+            .join("\n")
+        );
+      }
+
+      // --- load: profile + brief + shots in one payload ---------------------
+      if (a.mode === "load") {
+        if (!a.name) return errResult("load needs a name");
+        const pack = await loadPack(a.name);
+        const content: any[] = [];
+        if (pack.profile) content.push({ type: "text" as const, text: `PROFILE ${pack.name}:\n` + JSON.stringify(pack.profile, null, 2) });
+        if (pack.brief) content.push({ type: "text" as const, text: `BRIEF ${pack.name}:\n${pack.brief}` });
+        const ranked = [...pack.manifest].sort((a2, b) => (KIND_RANK[a2.kind] ?? 2) - (KIND_RANK[b.kind] ?? 2));
+        const shots = ranked.slice(0, 8);
+        for (const s of shots) {
+          try {
+            const buf = await readFile(shotPath(pack.name, s.file));
+            content.push({ type: "text" as const, text: `--- ${s.label} (${s.kind}, ${s.source}) ---` });
+            content.push({ type: "image" as const, data: buf.toString("base64"), mimeType: "image/png" });
+          } catch {
+            content.push({ type: "text" as const, text: `shot ${s.file}: missing on disk` });
+          }
+        }
+        const omitted = ranked.length - shots.length;
+        if (omitted > 0) content.push({ type: "text" as const, text: `(omitted ${omitted} more shots — load cap 8)` });
+        if (content.length === 0) return textResult(`pack "${pack.name}" is empty (no profile/brief/shots)`);
+        return { content };
+      }
+
+      // --- use: set the session build-defaults style without dumping payload --
+      if (a.mode === "use") {
+        if (!a.name) return errResult("use needs a name");
+        const pack = await loadPack(a.name);
+        if (!pack.profile) return errResult(`pack "${pack.name}" is shots-only — no numeric profile to drive build defaults (use it for reference, not defaults)`);
+        activeStyle = { name: pack.name, profile: pack.profile };
+        return textResult({ activeStyle: pack.name, note: "rbx_build/rbx_batch now fill ONLY omitted color/material/thickness/room-height from this pack; explicit values always win" });
+      }
+
+      // --- save_brief: the authoring step that makes shots pay off -----------
+      if (a.mode === "save_brief") {
+        if (!a.name || a.brief === undefined) return errResult("save_brief needs a name and a brief string");
+        const p = await saveBrief(a.name, a.brief);
+        return textResult({ pack: a.name, brief: p, chars: a.brief.length, note: "mode:load returns this brief with the shots, so a later session gets the judgment back, not just pixels" });
+      }
+
+      // --- apply: environment verbatim (C.1) + build defaults (C.2) ----------
+      if (a.mode === "apply") {
+        if (!a.name) return errResult("apply needs a name");
+        const pack = await loadPack(a.name);
+        if (!pack.profile) return errResult(`pack "${pack.name}" is shots-only — nothing to apply`);
+        const what = a.what && a.what.length > 0 ? a.what : ["env", "defaults"];
+        const report: Record<string, unknown> = { pack: pack.name };
+        if (what.includes("env")) {
+          report.env = await bridge.sendCommand("style_apply_env", { profile: pack.profile }, 60_000);
+        }
+        if (what.includes("defaults")) {
+          activeStyle = { name: pack.name, profile: pack.profile };
+          report.defaults = "active";
+        }
+        return textResult(report);
+      }
+
+      // --- check: lint a build against the pack (D) --------------------------
+      if (a.mode === "check") {
+        if (!a.name) return errResult("check needs a name (the reference pack) and optionally target");
+        const pack = await loadPack(a.name);
+        if (!pack.profile) return errResult(`pack "${pack.name}" is shots-only — no numeric profile to check against (the brief is the only reference)`);
+        const scan = (await bridge.sendCommand("style_scan", { target: a.target, sampleLimit: a.sampleLimit, collectPaths: true }, 60_000)) as ScanResult;
+        const candidate = buildProfile(scan, { name: `${pack.name}@${a.target ?? "workspace"}` });
+        const { findings, skipped } = checkProfile(candidate, pack.profile, scan);
+        const high = findings.filter((f) => f.severity === "high").length;
+        const lines = [`${findings.length} findings, ${high} high — build vs "${pack.name}"`];
+        for (const f of findings) {
+          lines.push(`[${f.severity}] ${f.code}: ${f.message}`);
+          for (const e of f.evidence ?? []) lines.push(`    - ${e}`);
+        }
+        if (findings.length === 0) lines.push("on-palette, on-material, on-density — no drift detected. Re-check after the next stage: drift compounds.");
+        if (skipped.length > 0) lines.push(`skipped (confidence low/none): ${skipped.join("; ")}`);
+        return textResult(lines.join("\n"));
+      }
+      return errResult(`unknown mode: ${String(a.mode)}`);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
+);
+
 // --- status ------------------------------------------------------------------
 server.registerTool(
   "rbx_status",
@@ -1393,7 +1672,7 @@ server.registerTool(
         const t = (i * interval).toFixed(1);
         try {
           if (canMove && a.follow) await bridge.sendCommand("frame", { target: a.target, view: a.view ?? "iso", zoom: a.zoom ?? 1.1 }, FRAME_MS);
-          const b64 = await captureWindow(CAPTURE_PS1, saved?.viewport);
+          const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
           content.push({ type: "text" as const, text: `--- t=${t}s ---` });
           content.push({ type: "image" as const, data: b64, mimeType: "image/png" });
           grabbed++;

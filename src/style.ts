@@ -1,0 +1,925 @@
+// Style packs — the pure-TS math layer (decision 0.1: the plugin walks, the server
+// does the math). Everything here is a deterministic pure function so vitest can reach
+// it and `check` produces identical findings on identical input. The Luau plugin only
+// ever returns tallies; every cluster/stat/conformance decision lives in this file.
+
+// Version it from day one (§2): every reader gates on schema, a pack from an older
+// BuildKit must fail loudly, not silently mis-apply.
+export const PROFILE_SCHEMA_VERSION = 1 as const;
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export type Confidence = "high" | "low" | "none";
+
+// One collapsed tuple from the plugin's style_scan pass (decision 0.2): keyed on
+// (color, material, shape), accumulating count/area/size-samples. paths only appear
+// when collectPaths was requested (mode:'check' off-palette evidence).
+export interface ScanTuple {
+  color: [number, number, number];
+  material: string;
+  shape: string;
+  count: number;
+  area: number;
+  sizes: [number, number, number][];
+  transparency: number; // sum
+  reflectance: number; // sum
+  paths?: string[];
+}
+
+// A wall/floor candidate for the rectilinear-architecture heuristics.
+export interface ScanSlab {
+  minDim: number;
+  isVertical: boolean;
+  centerY: number;
+  footprintArea: number;
+}
+
+export interface ScanOpening {
+  name: string;
+  size: [number, number, number];
+}
+
+export interface ScanAssets {
+  meshes: { id: string; uses: number }[];
+  textures: { id: string; studsPerTileU?: number; studsPerTileV?: number; uses: number }[];
+  surfaceAppearances: { colorMap: string; uses: number }[];
+}
+
+export interface ScanResult {
+  place: string;
+  target: string;
+  partCount: number;
+  sampled: boolean;
+  stride?: number;
+  tuples: ScanTuple[];
+  slabs: ScanSlab[];
+  openings: ScanOpening[];
+  assets: ScanAssets;
+  environment: Record<string, unknown>;
+  terrain: { materialsPainted: string[]; hasWater: boolean };
+  bbox: [number, number, number];
+}
+
+export interface PaletteEntry {
+  rgb: [number, number, number];
+  hex: string;
+  areaPct: number;
+  partPct: number;
+  topMaterials: string[];
+  role: "dominant" | "secondary" | "accent";
+}
+
+export interface MaterialEntry {
+  name: string;
+  areaPct: number;
+  partPct: number;
+}
+
+export interface SurfaceStats {
+  neonAreaPct: number;
+  glassAreaPct: number;
+  transparentPartPct: number;
+  meanReflectance: number;
+}
+
+export interface GeometryStats {
+  partCount: number;
+  shapeMix: Record<string, number>;
+  sizeQuantiles: {
+    p10: [number, number, number];
+    p50: [number, number, number];
+    p90: [number, number, number];
+  };
+  wallThickness: { modes: number[]; confidence: Confidence };
+  floorToFloor: {
+    // per-storey diffs in Y order (plan §2: [14,14,12]) — NOT sorted/deduped
+    values: number[];
+    // the most common storey height — what a builder should actually use.
+    // (values[0] would be the MINIMUM, which is exactly backwards: the least
+    // common height at "high confidence".)
+    mode: number | null;
+    confidence: Confidence;
+  };
+  openings: { door: [number, number][]; window: [number, number][]; confidence: Confidence };
+  density: { partsPer100Studs3: number; bboxStuds: [number, number, number] };
+}
+
+export interface Tolerance {
+  paletteDeltaE: number;
+  minMaterialAreaPct: number;
+  densityLowRatio: number;
+  densityHighRatio: number;
+}
+
+export interface Profile {
+  schema: 1;
+  name: string;
+  created: string;
+  source: {
+    place: string;
+    target: string;
+    partsScanned: number;
+    sampled: boolean;
+    tuples: number;
+    stride?: number;
+  };
+  palette: PaletteEntry[];
+  materials: MaterialEntry[];
+  surface: SurfaceStats;
+  assets: ScanAssets;
+  environment: Record<string, unknown>;
+  terrain: { materialsPainted: string[]; hasWater: boolean };
+  geometry: GeometryStats;
+  tolerance: Tolerance;
+}
+
+export interface Finding {
+  severity: "high" | "medium" | "low";
+  code: string;
+  message: string;
+  evidence?: string[];
+}
+
+export interface CheckReport {
+  findings: Finding[];
+  skipped: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Color math
+// ---------------------------------------------------------------------------
+
+const D65 = { X: 0.95047, Y: 1.0, Z: 1.08883 };
+
+// sRGB (0-255) -> CIELAB. The plan's palette clusters are k-means over LAB so
+// distances match perception better than RGB euclidean (a dark grey and a black
+// are genuinely close; a red and a pink are not, even at similar luminosity).
+export function rgbToLab(rgb: [number, number, number]): [number, number, number] {
+  const f = (c: number) => {
+    const s = c / 255;
+    return s > 0.04045 ? Math.pow((s + 0.055) / 1.055, 2.4) : s / 12.92;
+  };
+  const r = f(rgb[0]);
+  const g = f(rgb[1]);
+  const b = f(rgb[2]);
+  const x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / D65.X;
+  const y = (r * 0.2126 + g * 0.7152 + b * 0.0722) / D65.Y;
+  const z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / D65.Z;
+  const g1 = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = g1(x);
+  const fy = g1(y);
+  const fz = g1(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+// CIE76 delta-E (plain euclidean in LAB). Good enough for palette work; nothing
+// downstream needs the CIEDE2000 correction.
+export function deltaE(a: [number, number, number], b: [number, number, number]): number {
+  return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
+}
+
+// LAB -> sRGB (0-255), rounded. Inverse of rgbToLab.
+export function labToRgb(lab: [number, number, number]): [number, number, number] {
+  const fy = (lab[0] + 16) / 116;
+  const fx = fy + lab[1] / 500;
+  const fz = fy - lab[2] / 200;
+  const g1 = (t: number) => {
+    const t3 = t ** 3;
+    return t3 > 0.008856 ? t3 : (t - 16 / 116) / 7.787;
+  };
+  const x = g1(fx) * D65.X;
+  const y = g1(fy) * D65.Y;
+  const z = g1(fz) * D65.Z;
+  const lin = (c: number) => (c > 0.0031308 ? 1.055 * Math.pow(c, 1 / 2.4) - 0.055 : 12.92 * c);
+  const r = Math.round(lin(x * 3.2406 + y * -1.5372 + z * -0.4986) * 255);
+  const g = Math.round(lin(x * -0.9689 + y * 1.8758 + z * 0.0415) * 255);
+  const b = Math.round(lin(x * 0.0557 + y * -0.204 + z * 1.057) * 255);
+  return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255)];
+}
+
+export function rgbToHex(rgb: [number, number, number]): string {
+  return "#" + rgb.map((c) => clamp(Math.round(c), 0, 255).toString(16).padStart(2, "0")).join("");
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const round1 = (v: number) => Math.round(v * 10) / 10;
+const round2 = (v: number) => Math.round(v * 100) / 100;
+
+// ---------------------------------------------------------------------------
+// Palette clustering (deterministic weighted k-means over LAB)
+// ---------------------------------------------------------------------------
+
+const PALETTE_K = 8;
+const SEED_MIN_DELTAE = 15; // greedy seeds must be this far apart
+const MERGE_MIN_DELTAE = 8; // clusters closer than this get merged
+
+interface LabPoint {
+  lab: [number, number, number];
+  rgb: [number, number, number];
+  material: string;
+  area: number;
+  count: number;
+}
+
+function labOf(t: Pick<ScanTuple, "color">): [number, number, number] {
+  return rgbToLab(t.color);
+}
+
+// Weighted k-means. Fixed seeding (area-desc, spread by deltaE) so identical input
+// always yields identical clusters — determinism is a test requirement (a jittered
+// palette would make `check` report different findings on the same map).
+export function clusterPalette(tuples: ScanTuple[], k: number = PALETTE_K): PaletteEntry[] {
+  const points: LabPoint[] = tuples
+    .filter((t) => t.area > 0 || t.count > 0)
+    .map((t) => ({ lab: labOf(t), rgb: t.color, material: t.material, area: t.area, count: t.count }));
+  if (points.length === 0) return [];
+  const totalArea = points.reduce((s, p) => s + p.area, 0);
+  const totalCount = points.reduce((s, p) => s + p.count, 0);
+
+  // --- deterministic seeding: largest-area first, spread by deltaE ---
+  // NOTE on the two thresholds: SEED_MIN_DELTAE (15) decides which tuples get their
+  // own cluster; MERGE_MIN_DELTAE (8) only rescues clusters that landed nearly on top
+  // of each other. Tuples 6-15 deltaE apart can keep separate seeds and never merge —
+  // a map with many near-neighbour colors can yield more entries than a person would
+  // name. Not wrong, but the constants do subtler work than they suggest; revisit once
+  // real maps have been extracted.
+  const sorted = [...points].sort((a, b) => b.area - a.area || b.count - a.count);
+  const seeds: LabPoint[] = [];
+  for (const p of sorted) {
+    if (seeds.length >= k) break;
+    if (seeds.every((s) => deltaE(s.lab, p.lab) >= SEED_MIN_DELTAE)) {
+      // Copy, don't alias: Lloyd's step rewrites seeds[s].lab below, and a seed that is
+      // ALSO a point in `points` must not drag its own tuple toward the centroid —
+      // aliasing corrupted the final RGB (dominant color pulled toward the minority
+      // member of its cluster). Deterministic, so every test still passed; only an
+      // exact-centroid assertion catches it.
+      seeds.push({ ...p, lab: [...p.lab] as [number, number, number] });
+    }
+  }
+
+  // --- weighted k-means ---
+  const n = points.length;
+  const kk = seeds.length;
+  let assign = new Array<number>(n).fill(0);
+  for (let iter = 0; iter < 50; iter++) {
+    let changed = false;
+    for (let i = 0; i < n; i++) {
+      let best = 0;
+      let bestD = Infinity;
+      for (let s = 0; s < kk; s++) {
+        const d = deltaE(points[i].lab, seeds[s].lab);
+        if (d < bestD) {
+          bestD = d;
+          best = s;
+        }
+      }
+      if (assign[i] !== best) {
+        assign[i] = best;
+        changed = true;
+      }
+    }
+    // recompute centroids (area-weighted) — empty clusters drop out
+    const acc = seeds.map(() => ({ lab: [0, 0, 0] as [number, number, number], area: 0 }));
+    let alive = 0;
+    for (let i = 0; i < n; i++) {
+      const s = assign[i];
+      acc[s].lab[0] += points[i].lab[0] * points[i].area;
+      acc[s].lab[1] += points[i].lab[1] * points[i].area;
+      acc[s].lab[2] += points[i].lab[2] * points[i].area;
+      acc[s].area += points[i].area;
+    }
+    for (let s = 0; s < kk; s++) {
+      if (acc[s].area > 0) {
+        alive++;
+        seeds[s].lab = [acc[s].lab[0] / acc[s].area, acc[s].lab[1] / acc[s].area, acc[s].lab[2] / acc[s].area];
+      }
+    }
+    if (alive < 2 || !changed) break;
+  }
+
+  // --- merge clusters closer than MERGE_MIN_DELTAE ---
+  // Greedy pairwise: merge the closest pair below threshold until none remain.
+  let members = seeds.map((_, s) => points.map((p, i) => (assign[i] === s ? i : -1)).filter((i) => i >= 0));
+  let mergeable = true;
+  while (mergeable) {
+    mergeable = false;
+    let bestPair: [number, number] | null = null;
+    let bestD = MERGE_MIN_DELTAE;
+    for (let a = 0; a < members.length; a++) {
+      for (let b = a + 1; b < members.length; b++) {
+        const ca = centroid(members[a], points);
+        const cb = centroid(members[b], points);
+        const d = deltaE(ca, cb);
+        if (d < bestD) {
+          bestD = d;
+          bestPair = [a, b];
+        }
+      }
+    }
+    if (bestPair) {
+      const [a, b] = bestPair;
+      members[a] = members[a].concat(members[b]);
+      members.splice(b, 1);
+      mergeable = true;
+    }
+  }
+
+  // --- build entries ---
+  const entries: PaletteEntry[] = members
+    .map((m) => {
+      const c = centroid(m, points);
+      const rgb = labToRgb(c);
+      const area = m.reduce((s, i) => s + points[i].area, 0);
+      const count = m.reduce((s, i) => s + points[i].count, 0);
+      const byMat = new Map<string, number>();
+      for (const i of m) byMat.set(points[i].material, (byMat.get(points[i].material) ?? 0) + points[i].area);
+      const topMaterials = [...byMat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
+      return {
+        rgb,
+        hex: rgbToHex(rgb),
+        areaPct: totalArea > 0 ? (area / totalArea) * 100 : 0,
+        partPct: totalCount > 0 ? (count / totalCount) * 100 : 0,
+        topMaterials,
+        role: "secondary" as PaletteEntry["role"],
+      };
+    })
+    .sort((a, b) => b.areaPct - a.areaPct);
+
+  entries.forEach((e, i) => {
+    if (i === 0) e.role = "dominant";
+    else if (e.areaPct < 3 && e.partPct > 1) e.role = "accent";
+    else e.role = "secondary";
+  });
+  return entries.map((e) => ({
+    ...e,
+    areaPct: round1(e.areaPct),
+    partPct: round1(e.partPct),
+  }));
+}
+
+function centroid(members: number[], points: LabPoint[]): [number, number, number] {
+  const total = members.reduce((s, i) => s + points[i].area, 0);
+  if (total <= 0) {
+    const p = points[members[0]];
+    return [p.lab[0], p.lab[1], p.lab[2]];
+  }
+  let l = 0;
+  let a = 0;
+  let b = 0;
+  for (const i of members) {
+    l += points[i].lab[0] * points[i].area;
+    a += points[i].lab[1] * points[i].area;
+    b += points[i].lab[2] * points[i].area;
+  }
+  return [l / total, a / total, b / total];
+}
+
+// ---------------------------------------------------------------------------
+// Material / shape / size / surface stats
+// ---------------------------------------------------------------------------
+
+export function materialHistogram(tuples: ScanTuple[]): MaterialEntry[] {
+  const totalArea = tuples.reduce((s, t) => s + t.area, 0);
+  const totalCount = tuples.reduce((s, t) => s + t.count, 0);
+  const acc = new Map<string, { area: number; count: number }>();
+  for (const t of tuples) {
+    const e = acc.get(t.material) ?? { area: 0, count: 0 };
+    e.area += t.area;
+    e.count += t.count;
+    acc.set(t.material, e);
+  }
+  return [...acc.entries()]
+    .map(([name, e]) => ({
+      name,
+      areaPct: totalArea > 0 ? round1((e.area / totalArea) * 100) : 0,
+      partPct: totalCount > 0 ? round1((e.count / totalCount) * 100) : 0,
+    }))
+    .sort((a, b) => b.areaPct - a.areaPct);
+}
+
+// Area-weighted shape mix (what the eye sees, not what the part count says).
+export function shapeMix(tuples: ScanTuple[]): Record<string, number> {
+  const totalArea = tuples.reduce((s, t) => s + t.area, 0);
+  if (totalArea <= 0) return {};
+  const acc = new Map<string, number>();
+  for (const t of tuples) acc.set(t.shape, (acc.get(t.shape) ?? 0) + t.area);
+  return Object.fromEntries(
+    [...acc.entries()]
+      .map(([shape, area]) => [shape, round1((area / totalArea) * 100)] as [string, number])
+      .sort((a, b) => b[1] - a[1])
+  );
+}
+
+// Weighted quantiles of part size, per axis. Each of a tuple's (up to 20) size
+// samples represents count/len parts, so a tuple's samples weigh its share.
+export function sizeQuantiles(tuples: ScanTuple[]): GeometryStats["sizeQuantiles"] {
+  const cols: { value: number; weight: number }[][] = [[], [], []];
+  for (const t of tuples) {
+    if (t.sizes.length === 0) continue;
+    const w = t.count / t.sizes.length;
+    for (const s of t.sizes) {
+      if (!Array.isArray(s) || s.length !== 3) continue;
+      for (let i = 0; i < 3; i++) cols[i].push({ value: s[i], weight: w });
+    }
+  }
+  const quantile = (col: { value: number; weight: number }[], q: number): number => {
+    if (col.length === 0) return 0;
+    const sorted = [...col].sort((a, b) => a.value - b.value);
+    const total = sorted.reduce((s, e) => s + e.weight, 0);
+    const target = total * q;
+    let acc = 0;
+    for (const e of sorted) {
+      acc += e.weight;
+      if (acc >= target) return e.value;
+    }
+    return sorted[sorted.length - 1].value;
+  };
+  const axis = (q: number): [number, number, number] => [
+    round1(quantile(cols[0], q)),
+    round1(quantile(cols[1], q)),
+    round1(quantile(cols[2], q)),
+  ];
+  return { p10: axis(0.1), p50: axis(0.5), p90: axis(0.9) };
+}
+
+export function surfaceStats(tuples: ScanTuple[]): SurfaceStats {
+  const totalArea = tuples.reduce((s, t) => s + t.area, 0);
+  const totalCount = tuples.reduce((s, t) => s + t.count, 0);
+  let neon = 0;
+  let glass = 0;
+  let transparentParts = 0;
+  let reflectance = 0;
+  for (const t of tuples) {
+    if (t.material === "Neon") neon += t.area;
+    if (t.material === "Glass") glass += t.area;
+    if (t.count > 0 && t.transparency / t.count > 0.05) transparentParts += t.count;
+    reflectance += t.reflectance;
+  }
+  return {
+    neonAreaPct: totalArea > 0 ? round1((neon / totalArea) * 100) : 0,
+    glassAreaPct: totalArea > 0 ? round1((glass / totalArea) * 100) : 0,
+    transparentPartPct: totalCount > 0 ? round1((transparentParts / totalCount) * 100) : 0,
+    meanReflectance: totalCount > 0 ? round2(reflectance / totalCount) : 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rectilinear-architecture heuristics (decision 0.4: every derived number
+// carries a confidence; `check` skips low-confidence fields instead of noise)
+// ---------------------------------------------------------------------------
+
+// Wall thickness: histogram minDim of VERTICAL slabs (max/min size >= 4), bin 0.25.
+// Up to 2 modes, each holding >= 15% of vertical slab area. "high" when the top mode
+// holds >= 40% — reliable only on rectilinear architecture; a rock field spreads its
+// minDim across bins and correctly reports "none". The reported mode is the
+// area-weighted MEAN of the slabs in the winning bin (not the bin center), so a wall
+// of literal 1.5 studs reports 1.5, not 1.625.
+export function wallThickness(slabs: ScanSlab[]): GeometryStats["wallThickness"] {
+  const vertical = slabs.filter((s) => s.isVertical);
+  if (vertical.length === 0) return { modes: [], confidence: "none" };
+  const totalArea = vertical.reduce((s, x) => s + x.footprintArea, 0);
+  if (totalArea <= 0) return { modes: [], confidence: "none" };
+  const bins = new Map<number, { area: number; minSum: number }>();
+  for (const s of vertical) {
+    const bin = Math.max(0, Math.floor(s.minDim / 0.25));
+    const e = bins.get(bin) ?? { area: 0, minSum: 0 };
+    e.area += s.footprintArea;
+    e.minSum += s.minDim * s.footprintArea;
+    bins.set(bin, e);
+  }
+  const sorted = [...bins.entries()].sort((a, b) => b[1].area - a[1].area);
+  const modes: number[] = [];
+  for (const [, e] of sorted) {
+    if (e.area / totalArea < 0.15) break;
+    modes.push(round2(e.minSum / e.area));
+    if (modes.length >= 2) break;
+  }
+  const topShare = sorted.length > 0 ? sorted[0][1].area / totalArea : 0;
+  const confidence: Confidence = topShare >= 0.4 ? "high" : topShare >= 0.15 ? "low" : "none";
+  return { modes, confidence };
+}
+
+// Floor-to-floor: cluster centerY of HORIZONTAL slabs (bin 0.5), keep clusters whose
+// summed footprint >= 20% of the largest, diff consecutive centers. "none" for a
+// single storey. Confidence ladder mirrors wallThickness, weighted by the smaller of
+// the two adjacent storey footprints so a mezzanine doesn't pollute a clean 14-stud grid.
+// `values` are the per-storey diffs in Y order (plan §2: [14,14,12]); `mode` is the
+// most common height for builders — values[0] would be the minimum, not the mode.
+export function floorToFloor(slabs: ScanSlab[]): GeometryStats["floorToFloor"] {
+  const horizontal = slabs.filter((s) => !s.isVertical);
+  if (horizontal.length < 2) return { values: [], mode: null, confidence: "none" };
+  const clusters = new Map<number, number>();
+  for (const s of horizontal) {
+    const key = Math.round(s.centerY / 0.5) * 0.5;
+    clusters.set(key, (clusters.get(key) ?? 0) + s.footprintArea);
+  }
+  const largest = Math.max(...clusters.values());
+  const kept = [...clusters.entries()]
+    .filter(([, area]) => area >= largest * 0.2)
+    .sort((a, b) => a[0] - b[0])
+    .map(([y, area]) => ({ y, area }));
+  if (kept.length < 2) return { values: [], mode: null, confidence: "none" };
+  const diffs: { value: number; weight: number }[] = [];
+  for (let i = 1; i < kept.length; i++) {
+    const d = kept[i].y - kept[i - 1].y;
+    if (d <= 0) continue;
+    diffs.push({ value: d, weight: Math.min(kept[i - 1].area, kept[i].area) });
+  }
+  if (diffs.length === 0) return { values: [], mode: null, confidence: "none" };
+  const totalW = diffs.reduce((s, d) => s + d.weight, 0);
+  const bins = new Map<number, number>();
+  for (const d of diffs) {
+    const bin = Math.max(0, Math.round(d.value / 0.5));
+    bins.set(bin, (bins.get(bin) ?? 0) + d.weight);
+  }
+  const sorted = [...bins.entries()].sort((a, b) => b[1] - a[1]);
+  const topShare = sorted[0][1] / totalW;
+  const values = diffs.map((d) => Math.round(d.value * 2) / 2);
+  const mode = sorted[0][0] * 0.5;
+  const confidence: Confidence = topShare >= 0.4 ? "high" : topShare >= 0.15 ? "low" : "none";
+  return { values, mode, confidence };
+}
+
+// Openings — v1 scope: NAMED INSTANCES ONLY. Matches door/window/frame/opening in the
+// part name and records bbox W×H. Confidence is "low" unless >= 5 consistent samples.
+// Real gap-detection (finding holes in wall geometry) is deliberately out of scope —
+// it's a much bigger problem and the named-instance version covers most hand-built
+// maps. Do not assume this is finished.
+export function openings(list: ScanOpening[]): GeometryStats["openings"] {
+  const door: [number, number][] = [];
+  const window: [number, number][] = [];
+  for (const o of list) {
+    const n = o.name.toLowerCase();
+    const isWindow = /window/i.test(n);
+    const isDoor = /door|frame|opening/i.test(n);
+    if (!isDoor && !isWindow) continue;
+    if (isWindow) window.push([Math.round(o.size[0]), Math.round(o.size[1])]);
+    else door.push([Math.round(o.size[0]), Math.round(o.size[1])]);
+  }
+  const modes = (samples: [number, number][]): [number, number][] => {
+    if (samples.length === 0) return [];
+    const counts = new Map<string, { pair: [number, number]; n: number }>();
+    for (const s of samples) {
+      const k = s.join("x");
+      const e = counts.get(k) ?? { pair: s, n: 0 };
+      e.n++;
+      counts.set(k, e);
+    }
+    return [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 3).map((e) => e.pair);
+  };
+  const dm = modes(door);
+  const wm = modes(window);
+  const total = door.length + window.length;
+  let confidence: Confidence = "none";
+  if (total > 0) {
+    const best = [...(dm.length ? [{ pair: dm[0], n: door.filter((s) => s.join("x") === dm[0].join("x")).length }] : []), ...(wm.length ? [{ pair: wm[0], n: window.filter((s) => s.join("x") === wm[0].join("x")).length }] : [])].sort((a, b) => b.n - a.n)[0];
+    confidence = total >= 5 && best.n / total >= 0.6 ? "high" : "low";
+  }
+  return { door: dm, window: wm, confidence };
+}
+
+// Parts per 100 studs^3 — "the single most useful number in the profile": the best
+// available proxy for how detailed a build is, and what agents undershoot most.
+export function density(partCount: number, bbox: [number, number, number]): number {
+  const vol = bbox[0] * bbox[1] * bbox[2];
+  if (vol <= 0) return 0;
+  return round2((partCount * 100) / vol);
+}
+
+// ---------------------------------------------------------------------------
+// buildProfile — compose everything into the v1 schema (§2)
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_TOLERANCE: Tolerance = {
+  paletteDeltaE: 15,
+  minMaterialAreaPct: 1.0,
+  densityLowRatio: 0.5,
+  densityHighRatio: 2.0,
+};
+
+export interface BuildProfileOptions {
+  name: string;
+  tolerance?: Partial<Tolerance>;
+}
+
+export function buildProfile(scan: ScanResult, opts: BuildProfileOptions): Profile {
+  if (!scan || !Array.isArray(scan.tuples)) {
+    throw new Error("buildProfile: scan is missing the tuples array (not a style_scan result?)");
+  }
+  const tolerance = { ...DEFAULT_TOLERANCE, ...(opts.tolerance ?? {}) };
+  const bbox = (scan.bbox ?? [0, 0, 0]) as [number, number, number];
+  return {
+    schema: PROFILE_SCHEMA_VERSION,
+    name: opts.name,
+    created: new Date().toISOString(),
+    source: {
+      place: scan.place,
+      target: scan.target,
+      partsScanned: scan.partCount,
+      sampled: scan.sampled,
+      tuples: scan.tuples.length,
+      stride: scan.stride,
+    },
+    palette: clusterPalette(scan.tuples),
+    materials: materialHistogram(scan.tuples),
+    surface: surfaceStats(scan.tuples),
+    assets: scan.assets ?? { meshes: [], textures: [], surfaceAppearances: [] },
+    environment: scan.environment ?? {},
+    terrain: scan.terrain ?? { materialsPainted: [], hasWater: false },
+    geometry: {
+      partCount: scan.partCount,
+      shapeMix: shapeMix(scan.tuples),
+      sizeQuantiles: sizeQuantiles(scan.tuples),
+      wallThickness: wallThickness(scan.slabs ?? []),
+      floorToFloor: floorToFloor(scan.slabs ?? []),
+      openings: openings(scan.openings ?? []),
+      density: { partsPer100Studs3: density(scan.partCount, bbox), bboxStuds: bbox },
+    },
+    tolerance,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Schema guard — a pack from an older BuildKit must fail loudly, not silently
+// mis-apply (a schema bump is a breaking change and readers must say so).
+// ---------------------------------------------------------------------------
+
+export function parseProfile(json: unknown): Profile {
+  if (!json || typeof json !== "object") throw new Error("style profile: not an object");
+  const p = json as Record<string, unknown>;
+  if (p.schema !== PROFILE_SCHEMA_VERSION) {
+    throw new Error(`style profile schema v${String(p.schema)} is not supported (this BuildKit reads v${PROFILE_SCHEMA_VERSION}); re-extract the pack`);
+  }
+  if (typeof p.name !== "string" || !Array.isArray(p.palette) || !Array.isArray(p.materials) || !p.geometry || typeof p.geometry !== "object") {
+    throw new Error("style profile: malformed (missing name/palette/materials/geometry)");
+  }
+  return p as unknown as Profile;
+}
+
+// ---------------------------------------------------------------------------
+// C.2 — build defaults: fill ONLY omitted fields from an active style profile.
+// Explicit user values always win; the style fills blanks and never overrides.
+// Every substitution is reported so the agent can see what the style did.
+// ---------------------------------------------------------------------------
+
+// Material classes: a kind gets the highest-area profile material whose CLASS fits —
+// a `bed` never gets Concrete just because the map is concrete (C.2).
+const MATERIAL_CLASSES: Record<string, string[]> = {
+  wood: ["Wood", "WoodPlanks", "Bamboo", "Pine", "Birch", "Oak", "Walnut"],
+  fabric: ["Fabric", "Foil"],
+  masonry: ["Concrete", "Brick", "Slate", "Rock", "Granite", "Pavement", "CrackedLava"],
+  plastic: ["SmoothPlastic", "Plastic", "Glass"],
+  metal: ["Metal", "CorrodedMetal", "DiamondPlate", "Aluminum", "Lead", "Iron"],
+};
+const KIND_CLASSES: Record<string, string[]> = {
+  bed: ["fabric", "wood"],
+  sofa: ["fabric", "wood"],
+  armchair: ["fabric", "wood"],
+  chair: ["wood", "fabric", "metal"],
+  cabinet: ["wood", "plastic"],
+  table: ["wood", "metal", "masonry"],
+  shelf: ["wood", "metal"],
+  desk: ["wood", "metal"],
+  nightstand: ["wood"],
+  dresser: ["wood"],
+  wardrobe: ["wood"],
+  fridge: ["metal", "plastic"],
+  stove: ["metal"],
+  toilet: ["plastic", "masonry"],
+  bathtub: ["plastic", "masonry"],
+  room: ["masonry", "wood"],
+  slab: ["masonry", "wood"],
+  stairs: ["masonry", "wood"],
+  prop: [],
+};
+
+export function bestMaterialFor(profile: Profile, kind: string): string | undefined {
+  const classes = KIND_CLASSES[kind];
+  if (!classes || classes.length === 0) return undefined;
+  for (const cls of classes) {
+    const names = new Set(MATERIAL_CLASSES[cls]);
+    const hit = profile.materials.find((m) => names.has(m.name) && m.areaPct > 0);
+    if (hit) return hit.name;
+  }
+  return undefined;
+}
+
+// Default width/depth (studs) for a size-less room whose height comes from the style.
+const ROOM_FILL_FOOTPRINT = 24;
+
+export interface SpecFill {
+  spec: Record<string, unknown>;
+  fills: string[];
+}
+
+export function fillSpecFromProfile(spec: Record<string, unknown>, profile: Profile): SpecFill {
+  const fills: string[] = [];
+  const out = { ...spec };
+  const kind = String(spec.kind ?? "");
+
+  if (spec.color === undefined && profile.palette.length > 0) {
+    const wantAccent = spec.accent === true;
+    const entry = wantAccent
+      ? profile.palette.find((p) => p.role === "accent") ?? profile.palette[profile.palette.length - 1]
+      : profile.palette[0];
+    if (entry) {
+      out.color = entry.rgb;
+      fills.push(`color ${entry.hex} (${entry.role})`);
+    }
+  }
+  if (spec.material === undefined) {
+    const m = bestMaterialFor(profile, kind);
+    if (m) {
+      out.material = m;
+      fills.push(`material ${m}`);
+    }
+  }
+  if (spec.thickness === undefined && (kind === "room" || kind === "slab")) {
+    const wt = profile.geometry.wallThickness;
+    if (wt.confidence === "high" && wt.modes[0] !== undefined) {
+      out.thickness = wt.modes[0];
+      fills.push(`wall thickness ${wt.modes[0]} studs (high confidence)`);
+    }
+  }
+  if (spec.size === undefined && kind === "room") {
+    const f2f = profile.geometry.floorToFloor;
+    // mode, NOT values[0]: values are per-storey in Y order, so values[0] is the
+    // MINIMUM storey — building every room at the least common height at "high
+    // confidence" was the bug this mode field exists to prevent.
+    if (f2f.confidence === "high" && f2f.mode !== null && f2f.mode !== undefined) {
+      out.size = [ROOM_FILL_FOOTPRINT, f2f.mode, ROOM_FILL_FOOTPRINT];
+      fills.push(`room height ${f2f.mode} studs (floor-to-floor, high confidence)`);
+    }
+  }
+  return { spec: out, fills };
+}
+
+// ---------------------------------------------------------------------------
+// checkProfile — diff a candidate build against a reference pack (mode:'check')
+// ---------------------------------------------------------------------------
+
+const SEVERITY: Record<string, Finding["severity"]> = {
+  "off-palette": "high",
+  "foreign-material": "medium",
+  "missing-material": "medium",
+  "under-detailed": "high",
+  "over-detailed": "medium",
+  "no-curves": "medium",
+  "wall-thickness": "low",
+  "env-drift": "medium",
+};
+
+function finding(code: string, message: string, evidence?: string[]): Finding {
+  return { severity: SEVERITY[code] ?? "low", code, message, evidence };
+}
+
+// Numbers in the environment snapshot are compared with a small epsilon; color
+// channels get a looser per-channel epsilon (they round-trip through 0-255 ints).
+function envDrifts(candidate: unknown, reference: unknown, path: string, out: string[]): void {
+  if (out.length >= 6) return;
+  if (typeof reference === "number") {
+    if (typeof candidate === "number" && Math.abs(candidate - reference) > 0.02) {
+      out.push(`${path}: ${candidate} vs ${reference}`);
+    }
+    return;
+  }
+  if (Array.isArray(reference)) {
+    if (Array.isArray(candidate) && candidate.length === reference.length && reference.every((v) => typeof v === "number")) {
+      for (let i = 0; i < reference.length; i++) {
+        if (typeof candidate[i] === "number" && Math.abs((candidate[i] as number) - (reference[i] as number)) > 2) {
+          out.push(`${path}[${i}]: ${candidate[i]} vs ${reference[i]}`);
+          break;
+        }
+      }
+    }
+    return;
+  }
+  if (reference && typeof reference === "object") {
+    for (const [k, v] of Object.entries(reference as Record<string, unknown>)) {
+      if (v === null || v === undefined) continue;
+      const c = (candidate as Record<string, unknown> | null | undefined)?.[k];
+      if (c === undefined) continue; // candidate missing the prop entirely — not drift, skip
+      envDrifts(c, v, `${path}.${k}`, out);
+    }
+  }
+}
+
+export function checkProfile(candidate: Profile, reference: Profile, scan?: ScanResult): CheckReport {
+  const findings: Finding[] = [];
+  const skipped: string[] = [];
+  const refLabs = reference.palette.map((p) => rgbToLab(p.rgb));
+  const tol = reference.tolerance ?? DEFAULT_TOLERANCE;
+
+  // --- off-palette: candidate area whose nearest reference palette entry is too far.
+  // With a scan we report the worst offenders WITH instance paths — a finding you
+  // can't act on is noise. Paths are optional: gate on drifted AREA, not on having
+  // paths (a scan without collectPaths still drifted, and "check says clean" is the
+  // worst failure mode this tool has). Without a scan we degrade to palette clusters.
+  let offAreaPct = 0;
+  let offFinding: Finding | null = null;
+  if (scan) {
+    let total = 0;
+    const offenders: { path: string; hex: string; dE: number; area: number }[] = [];
+    for (const t of scan.tuples) {
+      total += t.area;
+      const lab = labOf(t);
+      const dE = Math.min(...refLabs.map((r) => deltaE(lab, r)));
+      if (dE > tol.paletteDeltaE) {
+        offAreaPct += t.area;
+        const firstPath = t.paths?.[0];
+        if (firstPath) offenders.push({ path: firstPath, hex: rgbToHex(t.color), dE, area: t.area });
+      }
+    }
+    const pct = total > 0 ? (offAreaPct / total) * 100 : 0;
+    if (pct > 0) {
+      offenders.sort((a, b) => b.area - a.area);
+      offFinding = finding(
+        "off-palette",
+        offenders.length > 0
+          ? `${round1(pct)}% of surface area (${offenders.length} tuples) is off-palette (nearest reference color > ${tol.paletteDeltaE} deltaE). Worst offenders:`
+          : `${round1(pct)}% of surface area is off-palette (nearest reference color > ${tol.paletteDeltaE} deltaE) — re-scan with collectPaths for instance paths`,
+        offenders.length ? offenders.slice(0, 5).map((o) => `${o.path} — ${o.hex} (deltaE ${round1(o.dE)})`) : undefined
+      );
+      offFinding.severity = pct > 10 ? "high" : pct > 3 ? "medium" : "low";
+      findings.push(offFinding);
+    }
+  } else {
+    for (const e of candidate.palette) {
+      const dE = Math.min(...refLabs.map((r) => deltaE(rgbToLab(e.rgb), r)));
+      if (dE > tol.paletteDeltaE) {
+        offFinding = finding("off-palette", `palette entry ${e.hex} (${e.areaPct}% of area) is ${round1(dE)} deltaE from the reference palette`);
+        findings.push(offFinding);
+      }
+    }
+  }
+
+  // --- foreign-material: >= 1% area in candidate, absent (or < 0.5%) in reference
+  // (`?? 0 >= 0.5` would parse as `?? (0 >= 0.5)` — nullish coalescing binds looser
+  // than relational — so the "< 0.5%" leg was dead: a reference material at 0.2%
+  // never flagged. The parens matter.)
+  const refMats = new Map(reference.materials.map((m) => [m.name, m]));
+  const foreign = candidate.materials.filter((m) => {
+    const ref = refMats.get(m.name);
+    return m.areaPct >= tol.minMaterialAreaPct && (ref === undefined || ref.areaPct < 0.5);
+  });
+  if (foreign.length > 0) {
+    findings.push(finding("foreign-material", `materials in the build that the reference barely uses: ${foreign.map((m) => `${m.name} (${m.areaPct}%)`).join(", ")}`));
+  }
+
+  // --- missing-material: reference material >= 10% area, absent in candidate
+  const candMats = new Set(candidate.materials.map((m) => m.name));
+  const missing = reference.materials.filter((m) => m.areaPct >= 10 && !candMats.has(m.name));
+  if (missing.length > 0) {
+    findings.push(finding("missing-material", `materials the reference leans on but the build lacks: ${missing.map((m) => `${m.name} (${m.areaPct}% of reference)`).join(", ")}`));
+  }
+
+  // --- density: the most common real defect is UNDER-detail.
+  // SCOPE GUARD: density is bbox-volume-based, so comparing one house against a
+  // whole-city pack fires under-detailed every time — the city's bbox is mostly air
+  // and the house's isn't. The ratio is consistent only at similar scope; when the
+  // two bbox volumes differ >5x, skip and say why instead of firing the highest-
+  // severity finding in the system as noise.
+  const dR = reference.geometry.density.partsPer100Studs3;
+  const dC = candidate.geometry.density.partsPer100Studs3;
+  const volOf = (bbox: [number, number, number]) => bbox[0] * bbox[1] * bbox[2];
+  const volR = volOf(reference.geometry.density.bboxStuds);
+  const volC = volOf(candidate.geometry.density.bboxStuds);
+  if (volR > 0 && volC > 0) {
+    const scopeRatio = Math.max(volR, volC) / Math.min(volR, volC);
+    if (scopeRatio > 5) {
+      skipped.push(
+        `density (bbox volume differs ${round1(scopeRatio)}x between build and reference — ${scopeRatio > 50 ? "likely a single building vs a whole-map pack" : "scopes too far apart"}; density only fires at similar scope)`
+      );
+    } else if (dR > 0 && dC < dR * tol.densityLowRatio) {
+      findings.push(finding("under-detailed", `density ${dC}/100studs3 vs reference ${dR} (ratio ${round2(dC / dR)} < ${tol.densityLowRatio}) — the build reads sparser than the reference; add detail`));
+    } else if (dR > 0 && dC > dR * tol.densityHighRatio) {
+      findings.push(finding("over-detailed", `density ${dC}/100studs3 vs reference ${dR} (ratio ${round2(dC / dR)} > ${tol.densityHighRatio}) — part-budget risk; simplify`));
+    }
+  }
+
+  // --- no-curves: reference non-Block >= 15%, candidate < 5% — "everything is boxes"
+  const nonBlock = (m: Record<string, number>) => 100 - (m.Block ?? 0);
+  if (nonBlock(reference.geometry.shapeMix) >= 15 && nonBlock(candidate.geometry.shapeMix) < 5) {
+    findings.push(finding("no-curves", `reference is ${round1(nonBlock(reference.geometry.shapeMix))}% non-block geometry but the build is ${round1(nonBlock(candidate.geometry.shapeMix))}% — everything reads as boxes`));
+  }
+
+  // --- wall-thickness: only meaningful when BOTH sides are high-confidence
+  const wtR = reference.geometry.wallThickness;
+  const wtC = candidate.geometry.wallThickness;
+  if (wtR.confidence !== "high" || wtC.confidence !== "high") {
+    skipped.push(`wall-thickness (reference=${wtR.confidence}, build=${wtC.confidence} — needs both high)`);
+  } else if (wtR.modes[0] !== undefined && wtC.modes[0] !== undefined && Math.abs(wtC.modes[0] - wtR.modes[0]) > 0.5) {
+    findings.push(finding("wall-thickness", `wall thickness ${wtC.modes[0]} studs vs reference ${wtR.modes[0]}`, [`build ${wtC.modes[0]} (high confidence) vs reference ${wtR.modes[0]}`]));
+  }
+
+  // --- env-drift: live Lighting differs from the reference environment snapshot
+  const drifts: string[] = [];
+  envDrifts(candidate.environment, reference.environment, "environment", drifts);
+  if (drifts.length > 0) {
+    findings.push(finding("env-drift", `lighting/environment drifts from the reference (${drifts.length} differences)`, drifts));
+  }
+
+  return { findings, skipped };
+}

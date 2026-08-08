@@ -46,7 +46,8 @@ Agent ──stdio──► MCP server ──HTTP long-poll──► BuildKitPlug
 
 | Tool | What it does |
 |------|--------------|
-| `rbx_build` | Parametric primitives: `slab`, `room` (walls+floor+ceiling+openings), `stairs`, plus furniture/prop presets. |
+| `rbx_build` | Parametric primitives: `slab`, `room` (walls+floor+ceiling+openings), `stairs`, plus furniture/prop presets. Furniture auto-sizes when `size` is omitted. |
+| `rbx_style` | **Style packs:** extract a reference map into a reusable style (profile + shots + brief), then build new maps that look like it — `extract`/`shots`/`list`/`load`/`use`/`save_brief`/`apply`/`check`. Packs live in `~/.buildkit/styles/`; the profile drives `rbx_build` defaults and the `check` drift report. |
 | `rbx_edit` | Modify an existing target in place — one undo step. |
 | `rbx_batch` | Run several build/edit ops in one call = one undo step + one round trip. |
 | `rbx_group` | Group/ungroup/weld parts (kind-tag models like 'drawer'/'door'). |
@@ -170,13 +171,16 @@ place and add your Open Cloud key + Creator ID via the plugin's **Settings** pan
 ```powershell
 npm install
 npm run build   # tsc -> dist/, then regenerate + install the plugin .rbxmx
-npm test        # vitest: path mapping, GUI theme resolution, bridge routing + failover
+npm test        # vitest: path mapping, GUI theme resolution, bridge routing + failover, style-pack math + store
 ```
 
-The tests cover the pure-TypeScript layer (`src/sync.ts`, `src/gui.ts`, `src/bridge.ts`);
-the bridge suite drives real HTTP with a fake plugin, so the long-poll contract, place/ctx
-routing, shared-bridge promotion, and the endpoint guards are all exercised for real. The
-Luau plugin needs Studio and isn't covered — change it with corresponding care.
+The tests cover the pure-TypeScript layer (`src/sync.ts`, `src/gui.ts`, `src/bridge.ts`,
+`src/style.ts`, `src/styles.ts`); the bridge suite drives real HTTP with a fake plugin, so
+the long-poll contract, place/ctx routing, shared-bridge promotion, and the endpoint
+guards are all exercised for real. The style-pack suite checks palette clustering
+determinism, the confidence ladders, `checkProfile` findings, and the pack store against
+a temp `BUILDKIT_STYLES_DIR`. The Luau plugin needs Studio and isn't covered — change it
+with corresponding care.
 
 `plugin/BuildKitPlugin.rbxmx` is generated from `plugin/BuildKitPlugin.luau` but tracked so
 users can install without the toolchain: run `npm run build` and commit both together. CI

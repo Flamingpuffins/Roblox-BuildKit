@@ -59,6 +59,7 @@ run `npm run build` (compiles `dist/`, regenerates + installs the `.rbxmx`) and 
 | `rbx_undo(steps,redo)` | Undo/redo BuildKit mutations (also native Ctrl+Z). |
 | `rbx_gui(name,theme,root)` / `rbx_gui_preview(name,on/off)` | Build a styled ScreenGui from a component tree + edit-time CoreGui preview. |
 | `rbx_set_lighting(day\|noir)` | `day` before capturing; restore the game's lighting after. |
+| `rbx_style(mode,name?,target?,...)` | **Style packs:** distill a reference map into a reusable style, then build maps that look like it. `extract` (scan → profile → shots; needs Studio foreground for the sweep, then **write the brief**), `shots` (import your own PNGs — shots-only packs are valid), `list`/`load` (profile + brief + shots across sessions), `use` (make it the rbx_build defaults: fills ONLY omitted color/material/thickness/room-height), `save_brief`, `apply` (environment verbatim + defaults), `check` (drift report with actionable paths). Full workflow below. |
 | `rbx_use_place(name?)` | Multiple Studios open: pin commands to the place whose name contains `name` (omit = clear). Check `connectedPlaces` via `rbx_status`. |
 | `rbx_sync(paths[],target?,select?)` | **Push disk `.luau` into Studio** — deterministic fix for "I added/edited a file but Rojo didn't create it in Studio" (new files that make `require(WaitForChild)` hang). Maps each file to its DataModel path from its **service-named ancestor folder** + Rojo suffix (`.server`→Script, `.client`→LocalScript, `.luau`→ModuleScript, `init.luau`→parent folder). Pass files OR a directory (recurses `*.luau`); `target` overrides the path for a single file. Creates missing Folders, updates Source on match, **replaces** a wrong-class leaf (keeps children), one undo step, selects the result. Agent-triggered, **no sync session needed** (vs official Script Sync — see Gotchas). |
 | **play-mode testing** | **PRIMARY:** official `mcp__Roblox_Studio__execute_luau` `datamodel_type:"Server"` (or `"Client"`) after `start_stop_play(true)` — arbitrary Luau in the LIVE game, returns data, zero setup. **LAST RESORT:** `rbx_runtime(install)` + `rbx_run(code,timeout)` for a *persistent/parallel* in-game channel (resident coroutine holding state across calls) — but you must first **manually tick `ServerScriptService.LoadStringEnabled` in Properties** (not script-settable); `rbx_run` returns a clear "tick LoadStringEnabled" error until you do. Then `remove` when done. |
@@ -81,6 +82,44 @@ run `npm run build` (compiles `dist/`, regenerates + installs the `.rbxmx`) and 
 5. **Capture + critique after EVERY stage.** Never stack a stage on an unverified one.
 6. **Walk the space** (see Navigation & playtesting) before calling geometry done — captures hide clearance/climb bugs.
 7. Run the MANDATORY QA (below) before calling it done.
+
+## Building from a style reference
+
+When the user points at an existing map (or you've built one you want to match), don't
+improvise — extract a **style pack** and build from it. A pack is three layers and all
+three matter: `profile.json` (numbers: palette, materials, proportions, density,
+environment), `shots/*.png` (what the place actually looks like), `brief.md` (the prose
+judgment you wrote while looking at the shots). The profile alone is technically
+on-palette and soulless; the shots alone drift within an hour; the brief is the bridge.
+
+**The workflow:**
+
+1. `rbx_style(mode:'extract', name:<slug>, target?, interiorAt?)` — scans the map, saves
+   the profile, and shoots the sweep. **Needs Studio foregrounded** for the shots
+   (extraction is one-time per pack; the scan itself is headless-capable with
+   `shots:false`). You get the profile JSON + 4-5 shots back in the same response.
+2. **Write the brief immediately** — `rbx_style(mode:'save_brief', name, brief)`. At most
+   a paragraph each on: silhouette & massing, surface story (clean/worn/wet/dusty),
+   repetition & rhythm (the module that repeats), density gradient (what's lavished with
+   detail), light & time, and — the highest-value line in the pack — **three things that
+   would instantly read as wrong in this world** ("a clean white surface", "a right angle
+   in the rockwork", "a sans-serif sign"). An empty brief = the pack will drift.
+3. `rbx_style(mode:'use', name)` — rbx_build/rbx_batch now fill **only omitted**
+   color/material/wall-thickness/room-height from the pack (explicit values always win;
+   a `bed` never gets Concrete just because the map is concrete). `apply` also pushes the
+   pack's environment (lighting/atmosphere/sky/effects) onto the new place verbatim.
+4. Build, then **`rbx_style(mode:'check', name, target?)` after every stage — not once at
+   the end.** Drift compounds; a stage built on a drifted stage can't be fixed by
+   recoloring. Fix the findings (off-palette offenders come with instance paths), then
+   `check` again.
+5. **Re-open the shots (`rbx_style(mode:'load')`) when starting a new area** — composition
+   and layout come from the shots and the brief, NOT from memory of a description you read
+   an hour ago. The profile governs palette/material/proportion/density/atmosphere only.
+
+**Shots-only packs:** if the reference is someone else's live game (can't be opened in
+Studio), `rbx_style(mode:'shots', name, files:[{path,label}])` imports your screenshots
+into a pack — no profile. That's a valid, primary workflow: `load` + the brief carry the
+style across sessions; `check` just has no numbers to diff against.
 
 **Stop-and-ask after ~2–3 failed fixes on the same defect.** If a part keeps landing wrong, don't keep guessing coordinates and burning turns — that's thrashing. Capture the current state, state what you've tried, and ask (or re-plan). Re-planning early beats a pile of broken attempts.
 
