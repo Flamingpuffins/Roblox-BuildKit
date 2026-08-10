@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseProfile, type Profile } from "./style.js";
+import { atomicWriteFile } from "./atomic-file.js";
 
 export const STYLES_DIR = process.env.BUILDKIT_STYLES_DIR ?? path.join(os.homedir(), ".buildkit", "styles");
 
@@ -80,10 +81,10 @@ export async function savePack(name: string, data: { profile?: Profile; brief?: 
   const dir = packDir(name);
   await mkdir(dir, { recursive: true });
   if (data.profile) {
-    await writeFile(path.join(dir, "profile.json"), JSON.stringify(data.profile, null, 2), "utf8");
+    await atomicWriteFile(path.join(dir, "profile.json"), JSON.stringify(data.profile, null, 2));
   }
   if (data.brief !== undefined) {
-    await writeFile(path.join(dir, "brief.md"), data.brief, "utf8");
+    await atomicWriteFile(path.join(dir, "brief.md"), data.brief);
   }
   return dir;
 }
@@ -92,7 +93,7 @@ export async function saveBrief(name: string, text: string): Promise<string> {
   const dir = packDir(name);
   await mkdir(dir, { recursive: true });
   const p = path.join(dir, "brief.md");
-  await writeFile(p, text, "utf8");
+  await atomicWriteFile(p, text);
   return p;
 }
 
@@ -104,7 +105,7 @@ async function loadManifest(name: string): Promise<PackManifestEntry[]> {
 }
 
 async function writeManifest(name: string, manifest: PackManifestEntry[]): Promise<void> {
-  await writeFile(path.join(packDir(name), "shots", "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+  await atomicWriteFile(path.join(packDir(name), "shots", "manifest.json"), JSON.stringify(manifest, null, 2));
 }
 
 // Record a shot (already on disk or not) into the pack's manifest. Returns the manifest.

@@ -17,7 +17,9 @@ import { guiNode, normalizeGuiSpec, THEME_NAMES } from "./gui.js";
 import { mapFile, classOf } from "./sync.js";
 import {
   buildProfile,
+  blendProfiles,
   checkProfile,
+  combineStyleScans,
   fillSpecFromProfile,
   type Profile,
   type ScanResult,
@@ -34,6 +36,33 @@ import {
   slugify,
   type Pack,
 } from "./styles.js";
+import {
+  buildBuildingSheet,
+  checkBuildingSheet,
+  compileBuildingTemplate,
+  type BuildingScanResult,
+  type BuildingSheet,
+} from "./building.js";
+import {
+  listBuildingSheets,
+  loadBuildingSheet,
+  saveBuildingBrief,
+  saveBuildingSheet,
+} from "./buildings.js";
+import {
+  mapPlanDigest,
+  normalizeMapPlan,
+  plannedStructureAabb,
+  validateMapPlan,
+  type MapPlan,
+  type SheetReference,
+} from "./map-plan.js";
+import {
+  listMapPlans,
+  loadMapPlan,
+  saveMapPlan,
+  saveMapState,
+} from "./maps.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CAPTURE_PS1 = path.resolve(__dirname, "..", "scripts", "capture.ps1");
@@ -1185,7 +1214,7 @@ server.registerTool(
     description:
       "Distill an existing map into a reusable STYLE PACK, then build new maps that look like it. A pack has three layers — profile.json (palette/materials/proportions/density/environment), shots/*.png (what it looks like), brief.md (prose judgment) — and all three matter.\n" +
       "modes:\n" +
-      "  extract: scan `target` (omit = whole workspace), build a profile, save it as pack `name`, and shoot the shot sweep. REQUIRES STUDIO FOREGROUNDED for the sweep (OS window grab); pass shots:false for a headless scan. Then WRITE THE BRIEF via save_brief — a pack with an empty brief drifts.\n" +
+      "  extract: scan `target` (omit = whole workspace), or blend `sources:[{target,label,weight}]`; each source is normalized before weighting. Build a profile, save it as pack `name`, and shoot every source. REQUIRES STUDIO FOREGROUNDED for the sweep (OS window grab); pass shots:false for a headless scan. Then WRITE THE BRIEF via save_brief — a pack with an empty brief drifts.\n" +
       "  shots: import your own PNG/JPG screenshots into a pack (mode:'shots-only') — for reference maps you can't open in Studio. Valid and useful with no profile.\n" +
       "  list: one line per pack. load: profile + brief + up to 8 shots in one response — the payload that survives a session boundary.\n" +
       "  use: make the pack the server-side build-defaults style for rbx_build/rbx_batch (fills only OMITTED color/material/thickness/room-height).\n" +
@@ -1197,6 +1226,17 @@ server.registerTool(
       mode: z.enum(["extract", "shots", "list", "load", "use", "save_brief", "apply", "check"]),
       name: z.string().optional().describe("Pack slug. extract/use/save_brief/apply/check/load: the pack; list: unused; shots: pack to import into (created if absent)."),
       target: z.string().optional().describe("Instance name to scan (recursive). Omit = whole workspace."),
+      sources: z
+        .array(
+          z.object({
+            target: z.string().optional().describe("Reference instance; omit for the whole workspace."),
+            label: z.string().optional().describe("Human-readable provenance label."),
+            weight: z.number().positive().optional().describe("Influence in the blended sheet; defaults to 1."),
+            interiorAt: z.array(z.number()).length(3).optional().describe("Optional eye-level shot origin for this reference."),
+          })
+        )
+        .optional()
+        .describe("extract: multiple reference inputs. Each source is normalized before weighting so large maps do not drown out small references."),
       save: z.boolean().optional().describe("extract: persist the pack to disk (default true). shots:false + save:false = pure read-only scan."),
       shots: z.boolean().optional().describe("extract: run the shot sweep (default true). Needs Studio foregrounded; false works headless."),
       interiorAt: z.array(z.number()).length(3).optional().describe("extract: also shoot one eye-level interior at this [x,y,z] (camera at y+5)."),
@@ -1214,14 +1254,22 @@ server.registerTool(
       // --- extract: scan -> profile -> save -> shot sweep -----------------
       if (a.mode === "extract") {
         const name = (a.name || "style").trim();
-        const scan = (await bridge.sendCommand("style_scan", { target: a.target, sampleLimit: a.sampleLimit }, 60_000)) as ScanResult;
+        const sourceDefs = a.sources?.length
+          ? a.sources
+          : [{ target: a.target, label: undefined, weight: 1, interiorAt: a.interiorAt }];
+        const weightedScans: { scan: ScanResult; label?: string; weight?: number }[] = [];
+        for (const source of sourceDefs) {
+          const sourceScan = (await bridge.sendCommand("style_scan", { target: source.target, sampleLimit: a.sampleLimit }, 60_000)) as ScanResult;
+          weightedScans.push({ scan: sourceScan, label: source.label, weight: source.weight });
+        }
+        const scan = combineStyleScans(weightedScans);
         const profile = buildProfile(scan, { name });
         const persist = a.save !== false;
         let dir = "";
         if (persist) dir = await savePack(name, { profile });
         const dominant = profile.palette[0];
         const summary =
-          `${profile.source.partsScanned} parts (${scan.tuples.length} collapsed tuples), ` +
+          `${profile.source.partsScanned} parts across ${sourceDefs.length} input(s) (${scan.tuples.length} collapsed tuples), ` +
           `dominant ${dominant?.hex ?? "?"} @ ${dominant?.areaPct ?? 0}% area, density ${profile.geometry.density.partsPer100Studs3}/100studs3, ` +
           `${profile.materials.length} materials, wallThickness ${profile.geometry.wallThickness.confidence}, ` +
           `floorToFloor ${profile.geometry.floorToFloor.confidence}.` +
@@ -1242,21 +1290,27 @@ server.registerTool(
           let savedCam: any = null;
           try {
             savedCam = await bridge.sendCommand("save_camera");
-            const plan: { action: string; args: any; label: string; kind: string; desc: string }[] = [
-              { action: "frame", args: { target: a.target, view: "iso", zoom: 1.2 }, label: "iso-front", kind: "exterior", desc: "exterior 3/4 from SE (iso)" },
-              { action: "frame_dir", args: { target: a.target, azimuth: 120, elevation: 20, zoom: 1.15 }, label: "az-120", kind: "exterior", desc: "exterior from azimuth 120" },
-              { action: "frame_dir", args: { target: a.target, azimuth: 240, elevation: 20, zoom: 1.15 }, label: "az-240", kind: "exterior", desc: "exterior from azimuth 240" },
-              { action: "frame", args: { target: a.target, view: "top", zoom: 1.05 }, label: "top-plan", kind: "floorplan", desc: "top-down plan" },
-            ];
-            if (a.interiorAt) {
-              const p = a.interiorAt;
-              plan.push({
-                action: "set_camera",
-                args: { pos: [p[0], p[1] + 5, p[2]], look: [p[0], p[1] + 5, p[2] + 10] },
-                label: "interior-eye",
-                kind: "interior",
-                desc: "eye-level interior",
-              });
+            const plan: { action: string; args: any; label: string; kind: string; desc: string }[] = [];
+            for (let sourceIndex = 0; sourceIndex < sourceDefs.length; sourceIndex++) {
+              const source = sourceDefs[sourceIndex];
+              const prefix = slugify(source.label || `source-${sourceIndex + 1}`);
+              const suffix = sourceDefs.length > 1 ? ` (${source.label || `source ${sourceIndex + 1}`})` : "";
+              plan.push(
+                { action: "frame", args: { target: source.target, view: "iso", zoom: 1.2 }, label: `${prefix}-iso-front`, kind: "exterior", desc: `exterior 3/4 from SE${suffix}` },
+                { action: "frame_dir", args: { target: source.target, azimuth: 120, elevation: 20, zoom: 1.15 }, label: `${prefix}-az-120`, kind: "exterior", desc: `exterior azimuth 120${suffix}` },
+                { action: "frame_dir", args: { target: source.target, azimuth: 240, elevation: 20, zoom: 1.15 }, label: `${prefix}-az-240`, kind: "exterior", desc: `exterior azimuth 240${suffix}` },
+                { action: "frame", args: { target: source.target, view: "top", zoom: 1.05 }, label: `${prefix}-top-plan`, kind: "floorplan", desc: `top-down plan${suffix}` }
+              );
+              if (source.interiorAt) {
+                const p = source.interiorAt;
+                plan.push({
+                  action: "set_camera",
+                  args: { pos: [p[0], p[1] + 5, p[2]], look: [p[0], p[1] + 5, p[2] + 10] },
+                  label: `${prefix}-interior-eye`,
+                  kind: "interior",
+                  desc: `eye-level interior${suffix}`,
+                });
+              }
             }
             for (const s of plan) {
               try {
@@ -1378,6 +1432,345 @@ server.registerTool(
         return textResult(lines.join("\n"));
       }
       return errResult(`unknown mode: ${String(a.mode)}`);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
+);
+
+// --- building sheets: construction grammar from one or more real models -----
+server.registerTool(
+  "rbx_building_sheet",
+  {
+    title: "Building sheets (construction grammar)",
+    description:
+      "Extract HOW reference models are assembled, independent of visual style. A building sheet records hierarchy, normalized part recipes, joins, repeated modules, construction categories, and variation ranges. " +
+      "Use multiple `sources` to form a broader grammar. Workflow: extract -> inspect/write brief -> combine with one or more style sheets in rbx_map -> check after each stage. Modes: extract/list/load/save_brief/check.",
+    inputSchema: {
+      mode: z.enum(["extract", "list", "load", "save_brief", "check"]),
+      name: z.string().optional().describe("Building-sheet name."),
+      target: z.string().optional().describe("Single extract/check target. Omit for workspace."),
+      sources: z.array(z.object({
+        target: z.string().optional(),
+        label: z.string().optional(),
+        weight: z.number().positive().optional(),
+      })).optional().describe("extract: multiple model references, normalized then weighted."),
+      partLimit: z.number().int().positive().optional().describe("Maximum local part recipes per source; default 5000."),
+      brief: z.string().optional().describe("Human/agent judgment: assembly order, structural logic, variation rules, and instant failure modes."),
+    },
+  },
+  async (a) => {
+    try {
+      if (a.mode === "extract") {
+        const name = (a.name || "building-sheet").trim();
+        const sourceDefs = a.sources?.length ? a.sources : [{ target: a.target, label: undefined, weight: 1 }];
+        const scans: { scan: BuildingScanResult; label?: string; weight?: number }[] = [];
+        for (const source of sourceDefs) {
+          const scan = (await bridge.sendCommand("building_scan", { target: source.target, partLimit: a.partLimit }, 120_000)) as BuildingScanResult;
+          scans.push({ scan, label: source.label, weight: source.weight });
+        }
+        const sheet = buildBuildingSheet(scans, name);
+        const dir = await saveBuildingSheet(name, sheet);
+        return textResult({
+          sheet: sheet.name,
+          dir,
+          sources: sheet.sources,
+          templates: sheet.templates.length,
+          standards: sheet.standards,
+          warnings: sheet.warnings,
+          next: "Inspect the templates and save a short brief naming construction order, invariant joins, allowed variation, and what would instantly read as structurally wrong.",
+        });
+      }
+      if (a.mode === "list") {
+        const sheets = await listBuildingSheets();
+        return textResult(sheets.length ? sheets : "no building sheets yet");
+      }
+      if (a.mode === "load") {
+        if (!a.name) return errResult("load needs a building sheet name");
+        const stored = await loadBuildingSheet(a.name);
+        return textResult({ sheet: stored.sheet, brief: stored.brief, dir: stored.dir });
+      }
+      if (a.mode === "save_brief") {
+        if (!a.name || a.brief === undefined) return errResult("save_brief needs name and brief");
+        await loadBuildingSheet(a.name);
+        const file = await saveBuildingBrief(a.name, a.brief);
+        return textResult({ sheet: slugify(a.name), brief: file, chars: a.brief.length });
+      }
+      if (a.mode === "check") {
+        if (!a.name) return errResult("check needs a building sheet name");
+        const stored = await loadBuildingSheet(a.name);
+        const scan = (await bridge.sendCommand("building_scan", { target: a.target, partLimit: a.partLimit }, 120_000)) as BuildingScanResult;
+        const findings = checkBuildingSheet(scan, stored.sheet);
+        return textResult({ sheet: stored.name, target: scan.target, findings, passed: !findings.some((finding) => finding.severity === "high") });
+      }
+      return errResult(`unknown building-sheet mode: ${String(a.mode)}`);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
+);
+
+const SHEET_REF_SCHEMA = z.object({ name: z.string(), weight: z.number().positive().optional() });
+const MAP_VEC3_SCHEMA = z.array(z.number()).length(3);
+const MAP_OPERATION_SCHEMA = z.object({
+  id: z.string(),
+  action: z.enum(["build", "edit", "template"]),
+  args: z.object({}).passthrough(),
+  structure: z.string().optional(),
+  styleSheets: z.array(SHEET_REF_SCHEMA).optional(),
+});
+const MAP_PLAN_INPUT = z.object({
+  name: z.string(),
+  intent: z.string(),
+  site: z.object({ center: MAP_VEC3_SCHEMA, size: MAP_VEC3_SCHEMA }),
+  styleSheets: z.array(SHEET_REF_SCHEMA),
+  buildingSheets: z.array(SHEET_REF_SCHEMA),
+  zones: z.array(z.object({ id: z.string(), purpose: z.string(), center: MAP_VEC3_SCHEMA, size: MAP_VEC3_SCHEMA, density: z.enum(["landmark", "dense", "medium", "open"]).optional(), entry: z.boolean().optional() })),
+  connections: z.array(z.object({
+    id: z.string(), from: z.string(), to: z.string(), kind: z.enum(["road", "path", "bridge", "transit"]),
+    width: z.number().positive().optional(), bidirectional: z.boolean().optional(),
+  })).optional(),
+  structures: z.array(z.object({
+    id: z.string(), role: z.string(), zone: z.string(), center: MAP_VEC3_SCHEMA, size: MAP_VEC3_SCHEMA,
+    rotation: MAP_VEC3_SCHEMA.optional(), buildingSheet: z.string().optional(), template: z.string().optional(),
+    landmark: z.boolean().optional(), allowOverlap: z.boolean().optional(), notes: z.string().optional(),
+  })),
+  stages: z.array(z.object({
+    id: z.string(), kind: z.enum(["site", "shell", "detail", "circulation", "interior", "dressing", "qa"]),
+    description: z.string(), dependsOn: z.array(z.string()).optional(), operations: z.array(MAP_OPERATION_SCHEMA), requiredEvidence: z.array(z.string()).optional(),
+  })),
+  constraints: z.object({
+    maxParts: z.number().int().positive().optional(),
+    maxOperationsPerStage: z.number().int().positive().optional(),
+    minBuildingSpacing: z.number().nonnegative().optional(),
+    requireStageVerification: z.boolean().optional(),
+    requireConnectedZones: z.boolean().optional(),
+  }).optional(),
+}).passthrough();
+
+async function styleFromRefs(refs: SheetReference[], label: string): Promise<{ name: string; profile: Profile }> {
+  const inputs = [];
+  for (const ref of refs) {
+    const pack = await loadPack(ref.name);
+    if (!pack.profile) throw new Error(`style sheet "${ref.name}" is shots-only and cannot drive ${label}`);
+    inputs.push({ profile: pack.profile, weight: ref.weight, label: pack.name });
+  }
+  return { name: label, profile: blendProfiles(inputs, label) };
+}
+
+async function validatePersistedPlan(plan: MapPlan) {
+  const availableStyles = new Set<string>();
+  for (const ref of plan.styleSheets) {
+    try {
+      const pack = await loadPack(ref.name);
+      if (pack.profile) availableStyles.add(ref.name);
+    } catch {
+      // The validator reports the missing reference.
+    }
+  }
+  const availableBuildingSheets = new Map<string, Set<string>>();
+  const buildingTemplateParts = new Map<string, Map<string, number>>();
+  for (const ref of plan.buildingSheets) {
+    try {
+      const stored = await loadBuildingSheet(ref.name);
+      availableBuildingSheets.set(ref.name, new Set(stored.sheet.templates.map((template) => template.id)));
+      buildingTemplateParts.set(ref.name, new Map(stored.sheet.templates.map((template) => [template.id, template.recipe.length])));
+    } catch {
+      // The validator reports the missing reference.
+    }
+  }
+  let defaultStyle: { name: string; profile: Profile } | null = null;
+  try {
+    if (plan.styleSheets.length) defaultStyle = await styleFromRefs(plan.styleSheets, `${plan.name}-style`);
+  } catch {
+    // Missing style references are reported separately; schema validation still runs.
+  }
+  return validateMapPlan(plan, {
+    availableStyles,
+    availableBuildingSheets,
+    buildingTemplateParts,
+    validateBuildSpec: (raw) => {
+      const parsed = BUILD_SPEC.safeParse(raw);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        return `${issue.path.join(".") || "spec"}: ${issue.message}`;
+      }
+      try {
+        buildSpecWithStyle(parsed.data as unknown as Record<string, unknown>, defaultStyle, "map plan");
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    },
+  });
+}
+
+export function satisfiesEvidence(required: string, item: string): boolean {
+  const value = item.toLowerCase();
+  if (!value.includes(required.toLowerCase())) return false;
+  if (/\b(fail|failed|failing|dirty|blocked|missing|unreachable|broken)\b/.test(value)) return false;
+  return /\b(pass|passed|clean|checked|approved|reachable|clear|complete|completed|healthy|ok)\b/.test(value)
+    || /within budget|under budget/.test(value);
+}
+
+// --- full-map workflow: plan -> validate -> staged build -> verify ----------
+server.registerTool(
+  "rbx_map",
+  {
+    title: "Validated full-map build system",
+    description:
+      "Compose multiple style sheets and building sheets into a persisted map plan. The tool ENFORCES plan-before-build: save the macro layout and staged operations, run check, then start one bounded stage. " +
+      "Use action:'template' to instantiate a structure's learned building-sheet recipe at its planned bounds. Every build is tagged with plan/stage/op identity. A built stage must be verified with evidence before the next stage. Modes: save/list/load/check/start/verify/status.",
+    inputSchema: {
+      mode: z.enum(["save", "list", "load", "check", "start", "verify", "status"]),
+      name: z.string().optional().describe("Map-plan name for every mode except save (where plan.name is used)."),
+      plan: MAP_PLAN_INPUT.optional().describe("save: complete macro layout plus staged build/edit operations."),
+      stage: z.string().optional().describe("verify: stage id; defaults to the currently built stage."),
+      passed: z.boolean().optional().describe("verify: true only after the required QA evidence was actually checked."),
+      evidence: z.array(z.string()).optional().describe("verify: concise evidence such as 'rbx_qa clean', 'floor-plan capture checked', 'navcheck reachable'."),
+    },
+  },
+  async (a) => {
+    try {
+      if (a.mode === "save") {
+        if (!a.plan) return errResult("save needs a complete plan");
+        const plan = normalizeMapPlan(a.plan as unknown as Parameters<typeof normalizeMapPlan>[0]);
+        const dir = await saveMapPlan(plan);
+        return textResult({ plan: plan.name, dir, digest: mapPlanDigest(plan), next: "Run rbx_map(mode:'check',name) before start. Saving alone never authorizes a build." });
+      }
+      if (a.mode === "list") return textResult(await listMapPlans());
+      if (!a.name) return errResult(`${a.mode} needs a map-plan name`);
+      const stored = await loadMapPlan(a.name);
+      if (a.mode === "load") return textResult({ plan: stored.plan, state: stored.state, dir: stored.dir });
+      if (a.mode === "check") {
+        const validation = await validatePersistedPlan(stored.plan);
+        // A changed plan is a new execution contract. Never carry "verified" stage
+        // state across a new digest merely because the author reused the same ids.
+        if (stored.state.planDigest !== validation.digest) stored.state.stages = {};
+        stored.state.validation = validation;
+        stored.state.planDigest = validation.digest;
+        for (const stage of stored.plan.stages) stored.state.stages[stage.id] ??= { status: "pending" };
+        await saveMapState(stored.name, stored.state);
+        return textResult(validation);
+      }
+      if (a.mode === "status") {
+        let live: unknown = null;
+        try { live = await bridge.sendCommand("plan_scan", { planId: stored.name }, 30_000); } catch { live = "Studio unavailable; persisted state only"; }
+        return textResult({ plan: stored.name, validation: stored.state.validation, stages: stored.state.stages, live });
+      }
+      if (a.mode === "start") {
+        const validation = await validatePersistedPlan(stored.plan);
+        if (!validation.valid) return errResult({ message: "plan validation failed", validation });
+        if (!stored.state.validation?.valid || stored.state.planDigest !== validation.digest) {
+          return errResult("plan is new or changed since its last successful check; run rbx_map check before start");
+        }
+        for (const stage of stored.plan.stages) stored.state.stages[stage.id] ??= { status: "pending" };
+        const blocking = stored.plan.stages.find((stage) => stored.state.stages[stage.id]?.status === "built");
+        if (blocking && stored.plan.constraints.requireStageVerification) return errResult(`stage "${blocking.id}" is built but not verified; verify it before advancing`);
+        const next = stored.plan.stages.find((stage) => {
+          const state = stored.state.stages[stage.id];
+          return state?.status === "pending" && (stage.dependsOn ?? []).every((dependency) => stored.state.stages[dependency]?.status === "verified");
+        });
+        if (!next) {
+          const complete = stored.plan.stages.every((stage) => stored.state.stages[stage.id]?.status === "verified");
+          return textResult(complete ? "all map stages are built and verified" : "no stage is ready; inspect dependency and verification state");
+        }
+        const expectedBuildOps = next.operations.filter((operation) => operation.action === "build" || operation.action === "template").map((operation) => operation.id);
+        if (expectedBuildOps.length) {
+          const live = await bridge.sendCommand("plan_scan", { planId: stored.name }, 30_000) as { models?: { opId?: string; stageId?: string; planDigest?: string }[] };
+          const matchingStage = (live.models ?? []).filter((model) => model.stageId === next.id && expectedBuildOps.includes(model.opId ?? ""));
+          const stale = matchingStage.filter((model) => model.planDigest !== validation.digest).map((model) => model.opId);
+          if (stale.length) return errResult(`stage "${next.id}" has tagged builds from an older plan revision: ${[...new Set(stale)].join(", ")}; remove or reconcile them before starting the checked plan`);
+          const currentOps = new Set(matchingStage.filter((model) => model.planDigest === validation.digest).map((model) => model.opId));
+          if (currentOps.size) {
+            const missing = expectedBuildOps.filter((opId) => !currentOps.has(opId));
+            if (missing.length) return errResult(`stage "${next.id}" is partially present in Studio; refusing to duplicate it. Missing operations: ${missing.join(", ")}`);
+            stored.state.stages[next.id] = { status: "built", builtAt: new Date().toISOString(), result: { recoveredFromLiveScene: true, operations: [...currentOps] } };
+            await saveMapState(stored.name, stored.state);
+            return textResult({ plan: stored.name, stage: next.id, status: "built", recoveredFromLiveScene: true, requiredEvidence: next.requiredEvidence ?? [], next: "The stage already existed after a lost result. Verify it before advancing." });
+          }
+        }
+        const compiled: { action: "build" | "edit"; args: Record<string, unknown> }[] = [];
+        for (const operation of next.operations) {
+          if (operation.action === "edit") {
+            compiled.push({ action: "edit", args: operation.args });
+            continue;
+          }
+          let rawSpec: Record<string, unknown>;
+          if (operation.action === "template") {
+            if (!operation.structure) throw new Error(`template operation "${operation.id}" needs a structure`);
+            const structure = stored.plan.structures.find((candidate) => candidate.id === operation.structure);
+            if (!structure?.buildingSheet || !structure.template) throw new Error(`structure "${operation.structure}" needs buildingSheet and template`);
+            const buildingSheet = await loadBuildingSheet(structure.buildingSheet);
+            rawSpec = compileBuildingTemplate(buildingSheet.sheet, structure.template, {
+              center: structure.center,
+              size: structure.size,
+              name: typeof operation.args.name === "string" ? operation.args.name : `${slugify(stored.name)}-${slugify(operation.id)}`,
+              mirrorX: operation.args.mirrorX === true,
+              omitRoles: Array.isArray(operation.args.omitRoles) ? operation.args.omitRoles.filter((role): role is string => typeof role === "string") : undefined,
+              rotation: structure.rotation,
+            });
+          } else {
+            rawSpec = operation.args;
+          }
+          const parsed = BUILD_SPEC.parse(rawSpec);
+          const refs = operation.styleSheets?.length ? operation.styleSheets : stored.plan.styleSheets;
+          const style = await styleFromRefs(refs, `${stored.name}-${next.id}-${operation.id}`);
+          const { spec } = buildSpecWithStyle(parsed as unknown as Record<string, unknown>, style, `map operation ${operation.id}`);
+          compiled.push({
+            action: "build",
+            args: {
+              ...spec,
+              name: spec.name ?? `${slugify(stored.name)}-${slugify(operation.id)}`,
+              planId: stored.name,
+              planDigest: validation.digest,
+              stageId: next.id,
+              opId: operation.id,
+              structureId: operation.structure,
+              structureRotation: operation.structure ? stored.plan.structures.find((structure) => structure.id === operation.structure)?.rotation : undefined,
+            },
+          });
+        }
+        const result = compiled.length ? await bridge.sendCommand("batch", { ops: compiled }, 180_000) : { count: 0, note: "verification-only stage" };
+        stored.state.stages[next.id] = { status: "built", builtAt: new Date().toISOString(), result };
+        await saveMapState(stored.name, stored.state);
+        return textResult({ plan: stored.name, stage: next.id, kind: next.kind, result, requiredEvidence: next.requiredEvidence ?? [], next: "Run the required captures/QA/nav checks, then rbx_map verify. The next stage is locked until verification." });
+      }
+      if (a.mode === "verify") {
+        if (a.passed !== true) return errResult("verification only advances when passed:true after real checks; fix defects and rerun evidence first");
+        const stage = a.stage
+          ? stored.plan.stages.find((candidate) => candidate.id === a.stage)
+          : stored.plan.stages.find((candidate) => stored.state.stages[candidate.id]?.status === "built");
+        if (!stage) return errResult("no built stage is waiting for verification");
+        if (stored.state.stages[stage.id]?.status !== "built") return errResult(`stage "${stage.id}" is not awaiting verification`);
+        const evidence = a.evidence ?? [];
+        const missingEvidence = (stage.requiredEvidence ?? []).filter((required) => !evidence.some((item) => satisfiesEvidence(required, item)));
+        if (missingEvidence.length) return errResult(`verification evidence missing: ${missingEvidence.join(", ")}`);
+        const live = await bridge.sendCommand("plan_scan", { planId: stored.name }, 30_000) as { models?: { opId?: string; stageId?: string; planDigest?: string; center?: number[]; size?: number[]; structureRotation?: number[] }[] };
+        const expectedOps = stage.operations.filter((operation) => operation.action === "build" || operation.action === "template").map((operation) => operation.id);
+        const liveModels = (live.models ?? []).filter((model) => model.stageId === stage.id && model.planDigest === stored.state.planDigest);
+        const liveOps = new Set(liveModels.map((model) => model.opId));
+        const missingOps = expectedOps.filter((opId) => !liveOps.has(opId));
+        if (missingOps.length) return errResult(`live scene is missing tagged build operations for stage "${stage.id}": ${missingOps.join(", ")}`);
+        const duplicateOps = expectedOps.filter((opId) => liveModels.filter((model) => model.opId === opId).length !== 1);
+        if (duplicateOps.length) return errResult(`live scene has duplicate tagged builds for stage "${stage.id}": ${duplicateOps.join(", ")}`);
+        for (const operation of stage.operations.filter((candidate) => candidate.action === "template")) {
+          const structure = stored.plan.structures.find((candidate) => candidate.id === operation.structure);
+          const model = liveModels.find((candidate) => candidate.opId === operation.id);
+          if (!structure || !model?.center || !model.size) continue;
+          const expected = plannedStructureAabb(structure);
+          const outside = [0, 1, 2].some((axis) => Math.abs(model.center![axis] - expected.center[axis]) + model.size![axis] / 2 > expected.size[axis] / 2 + Math.max(0.5, expected.size[axis] * 0.03));
+          if (outside) return errResult(`template operation "${operation.id}" live bounds do not fit planned structure "${structure.id}"`);
+          const expectedRotation = structure.rotation ?? [0, 0, 0];
+          if (!model.structureRotation || expectedRotation.some((value, axis) => Math.abs(value - (model.structureRotation?.[axis] ?? 0)) > 0.01)) {
+            return errResult(`template operation "${operation.id}" does not carry the planned structure rotation`);
+          }
+        }
+        stored.state.stages[stage.id] = { ...stored.state.stages[stage.id], status: "verified", verifiedAt: new Date().toISOString(), evidence };
+        await saveMapState(stored.name, stored.state);
+        return textResult({ plan: stored.name, stage: stage.id, status: "verified", evidence, next: "The next dependency-ready stage may now start." });
+      }
+      return errResult(`unknown map mode: ${String(a.mode)}`);
     } catch (e) {
       return errResult(e);
     }

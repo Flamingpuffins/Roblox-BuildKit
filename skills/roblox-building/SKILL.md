@@ -64,6 +64,9 @@ run `npm run build` (compiles `dist/`, regenerates + installs the `.rbxmx`) and 
 | `rbx_sync(paths[],target?,select?)` | **Push disk `.luau` into Studio** — deterministic fix for "I added/edited a file but Rojo didn't create it in Studio" (new files that make `require(WaitForChild)` hang). Maps each file to its DataModel path from its **service-named ancestor folder** + Rojo suffix (`.server`→Script, `.client`→LocalScript, `.luau`→ModuleScript, `init.luau`→parent folder). Pass files OR a directory (recurses `*.luau`); `target` overrides the path for a single file. Creates missing Folders, updates Source on match, **replaces** a wrong-class leaf (keeps children), one undo step, selects the result. Agent-triggered, **no sync session needed** (vs official Script Sync — see Gotchas). |
 | **play-mode testing** | **PRIMARY:** official `mcp__Roblox_Studio__execute_luau` `datamodel_type:"Server"` (or `"Client"`) after `start_stop_play(true)` — arbitrary Luau in the LIVE game, returns data, zero setup. **LAST RESORT:** `rbx_runtime(install)` + `rbx_run(code,timeout)` for a *persistent/parallel* in-game channel (resident coroutine holding state across calls) — but you must first **manually tick `ServerScriptService.LoadStringEnabled` in Properties** (not script-settable); `rbx_run` returns a clear "tick LoadStringEnabled" error until you do. Then `remove` when done. |
 
+| `rbx_building_sheet(mode,name?,target?,sources?,...)` | **Construction grammar:** extract HOW one or more real models are assembled: hierarchy, normalized part recipes, graph production rules, semantic joins, repetition, categories, and variation ranges. `extract`/`list`/`load`/`save_brief`/`check`. Palette and lighting still come from style sheets. |
+| `rbx_map(mode,name?,plan?,...)` | **Full-map system:** persist a connected macro layout and staged operations combining multiple style and building sheets. Supports `action:'template'` to compile a learned recipe. Enforces `save -> check -> start one stage -> capture/QA/nav -> verify -> next stage`, with stable plan/stage/op tags and stale-plan protection. |
+
 **Gotchas:**
 - Captures include full Studio chrome. Close **Explorer + Output** panels for max viewport.
 - **CAPTURE PRIMARY: the official `mcp__Roblox_Studio__screen_capture`, ALWAYS first.** Get coords from `rbx_frame(target, view OR azimuth/elevation)` (or `execute_luau`: `cam = center + dir.Unit * (size.Magnitude/2 / tan(rad(fov)/2))`), feed `camera_position`+`look_at_position` to `screen_capture`. Clean (NO chrome) and works even when Studio is **backgrounded or MINIMIZED**. For a turntable, loop `rbx_frame(azimuth=...)` → `screen_capture` per angle. `iso` is steep on tall builds; use a low 3/4 like `Vector3.new(0.8,0.38,1).Unit`.
@@ -116,12 +119,59 @@ on-palette and soulless; the shots alone drift within an hour; the brief is the 
    and layout come from the shots and the brief, NOT from memory of a description you read
    an hour ago. The profile governs palette/material/proportion/density/atmosphere only.
 
+**Multiple style inputs:** use
+`sources:[{target:'ReferenceA',label:'hero',weight:2},{target:'ReferenceB'}]` during
+`extract`. Each source is normalized before weighting, so a huge map cannot silently
+drown out a smaller but intentional reference. A map plan can also blend multiple saved
+style sheets without reopening the source places.
+
 **Shots-only packs:** if the reference is someone else's live game (can't be opened in
 Studio), `rbx_style(mode:'shots', name, files:[{path,label}])` imports your screenshots
 into a pack — no profile. That's a valid, primary workflow: `load` + the brief carry the
 style across sessions; `check` just has no numbers to diff against.
 
 **Stop-and-ask after ~2–3 failed fixes on the same defect.** If a part keeps landing wrong, don't keep guessing coordinates and burning turns — that's thrashing. Capture the current state, state what you've tried, and ask (or re-plan). Re-planning early beats a pile of broken attempts.
+
+## Building sheets and full-map plans
+
+A style sheet answers **what the world looks like**. A building sheet answers **how its
+models are constructed**. Keep them separate: palette statistics cannot express that a
+cornice sits on a wall, a window bay repeats every six studs, or a floor is nested inside
+a shell.
+
+1. Extract one or more real assemblies with
+   `rbx_building_sheet(mode:'extract',name:'tenement-grammar',sources:[{target:'HouseA'},
+   {target:'HouseB',weight:0.75}])`. Keep targets narrow enough that part recipes are not
+   sampled. The sheet stores hierarchy, local-size/position ratios, joins, repeated roles,
+   category mix, observed variation ranges, parent-to-child production rules, and
+   recurring semantic part relations.
+2. Load it and write its brief. Name the required construction order, invariant
+   connections, acceptable variations, functional implications, and three structural
+   mistakes that would instantly break the reference language.
+3. Author an `rbx_map` plan with site bounds, entry zones, typed zone connections,
+   macro structure bboxes and roles,
+   weighted style/building sheet references, and bounded stages (`site`, `shell`,
+   `detail`, `circulation`, `interior`, `dressing`, `qa`). Include dependencies and
+   required evidence per stage.
+4. `rbx_map(mode:'save',plan:...)` only persists a draft. Run `mode:'check'`; it rejects
+   missing sheets/templates, invalid build specs, disconnected zones, unbuilt macro
+   structures, operations outside their declared structures, rotated footprints outside
+   zones, overlaps, dependency cycles, missing shell/QA, and part/stage budget violations. Editing the
+   plan changes its digest and invalidates the previous check.
+5. `rbx_map(mode:'start',name)` executes exactly one dependency-ready stage as an atomic
+   batch, using the weighted style blend for omitted defaults. Every created model gets
+   stable plan/stage/op/structure attributes. Use an operation with `action:'template'`
+   to compile the structure's learned recipe at its planned bounds; `mirrorX` and
+   `omitRoles` are controlled variations, while regular `build` operations remain
+   available for authored/inspired deviations. Template parts inherit the blended style,
+   off-center source pivots are normalized to their bbox, and structure rotation is
+   executed rather than merely documented.
+6. Capture and critique the stage, run the required `rbx_qa`, floor/room/side review,
+   `rbx_navcheck`, and performance checks, then call `mode:'verify'` with concise
+   evidence. The live scene is reconciled against operation tags; missing builds or
+   missing evidence keep the next stage locked. Evidence must state an affirmative result
+   (`qa clean`, `capture checked`, `navcheck reachable`); a string such as `qa failed`
+   does not satisfy the gate. Never rubber-stamp `passed:true`.
 
 ## House building process (floor-by-floor) — the standard order for a multi-floor building
 

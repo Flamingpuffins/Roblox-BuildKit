@@ -3,7 +3,16 @@
 // We assert on the exported BUILD_SPEC schema and the batch build-op validation — the
 // behaviors that previously reached the plugin unvalidated.
 import { describe, it, expect } from "vitest";
-import { BUILD_SPEC, validateBatchOps } from "../src/index.js";
+import { BUILD_SPEC, satisfiesEvidence, validateBatchOps } from "../src/index.js";
+
+describe("map verification evidence", () => {
+  it("requires an affirmative result instead of accepting a matching failure substring", () => {
+    expect(satisfiesEvidence("qa", "rbx_qa clean")).toBe(true);
+    expect(satisfiesEvidence("navcheck", "navcheck reachable")).toBe(true);
+    expect(satisfiesEvidence("qa", "qa failed with overlaps")).toBe(false);
+    expect(satisfiesEvidence("capture", "capture missing")).toBe(false);
+  });
+});
 
 describe("BUILD_SPEC (shared by rbx_build and rbx_batch)", () => {
   it("accepts a valid chair spec", () => {

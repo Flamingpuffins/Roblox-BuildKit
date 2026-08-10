@@ -47,7 +47,9 @@ Agent ──stdio──► MCP server ──HTTP long-poll──► BuildKitPlug
 | Tool | What it does |
 |------|--------------|
 | `rbx_build` | Parametric primitives: `slab`, `room` (walls+floor+ceiling+openings), `stairs`, plus furniture/prop presets. Furniture auto-sizes when `size` is omitted. |
-| `rbx_style` | **Style packs:** extract a reference map into a reusable style (profile + shots + brief), then build new maps that look like it — `extract`/`shots`/`list`/`load`/`use`/`save_brief`/`apply`/`check`. Packs live in `~/.buildkit/styles/`; the profile drives `rbx_build` defaults and the `check` drift report. |
+| `rbx_style` | **Style sheets:** extract one or multiple references into a reusable visual style (profile + shots + brief), then build new maps that look like it. Multi-input sheets normalize each source before weighting; saved sheets can also be blended by a map plan. |
+| `rbx_building_sheet` | **Construction sheets:** extract how one or multiple real models are assembled: hierarchy, normalized part recipes, graph production rules, semantic joins, repetition, categories, and variation ranges. Visual style stays separate. |
+| `rbx_map` | **Validated map workflow:** save a macro plan combining style + building sheets, prove zone connectivity and plan/build agreement, build one atomic stage, verify with required evidence, then unlock the next stage. Plans survive restarts in `~/.buildkit/maps/`. |
 | `rbx_edit` | Modify an existing target in place — one undo step. |
 | `rbx_batch` | Run several build/edit ops in one call = one undo step + one round trip. |
 | `rbx_group` | Group/ungroup/weld parts (kind-tag models like 'drawer'/'door'). |
@@ -175,11 +177,13 @@ npm test        # vitest: path mapping, GUI theme resolution, bridge routing + f
 ```
 
 The tests cover the pure-TypeScript layer (`src/sync.ts`, `src/gui.ts`, `src/bridge.ts`,
-`src/style.ts`, `src/styles.ts`); the bridge suite drives real HTTP with a fake plugin, so
+`src/style.ts`, `src/styles.ts`, `src/building.ts`, `src/buildings.ts`,
+`src/map-plan.ts`, `src/maps.ts`); the bridge suite drives real HTTP with a fake plugin, so
 the long-poll contract, place/ctx routing, shared-bridge promotion, and the endpoint
-guards are all exercised for real. The style-pack suite checks palette clustering
-determinism, the confidence ladders, `checkProfile` findings, and the pack store against
-a temp `BUILDKIT_STYLES_DIR`. The Luau plugin needs Studio and isn't covered — change it
+guards are all exercised for real. The sheet/map suites check palette clustering,
+multi-source blending, construction grammar, template compilation, connectivity/plan
+validation, staged state, atomic persistence, and stores
+against temporary directories. The Luau plugin needs Studio and isn't covered — change it
 with corresponding care.
 
 `plugin/BuildKitPlugin.rbxmx` is generated from `plugin/BuildKitPlugin.luau` but tracked so

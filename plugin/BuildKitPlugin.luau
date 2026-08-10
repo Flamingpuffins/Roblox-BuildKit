@@ -410,7 +410,21 @@ local PARAMETRIC_KINDS = {
 local _watched, _pending, _regenBusy = {}, {}, {}
 
 local function tagBuildKit(model, spec)
-	if not (model and spec and PARAMETRIC_KINDS[spec.kind]) then return end
+	if not (model and spec) then return end
+	-- Map-plan identity applies to EVERY generated model, including structural room /
+	-- slab / stairs kinds that are not parametric. This makes staged execution
+	-- restart-safe and lets plan_check reconcile the live scene by stable operation id.
+	if spec.planId then model:SetAttribute("BuildKitPlanId", tostring(spec.planId)) end
+	if spec.planDigest then model:SetAttribute("BuildKitPlanDigest", tostring(spec.planDigest)) end
+	if spec.stageId then model:SetAttribute("BuildKitStageId", tostring(spec.stageId)) end
+	if spec.opId then model:SetAttribute("BuildKitOpId", tostring(spec.opId)) end
+	if spec.structureId then model:SetAttribute("BuildKitStructureId", tostring(spec.structureId)) end
+	if type(spec.structureRotation) == "table" and #spec.structureRotation == 3 then
+		model:SetAttribute("BuildKitStructureRotationX", tonumber(spec.structureRotation[1]) or 0)
+		model:SetAttribute("BuildKitStructureRotationY", tonumber(spec.structureRotation[2]) or 0)
+		model:SetAttribute("BuildKitStructureRotationZ", tonumber(spec.structureRotation[3]) or 0)
+	end
+	if not PARAMETRIC_KINDS[spec.kind] then return end
 	model:SetAttribute("BuildKitKind", spec.kind)
 	local ok, json = pcall(function() return HttpService:JSONEncode(spec) end)
 	if ok then model:SetAttribute("BuildKitSpec", json) end
@@ -689,7 +703,14 @@ local function makePart(parent, ps, ox, oy, oz)
 	end
 	p.Anchored = true
 	p.Size = Vector3.new(sz[1], sz[2], sz[3])
-	local cf = CFrame.new(ox + pos[1], oy + pos[2], oz + pos[3])
+	local cf
+	if ps.groupRot then
+		cf = CFrame.new(ox, oy, oz)
+			* CFrame.Angles(math.rad(ps.groupRot[1]), math.rad(ps.groupRot[2]), math.rad(ps.groupRot[3]))
+			* CFrame.new(pos[1], pos[2], pos[3])
+	else
+		cf = CFrame.new(ox + pos[1], oy + pos[2], oz + pos[3])
+	end
 	if ps.rot then
 		cf = cf * CFrame.Angles(math.rad(ps.rot[1]), math.rad(ps.rot[2]), math.rad(ps.rot[3]))
 	end
@@ -774,7 +795,12 @@ local function build()
 		end
 		p.Anchored = true
 		p.Size = Vector3.new(sz[1] * scale, sz[2] * scale, sz[3] * scale)
-		local cf = CFrame.new(c.X + pos[1] * scale, c.Y + pos[2] * scale, c.Z + pos[3] * scale)
+		local cf
+		if ps.groupRot then
+			cf = CFrame.new(c) * CFrame.Angles(math.rad(ps.groupRot[1]), math.rad(ps.groupRot[2]), math.rad(ps.groupRot[3])) * CFrame.new(pos[1] * scale, pos[2] * scale, pos[3] * scale)
+		else
+			cf = CFrame.new(c.X + pos[1] * scale, c.Y + pos[2] * scale, c.Z + pos[3] * scale)
+		end
 		if ps.rot then cf = cf * CFrame.Angles(math.rad(ps.rot[1]), math.rad(ps.rot[2]), math.rad(ps.rot[3])) end
 		p.CFrame = cf
 		p.Color = col(ps.color, Color3.fromRGB(160, 160, 160))
@@ -1626,6 +1652,16 @@ local function buildProp(spec)
 		parts = PROP_PRESETS[pname](spec)
 	end
 	parts = parts or {}
+	local inherited = {}
+	for _, raw in ipairs(parts) do
+		local ps = {}
+		for key, value in pairs(raw) do ps[key] = value end
+		if ps.color == nil and spec.color ~= nil then ps.color = spec.color end
+		if ps.material == nil and spec.material ~= nil then ps.material = spec.material end
+		if ps.groupRot == nil and spec.rotation ~= nil then ps.groupRot = spec.rotation end
+		inherited[#inherited + 1] = ps
+	end
+	parts = inherited
 	local default = pname and (pname:sub(1, 1):upper() .. pname:sub(2)) or "Prop"
 	local model = getOrMakeModel(spec.parent, spec.name or default)
 	for _, ps in ipairs(parts) do
@@ -4502,8 +4538,15 @@ local function styleRound(v, d)
 end
 function handlers.style_scan(args)
 	args = args or {}
-	local root = findInst(args.target) or workspace
+	local root
+	if args.target then
+		root = findInst(args.target)
+		if not root then error("style_scan target not found: " .. tostring(args.target)) end
+	else
+		root = workspace
+	end
 	local descendants = root:GetDescendants()
+	if root:IsA("BasePart") then table.insert(descendants, 1, root) end
 	local n = #descendants
 	local sampleLimit = args.sampleLimit or 60000
 	local sampled = n > sampleLimit
@@ -4796,6 +4839,161 @@ function handlers.style_scan(args)
 			and { styleRound(bboxMax.X - bboxMin.X), styleRound(bboxMax.Y - bboxMin.Y), styleRound(bboxMax.Z - bboxMin.Z) }
 			or { 0, 0, 0 },
 	}
+end
+
+-- rbx_building_sheet(extract/check): hierarchy-aware construction evidence. Unlike
+-- style_scan, this intentionally keeps local positions and assembly ownership because
+-- the server needs to infer joins, repeated modules, and construction grammar.
+function handlers.building_scan(args)
+	args = args or {}
+	local root
+	if args.target then
+		root = findInst(args.target)
+		if not root then error("building_scan target not found: " .. tostring(args.target)) end
+	else
+		root = workspace
+	end
+	local partLimit = args.partLimit or 5000
+	local allParts = partsOf(root)
+	local sampled = #allParts > partLimit
+	local stride = sampled and math.max(1, math.ceil(#allParts / partLimit)) or 1
+
+	local assemblyInsts = {}
+	local assemblySet = {}
+	local function addAssembly(inst)
+		if assemblySet[inst] then return end
+		assemblySet[inst] = true
+		assemblyInsts[#assemblyInsts + 1] = inst
+	end
+	addAssembly(root)
+	for _, d in ipairs(root:GetDescendants()) do
+		if d:IsA("Model") or d:IsA("Folder") then addAssembly(d) end
+	end
+
+	local function relativeDepth(inst)
+		local depth = 0
+		local cur = inst
+		while cur and cur ~= root do
+			depth += 1
+			cur = cur.Parent
+		end
+		return depth
+	end
+	local function pivotOf(inst)
+		if inst:IsA("Model") then return inst:GetPivot() end
+		local center = bboxOf(inst)
+		return CFrame.new(center)
+	end
+	local function simpleAttributes(inst)
+		local out = {}
+		local count = 0
+		for key, value in pairs(inst:GetAttributes()) do
+			local kind = typeof(value)
+			if kind == "string" or kind == "number" or kind == "boolean" then
+				out[key] = value
+				count += 1
+				if count >= 20 then break end
+			end
+		end
+		return next(out) and out or nil
+	end
+
+	local assemblies = {}
+	for _, inst in ipairs(assemblyInsts) do
+		local center, size = bboxOf(inst)
+		local bboxCenterLocal = pivotOf(inst):PointToObjectSpace(center)
+		local partCount = #partsOf(inst)
+		local children = {}
+		for _, child in ipairs(inst:GetChildren()) do
+			if child:IsA("Model") or child:IsA("Folder") then children[#children + 1] = child:GetFullName() end
+		end
+		local primary
+		if inst:IsA("Model") and inst.PrimaryPart then primary = inst.PrimaryPart.Name end
+		assemblies[#assemblies + 1] = {
+			path = inst:GetFullName(),
+			name = inst.Name,
+			parent = inst ~= root and inst.Parent and inst.Parent:GetFullName() or nil,
+			depth = relativeDepth(inst),
+			bbox = { styleRound(size.X, 2), styleRound(size.Y, 2), styleRound(size.Z, 2) },
+			bboxCenterLocal = { styleRound(bboxCenterLocal.X, 3), styleRound(bboxCenterLocal.Y, 3), styleRound(bboxCenterLocal.Z, 3) },
+			partCount = partCount,
+			childAssemblies = children,
+			primaryPart = primary,
+			attributes = simpleAttributes(inst),
+		}
+	end
+
+	local samples = {}
+	for index = 1, #allParts, stride do
+		local part = allParts[index]
+		local owner = part.Parent
+		while owner and not assemblySet[owner] do owner = owner.Parent end
+		owner = owner or root
+		local localCf = pivotOf(owner):ToObjectSpace(part.CFrame)
+		local rx, ry, rz = localCf:ToOrientation()
+		local shape = part.ClassName
+		if shape == "Part" then shape = part.Shape.Name end
+		samples[#samples + 1] = {
+			path = part:GetFullName(),
+			name = part.Name,
+			assembly = owner:GetFullName(),
+			className = part.ClassName,
+			shape = shape,
+			size = { styleRound(part.Size.X, 2), styleRound(part.Size.Y, 2), styleRound(part.Size.Z, 2) },
+			localPosition = { styleRound(localCf.Position.X, 3), styleRound(localCf.Position.Y, 3), styleRound(localCf.Position.Z, 3) },
+			localRotation = { styleRound(math.deg(rx), 1), styleRound(math.deg(ry), 1), styleRound(math.deg(rz), 1) },
+			anchored = part.Anchored,
+			canCollide = part.CanCollide,
+		}
+	end
+	local warnings = {}
+	if sampled then warnings[#warnings + 1] = "part recipes sampled every " .. stride .. " parts; extract narrower targets for complete assembly recipes" end
+	return {
+		place = game.Name,
+		target = root:GetFullName(),
+		partCount = #allParts,
+		sampled = sampled,
+		stride = sampled and stride or nil,
+		assemblies = assemblies,
+		parts = samples,
+		warnings = #warnings > 0 and warnings or nil,
+	}
+end
+
+-- Reconcile persisted map-plan state with what actually exists in Studio. A server
+-- restart may forget an in-flight result, but tagged models remain authoritative.
+function handlers.plan_scan(args)
+	args = args or {}
+	local planId = args.planId and tostring(args.planId) or nil
+	local results = {}
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if inst:IsA("Model") then
+			local foundPlan = inst:GetAttribute("BuildKitPlanId")
+			if foundPlan and (not planId or tostring(foundPlan) == planId) then
+				local center, size = bboxOf(inst)
+				local count = 0
+				for _, part in ipairs(inst:GetDescendants()) do if part:IsA("BasePart") then count += 1 end end
+				results[#results + 1] = {
+					path = inst:GetFullName(),
+					model = inst.Name,
+					planId = tostring(foundPlan),
+					planDigest = inst:GetAttribute("BuildKitPlanDigest"),
+					stageId = inst:GetAttribute("BuildKitStageId"),
+					opId = inst:GetAttribute("BuildKitOpId"),
+					structureId = inst:GetAttribute("BuildKitStructureId"),
+					structureRotation = {
+						inst:GetAttribute("BuildKitStructureRotationX") or 0,
+						inst:GetAttribute("BuildKitStructureRotationY") or 0,
+						inst:GetAttribute("BuildKitStructureRotationZ") or 0,
+					},
+					center = { styleRound(center.X, 2), styleRound(center.Y, 2), styleRound(center.Z, 2) },
+					size = { styleRound(size.X, 2), styleRound(size.Y, 2), styleRound(size.Z, 2) },
+					parts = count,
+				}
+			end
+		end
+	end
+	return { planId = planId, models = results, count = #results }
 end
 
 -- rbx_style(apply): push a pack's environment snapshot onto the current place,

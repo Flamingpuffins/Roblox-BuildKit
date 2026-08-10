@@ -60,10 +60,38 @@ export interface ScanResult {
   environment: Record<string, unknown>;
   terrain: { materialsPainted: string[]; hasWater: boolean };
   bbox: [number, number, number];
+  // Present when several independent references were blended into one style sheet.
+  // The raw tuples are normalized per source before weighting so a huge city does not
+  // silently drown out a small but intentional reference building.
+  sources?: StyleSourceSummary[];
+  // A blended scan has no meaningful single bbox. Carry the weighted mean density
+  // explicitly instead of inventing a synthetic volume that looks like a measurement.
+  densityOverride?: number;
   // Reads the scan could not complete (e.g. Lighting.Technology). Surfaced at extract
   // time: an environment property that silently fails to record also silently fails to
   // apply, and the agent sees a successful apply over a place that doesn't match.
   warnings?: string[];
+}
+
+export interface StyleSourceSummary {
+  label: string;
+  place: string;
+  target: string;
+  weight: number;
+  partsScanned: number;
+  sampled: boolean;
+}
+
+export interface WeightedStyleScan {
+  scan: ScanResult;
+  label?: string;
+  weight?: number;
+}
+
+export interface WeightedProfile {
+  profile: Profile;
+  weight?: number;
+  label?: string;
 }
 
 export interface PaletteEntry {
@@ -134,6 +162,7 @@ export interface Profile {
     tuples: number;
     stride?: number;
     warnings?: string[];
+    sources?: StyleSourceSummary[];
   };
   palette: PaletteEntry[];
   materials: MaterialEntry[];
@@ -623,6 +652,261 @@ export function density(partCount: number, bbox: [number, number, number]): numb
   return round2((partCount * 100) / vol);
 }
 
+// Blend independent references into one style sheet. Each source contributes according
+// to its explicit weight (default 1), not its raw part/surface count. Within a source we
+// still preserve area weighting, so one large wall outweighs its own small greebles.
+export function combineStyleScans(inputs: WeightedStyleScan[]): ScanResult {
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    throw new Error("combineStyleScans: at least one scan is required");
+  }
+  if (inputs.length === 1 && (inputs[0].weight === undefined || inputs[0].weight === 1) && !inputs[0].label) {
+    return inputs[0].scan;
+  }
+
+  const tuples: ScanTuple[] = [];
+  const slabs: ScanSlab[] = [];
+  const combinedOpenings: ScanOpening[] = [];
+  const warnings: string[] = [];
+  const sources: StyleSourceSummary[] = [];
+  const meshes = new Map<string, number>();
+  const textures = new Map<string, { uses: number; studsPerTileU?: number; studsPerTileV?: number }>();
+  const surfaces = new Map<string, number>();
+  const terrainMaterials = new Set<string>();
+  let hasWater = false;
+  let totalWeight = 0;
+  let weightedDensity = 0;
+  let partCount = 0;
+  let sampled = false;
+  let maxStride = 1;
+  let bbox: [number, number, number] = [0, 0, 0];
+  let primary: { weight: number; scan: ScanResult } | null = null;
+
+  for (let index = 0; index < inputs.length; index++) {
+    const input = inputs[index];
+    const scan = input.scan;
+    if (!scan || !Array.isArray(scan.tuples)) throw new Error(`combineStyleScans: input ${index + 1} is not a style scan`);
+    const weight = input.weight ?? 1;
+    if (!Number.isFinite(weight) || weight <= 0) throw new Error(`combineStyleScans: input ${index + 1} weight must be > 0`);
+
+    totalWeight += weight;
+    partCount += scan.partCount;
+    sampled ||= scan.sampled;
+    maxStride = Math.max(maxStride, scan.stride ?? 1);
+    bbox = [Math.max(bbox[0], scan.bbox?.[0] ?? 0), Math.max(bbox[1], scan.bbox?.[1] ?? 0), Math.max(bbox[2], scan.bbox?.[2] ?? 0)];
+    if (!primary || weight > primary.weight) primary = { weight, scan };
+
+    const tupleArea = scan.tuples.reduce((sum, tuple) => sum + Math.max(0, tuple.area), 0) || 1;
+    const tupleCount = scan.tuples.reduce((sum, tuple) => sum + Math.max(0, tuple.count), 0) || 1;
+    for (const tuple of scan.tuples) {
+      const countScale = weight / tupleCount;
+      tuples.push({
+        ...tuple,
+        sizes: tuple.sizes.map((size) => [...size] as [number, number, number]),
+        count: tuple.count * countScale,
+        area: (tuple.area * weight) / tupleArea,
+        transparency: tuple.transparency * countScale,
+        reflectance: tuple.reflectance * countScale,
+        paths: tuple.paths ? [...tuple.paths] : undefined,
+      });
+    }
+
+    const slabArea = (scan.slabs ?? []).reduce((sum, slab) => sum + Math.max(0, slab.footprintArea), 0) || 1;
+    for (const slab of scan.slabs ?? []) slabs.push({ ...slab, footprintArea: (slab.footprintArea * weight) / slabArea });
+    combinedOpenings.push(...(scan.openings ?? []).map((opening) => ({ ...opening, size: [...opening.size] as [number, number, number] })));
+
+    for (const item of scan.assets?.meshes ?? []) meshes.set(item.id, (meshes.get(item.id) ?? 0) + item.uses * weight);
+    for (const item of scan.assets?.textures ?? []) {
+      const current = textures.get(item.id) ?? { uses: 0, studsPerTileU: item.studsPerTileU, studsPerTileV: item.studsPerTileV };
+      current.uses += item.uses * weight;
+      textures.set(item.id, current);
+    }
+    for (const item of scan.assets?.surfaceAppearances ?? []) surfaces.set(item.colorMap, (surfaces.get(item.colorMap) ?? 0) + item.uses * weight);
+    for (const material of scan.terrain?.materialsPainted ?? []) terrainMaterials.add(material);
+    hasWater ||= scan.terrain?.hasWater ?? false;
+    warnings.push(...(scan.warnings ?? []).map((warning) => `${input.label ?? scan.target}: ${warning}`));
+    sources.push({
+      label: input.label?.trim() || `source-${index + 1}`,
+      place: scan.place,
+      target: scan.target,
+      weight,
+      partsScanned: scan.partCount,
+      sampled: scan.sampled,
+    });
+    const sourceDensity = scan.densityOverride ?? density(scan.partCount, scan.bbox ?? [0, 0, 0]);
+    weightedDensity += sourceDensity * weight;
+  }
+
+  const primaryEnvironment = primary?.scan.environment ?? {};
+  if (inputs.some((input) => input.scan !== primary?.scan && JSON.stringify(input.scan.environment ?? {}) !== JSON.stringify(primaryEnvironment))) {
+    warnings.push(`environment differs across inputs; using the highest-weight source (${primary?.scan.target ?? "unknown"})`);
+  }
+
+  return {
+    place: sources.map((source) => source.place).join(" + "),
+    target: sources.map((source) => source.target).join(" + "),
+    partCount,
+    sampled,
+    stride: sampled ? maxStride : undefined,
+    tuples,
+    slabs,
+    openings: combinedOpenings,
+    assets: {
+      meshes: [...meshes].map(([id, uses]) => ({ id, uses })),
+      textures: [...textures].map(([id, value]) => ({ id, ...value })),
+      surfaceAppearances: [...surfaces].map(([colorMap, uses]) => ({ colorMap, uses })),
+    },
+    environment: primaryEnvironment,
+    terrain: { materialsPainted: [...terrainMaterials].sort(), hasWater },
+    bbox,
+    sources,
+    densityOverride: totalWeight > 0 ? weightedDensity / totalWeight : 0,
+    warnings: warnings.length ? warnings : undefined,
+  };
+}
+
+// Blend already-persisted style sheets for a map plan. This mirrors multi-source
+// extraction but operates on their durable summaries, allowing a map to combine several
+// sheets without reopening every reference place in Studio.
+export function blendProfiles(inputs: WeightedProfile[], name = "blended-style"): Profile {
+  if (!inputs.length) throw new Error("blendProfiles: at least one profile is required");
+  if (inputs.length === 1 && (inputs[0].weight === undefined || inputs[0].weight === 1)) return inputs[0].profile;
+  const weighted = inputs.map((input, index) => {
+    const weight = input.weight ?? 1;
+    if (!Number.isFinite(weight) || weight <= 0) throw new Error(`blendProfiles: input ${index + 1} weight must be > 0`);
+    return { ...input, weight };
+  });
+  const totalWeight = weighted.reduce((sum, input) => sum + input.weight, 0);
+  const average = (selector: (profile: Profile) => number) => round2(weighted.reduce((sum, input) => sum + selector(input.profile) * input.weight, 0) / totalWeight);
+  const paletteTuples: ScanTuple[] = [];
+  for (const input of weighted) {
+    for (const entry of input.profile.palette) {
+      paletteTuples.push({
+        color: [...entry.rgb],
+        material: entry.topMaterials[0] ?? "Unknown",
+        shape: "ProfileColor",
+        count: (entry.partPct / 100) * input.weight,
+        area: (entry.areaPct / 100) * input.weight,
+        sizes: [],
+        transparency: 0,
+        reflectance: 0,
+      });
+    }
+  }
+  const materialNames = new Set(weighted.flatMap((input) => input.profile.materials.map((material) => material.name)));
+  const materials = [...materialNames]
+    .map((materialName) => ({
+      name: materialName,
+      areaPct: round1(weighted.reduce((sum, input) => sum + (input.profile.materials.find((material) => material.name === materialName)?.areaPct ?? 0) * input.weight, 0) / totalWeight),
+      partPct: round1(weighted.reduce((sum, input) => sum + (input.profile.materials.find((material) => material.name === materialName)?.partPct ?? 0) * input.weight, 0) / totalWeight),
+    }))
+    .sort((a, b) => b.areaPct - a.areaPct);
+  const shapes = new Set(weighted.flatMap((input) => Object.keys(input.profile.geometry.shapeMix)));
+  const shapeMix = Object.fromEntries([...shapes].map((shape) => [shape, round1(weighted.reduce((sum, input) => sum + (input.profile.geometry.shapeMix[shape] ?? 0) * input.weight, 0) / totalWeight)]));
+  const vectorAverage = (selector: (profile: Profile) => [number, number, number]): [number, number, number] => [0, 1, 2].map((axis) => round1(weighted.reduce((sum, input) => sum + selector(input.profile)[axis] * input.weight, 0) / totalWeight)) as [number, number, number];
+  const highWallModes = weighted.flatMap((input) => input.profile.geometry.wallThickness.confidence === "high" ? input.profile.geometry.wallThickness.modes.map((mode) => ({ mode, weight: input.weight })) : []);
+  const wallMode = highWallModes.length ? weightedMedian(highWallModes.map((entry) => ({ value: entry.mode, weight: entry.weight }))) : null;
+  const highFloorModes = weighted.flatMap((input) => input.profile.geometry.floorToFloor.confidence === "high" && input.profile.geometry.floorToFloor.mode !== null ? [{ mode: input.profile.geometry.floorToFloor.mode, weight: input.weight }] : []);
+  const floorMode = highFloorModes.length ? weightedMedian(highFloorModes.map((entry) => ({ value: entry.mode, weight: entry.weight }))) : null;
+  const highWallProfiles = weighted.filter((input) => input.profile.geometry.wallThickness.confidence === "high").length;
+  const highFloorProfiles = weighted.filter((input) => input.profile.geometry.floorToFloor.confidence === "high" && input.profile.geometry.floorToFloor.mode !== null).length;
+  const primary = [...weighted].sort((a, b) => b.weight - a.weight)[0];
+  const sources: StyleSourceSummary[] = weighted.flatMap((input, index) => input.profile.source.sources?.length
+    ? input.profile.source.sources.map((source) => ({ ...source, weight: source.weight * input.weight }))
+    : [{ label: input.label ?? input.profile.name ?? `style-${index + 1}`, place: input.profile.source.place, target: input.profile.source.target, weight: input.weight, partsScanned: input.profile.source.partsScanned, sampled: input.profile.source.sampled }]);
+
+  return {
+    schema: PROFILE_SCHEMA_VERSION,
+    name,
+    created: new Date().toISOString(),
+    source: {
+      place: sources.map((source) => source.place).join(" + "),
+      target: sources.map((source) => source.target).join(" + "),
+      partsScanned: weighted.reduce((sum, input) => sum + input.profile.source.partsScanned, 0),
+      sampled: weighted.some((input) => input.profile.source.sampled),
+      tuples: paletteTuples.length,
+      sources,
+      warnings: weighted.some((input) => JSON.stringify(input.profile.environment) !== JSON.stringify(primary.profile.environment)) ? ["environment differs across blended sheets; using the highest-weight sheet"] : undefined,
+    },
+    palette: clusterPalette(paletteTuples),
+    materials,
+    surface: {
+      neonAreaPct: average((profile) => profile.surface.neonAreaPct),
+      glassAreaPct: average((profile) => profile.surface.glassAreaPct),
+      transparentPartPct: average((profile) => profile.surface.transparentPartPct),
+      meanReflectance: average((profile) => profile.surface.meanReflectance),
+    },
+    assets: {
+      meshes: mergeAssetUses(weighted.flatMap((input) => input.profile.assets.meshes.map((asset) => ({ key: asset.id, uses: asset.uses * input.weight })))).map((asset) => ({ id: asset.key, uses: asset.uses })),
+      textures: mergeTextures(weighted),
+      surfaceAppearances: mergeAssetUses(weighted.flatMap((input) => input.profile.assets.surfaceAppearances.map((asset) => ({ key: asset.colorMap, uses: asset.uses * input.weight })))).map((asset) => ({ colorMap: asset.key, uses: asset.uses })),
+    },
+    environment: primary.profile.environment,
+    terrain: {
+      materialsPainted: [...new Set(weighted.flatMap((input) => input.profile.terrain.materialsPainted))].sort(),
+      hasWater: weighted.some((input) => input.profile.terrain.hasWater),
+    },
+    geometry: {
+      partCount: weighted.reduce((sum, input) => sum + input.profile.geometry.partCount, 0),
+      shapeMix,
+      sizeQuantiles: {
+        p10: vectorAverage((profile) => profile.geometry.sizeQuantiles.p10),
+        p50: vectorAverage((profile) => profile.geometry.sizeQuantiles.p50),
+        p90: vectorAverage((profile) => profile.geometry.sizeQuantiles.p90),
+      },
+      wallThickness: { modes: wallMode === null ? [] : [round1(wallMode)], confidence: highWallProfiles === weighted.length ? "high" : highWallProfiles ? "low" : "none" },
+      floorToFloor: { values: highFloorModes.map((entry) => round1(entry.mode)), mode: floorMode === null ? null : round1(floorMode), confidence: highFloorProfiles === weighted.length ? "high" : highFloorProfiles ? "low" : "none" },
+      openings: {
+        door: uniquePairs(weighted.flatMap((input) => input.profile.geometry.openings.door)),
+        window: uniquePairs(weighted.flatMap((input) => input.profile.geometry.openings.window)),
+        confidence: weighted.every((input) => input.profile.geometry.openings.confidence === "high") ? "high" : weighted.some((input) => input.profile.geometry.openings.confidence !== "none") ? "low" : "none",
+      },
+      density: {
+        partsPer100Studs3: average((profile) => profile.geometry.density.partsPer100Studs3),
+        bboxStuds: vectorAverage((profile) => profile.geometry.density.bboxStuds),
+      },
+    },
+    tolerance: {
+      paletteDeltaE: average((profile) => profile.tolerance.paletteDeltaE),
+      minMaterialAreaPct: average((profile) => profile.tolerance.minMaterialAreaPct),
+      densityLowRatio: average((profile) => profile.tolerance.densityLowRatio),
+      densityHighRatio: average((profile) => profile.tolerance.densityHighRatio),
+    },
+  };
+}
+
+function weightedMedian(items: { value: number; weight: number }[]): number {
+  const sorted = [...items].sort((a, b) => a.value - b.value);
+  const half = sorted.reduce((sum, item) => sum + item.weight, 0) / 2;
+  let accumulated = 0;
+  for (const item of sorted) {
+    accumulated += item.weight;
+    if (accumulated >= half) return item.value;
+  }
+  return sorted[sorted.length - 1]?.value ?? 0;
+}
+
+function mergeAssetUses(items: { key: string; uses: number }[]): { key: string; uses: number }[] {
+  const map = new Map<string, number>();
+  for (const item of items) map.set(item.key, (map.get(item.key) ?? 0) + item.uses);
+  return [...map].map(([key, uses]) => ({ key, uses: round2(uses) }));
+}
+
+function mergeTextures(inputs: (WeightedProfile & { weight: number })[]): ScanAssets["textures"] {
+  const map = new Map<string, { uses: number; studsPerTileU?: number; studsPerTileV?: number }>();
+  for (const input of inputs) {
+    for (const item of input.profile.assets.textures) {
+      const current = map.get(item.id) ?? { uses: 0, studsPerTileU: item.studsPerTileU, studsPerTileV: item.studsPerTileV };
+      current.uses += item.uses * input.weight;
+      map.set(item.id, current);
+    }
+  }
+  return [...map].map(([id, value]) => ({ id, ...value, uses: round2(value.uses) }));
+}
+
+function uniquePairs(values: [number, number][]): [number, number][] {
+  return [...new Map(values.map((value) => [value.join("x"), value])).values()];
+}
+
 // ---------------------------------------------------------------------------
 // buildProfile — compose everything into the v1 schema (§2)
 // ---------------------------------------------------------------------------
@@ -657,6 +941,7 @@ export function buildProfile(scan: ScanResult, opts: BuildProfileOptions): Profi
       tuples: scan.tuples.length,
       stride: scan.stride,
       warnings: scan.warnings?.length ? scan.warnings : undefined,
+      sources: scan.sources?.length ? scan.sources : undefined,
     },
     palette: clusterPalette(scan.tuples),
     materials: materialHistogram(scan.tuples),
@@ -671,7 +956,7 @@ export function buildProfile(scan: ScanResult, opts: BuildProfileOptions): Profi
       wallThickness: wallThickness(scan.slabs ?? []),
       floorToFloor: floorToFloor(scan.slabs ?? []),
       openings: openings(scan.openings ?? []),
-      density: { partsPer100Studs3: density(scan.partCount, bbox), bboxStuds: bbox },
+      density: { partsPer100Studs3: scan.densityOverride ?? density(scan.partCount, bbox), bboxStuds: bbox },
     },
     tolerance,
   };

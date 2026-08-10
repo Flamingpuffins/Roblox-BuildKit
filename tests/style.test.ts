@@ -6,6 +6,8 @@ import {
   buildProfile,
   checkProfile,
   clusterPalette,
+  combineStyleScans,
+  blendProfiles,
   fillSpecFromProfile,
   floorToFloor,
   labToRgb,
@@ -20,6 +22,28 @@ import {
   type ScanSlab,
 } from "../src/style.js";
 import fixture from "./fixtures/scan-noir.json";
+
+describe("multi-source style sheets", () => {
+  it("normalizes each source before weighting so a huge input cannot drown out a small one", () => {
+    const huge = mkScan({ partCount: 10000, bbox: [100, 10, 100], tuples: [{ color: [10, 10, 10], material: "Concrete", shape: "Block", count: 10000, area: 1000000, sizes: [[10, 10, 10]], transparency: 0, reflectance: 0 }] });
+    const small = mkScan({ partCount: 10, bbox: [10, 10, 10], tuples: [{ color: [220, 30, 30], material: "Brick", shape: "Block", count: 10, area: 100, sizes: [[1, 1, 1]], transparency: 0, reflectance: 0 }] });
+    const combined = combineStyleScans([{ scan: huge, label: "city" }, { scan: small, label: "hero" }]);
+    const profile = buildProfile(combined, { name: "broad" });
+    expect(profile.source.sources).toHaveLength(2);
+    expect(profile.palette.length).toBe(2);
+    expect(profile.palette.map((entry) => entry.areaPct).sort((a, b) => b - a)).toEqual([50, 50]);
+  });
+
+  it("blends persisted profiles and uses the highest-weight environment", () => {
+    const a = buildProfile(mkScan({ environment: { lighting: { ClockTime: 2 } }, tuples: [{ color: [20, 20, 20], material: "Concrete", shape: "Block", count: 1, area: 1, sizes: [[1, 1, 1]], transparency: 0, reflectance: 0 }] }), { name: "a" });
+    const b = buildProfile(mkScan({ environment: { lighting: { ClockTime: 14 } }, tuples: [{ color: [220, 220, 220], material: "Wood", shape: "Block", count: 1, area: 1, sizes: [[1, 1, 1]], transparency: 0, reflectance: 0 }] }), { name: "b" });
+    const blended = blendProfiles([{ profile: a, weight: 3 }, { profile: b, weight: 1 }], "mix");
+    expect(blended.name).toBe("mix");
+    expect(blended.environment).toEqual(a.environment);
+    expect(blended.source.sources).toHaveLength(2);
+    expect(blended.palette.length).toBeGreaterThan(1);
+  });
+});
 
 // --- helpers ---------------------------------------------------------------
 
