@@ -82,6 +82,17 @@ describe("map plan validation", () => {
     expect(validateMapPlan(parsedLegacy, context).issues.some((issue) => issue.code === "unreachable-zones")).toBe(false);
   });
 
+  it.each([
+    ["site vector", (plan: any) => { plan.site.center = [0, 1]; }, /site\.center/],
+    ["zone size", (plan: any) => { plan.zones[0].size = [10, -1, 10]; }, /zones\.0\.size\.1/],
+    ["stage operations", (plan: any) => { plan.stages[0].operations = [{}]; }, /stages\.0\.operations\.0/],
+    ["constraints", (plan: any) => { plan.constraints.maxParts = 0; }, /constraints\.maxParts/],
+  ])("rejects malformed current-schema nested %s", (_label, mutate, pathPattern) => {
+    const malformed: any = JSON.parse(JSON.stringify(validPlan()));
+    mutate(malformed);
+    expect(() => parseMapPlan(malformed)).toThrow(pathPattern);
+  });
+
   it("rejects macro structures that are unbuilt or contradicted by their build operations", () => {
     const plan = validPlan();
     plan.stages[1].operations = plan.stages[1].operations.filter((operation) => operation.structure !== "shops");
@@ -118,6 +129,34 @@ describe("map plan validation", () => {
     expect(validateMapPlan(plan, context).valid).toBe(true);
     const emptyContext = { ...context, buildingTemplateParts: new Map([["tenements", new Map([["building-1", 0]])]]) };
     expect(validateMapPlan(plan, emptyContext).issues.some((issue) => issue.code === "empty-building-template")).toBe(true);
+  });
+
+  it("rejects edit-only stages as unrecoverable but permits empty and mixed stages", () => {
+    const editOnly = validPlan();
+    editOnly.stages[0].operations = [{ id: "recolor", action: "edit", args: { target: "Road", op: "recolor" } }];
+    expect(validateMapPlan(editOnly, context).issues.some((issue) => issue.code === "edit-only-stage-unrecoverable")).toBe(true);
+
+    const mixed = validPlan();
+    mixed.stages[0].operations.push({ id: "site-edit", action: "edit", args: { target: "Ground", op: "rename", value: "Site" } });
+    expect(validateMapPlan(mixed, context).issues.some((issue) => issue.code === "edit-only-stage-unrecoverable")).toBe(false);
+    expect(validateMapPlan(validPlan(), context).issues.some((issue) => issue.code === "edit-only-stage-unrecoverable")).toBe(false);
+  });
+
+  it("validates operation-level style overrides independently of plan defaults", () => {
+    const plan = validPlan();
+    plan.stages[1].operations[0].styleSheets = [{ name: "missing-override" }];
+    const result = validateMapPlan(plan, {
+      ...context,
+      unavailableStyles: new Map([["shots-only", "is shots-only and cannot fill build defaults"]]),
+    });
+    expect(result.issues.some((issue) => issue.code === "unknown-operation-style-sheet" && issue.message.includes("missing-override"))).toBe(true);
+
+    plan.stages[1].operations[0].styleSheets = [{ name: "shots-only" }];
+    const shotsOnly = validateMapPlan(plan, {
+      ...context,
+      unavailableStyles: new Map([["shots-only", "is shots-only and cannot fill build defaults"]]),
+    });
+    expect(shotsOnly.issues.some((issue) => issue.code === "unusable-operation-style-sheet" && issue.message.includes("shots-only"))).toBe(true);
   });
 
   it("requires learned-template execution for rotated structures and computes their world bounds", () => {

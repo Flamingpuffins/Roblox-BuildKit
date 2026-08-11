@@ -63,6 +63,26 @@ describe("BUILD_SPEC (shared by rbx_build and rbx_batch)", () => {
     });
     expect(r.success).toBe(false);
   });
+
+  it.each([
+    { kind: "slab", center: [0, 0, 0], size: [10, 0, 10] },
+    { kind: "prop", center: [0, 0, 0], parts: [{ size: [1, -1, 1] }] },
+    { kind: "prop", center: [0, 0, 0], parts: [{ size: [1, 1, 1], transparency: -0.1 }] },
+    { kind: "prop", center: [0, 0, 0], scale: 0 },
+    { kind: "sofa", center: [0, 0, 0], seats: 0 },
+    { kind: "stairs", center: [0, 0, 0], size: [10, 5, 10], steps: -2 },
+    { kind: "slab", center: [0, 0, 0], size: [10, 1, 10], thickness: 0 },
+    { kind: "chair", center: [0, 0, 0], color: [300, 0, 0] },
+  ])("rejects invalid dimensions, counts, ranges, and colors: %j", (spec) => {
+    expect(BUILD_SPEC.safeParse(spec).success).toBe(false);
+  });
+
+  it("keeps legitimate negative offsets and rotations legal", () => {
+    expect(BUILD_SPEC.safeParse({
+      kind: "prop", center: [-10, 0, 5],
+      parts: [{ size: [1, 2, 3], pos: [-4, 0, 2], rot: [-90, 45, 0] }],
+    }).success).toBe(true);
+  });
 });
 
 describe("validateBatchOps", () => {

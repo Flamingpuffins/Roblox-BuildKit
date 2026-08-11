@@ -24,6 +24,13 @@ afterAll(async () => {
 });
 
 describe("styles store", () => {
+  it("sniffs the correct MIME for supported imported image formats", () => {
+    expect(styles.imageMime(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe("image/png");
+    expect(styles.imageMime(Buffer.from([0xff, 0xd8, 0xff, 0x00]))).toBe("image/jpeg");
+    expect(styles.imageMime(Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39]))).toBe("image/gif");
+    expect(styles.imageMime(Buffer.from("not image"))).toBeNull();
+  });
+
   it("points STYLES_DIR at BUILDKIT_STYLES_DIR", () => {
     expect(styles.STYLES_DIR).toBe(path.join(tmp, "styles"));
   });
@@ -80,6 +87,31 @@ describe("styles store", () => {
     expect(pack.manifest[0]).toMatchObject({ source: "import", kind: "user", label: "main street" });
   });
 
+  it("keeps imported filenames unique for repeated labels within and across calls", async () => {
+    const imgPath = path.join(tmp, "collision-source.weird");
+    await writeFile(imgPath, PNG);
+    await styles.addShots("collision-pack", [
+      { path: imgPath, label: "Main Street" },
+      { path: imgPath, label: "Main Street" },
+    ]);
+    await styles.addShots("collision-pack", [{ path: imgPath, label: "Main Street" }]);
+    const pack = await styles.loadPack("collision-pack");
+    const files = pack.manifest.map((entry) => entry.file);
+    expect(new Set(files).size).toBe(3);
+    expect(files.every((file) => /^main-street-.+\.png$/.test(file))).toBe(true);
+    for (const file of files) expect((await readFile(path.join(pack.dir, "shots", file))).equals(PNG)).toBe(true);
+  });
+
+  it("serializes concurrent manifest appends without losing entries", async () => {
+    const count = 24;
+    await Promise.all(Array.from({ length: count }, (_, index) =>
+      styles.recordShot("concurrent-pack", `capture-${index}.png`, `capture ${index}`, "exterior", "capture")
+    ));
+    const pack = await styles.loadPack("concurrent-pack");
+    expect(pack.manifest).toHaveLength(count);
+    expect(new Set(pack.manifest.map((entry) => entry.file)).size).toBe(count);
+  });
+
   it("addShots rejects non-images", async () => {
     const fakePath = path.join(tmp, "fake.png");
     await writeFile(fakePath, "definitely not an image");
@@ -109,5 +141,11 @@ describe("styles store", () => {
     const profile = buildProfile(fixture as unknown as Parameters<typeof buildProfile>[0], { name: "bad" }) as Profile;
     await styles.savePack("bad-schema", { profile: { ...profile, schema: 99 } });
     await expect(styles.loadPack("bad-schema")).rejects.toThrow(/schema v99/);
+  });
+
+  it("loadPack rejects malformed nested current-schema profile data", async () => {
+    const profile = buildProfile(fixture as unknown as Parameters<typeof buildProfile>[0], { name: "bad-nested" });
+    await styles.savePack("bad-nested", { profile: { ...profile, geometry: {} } as any });
+    await expect(styles.loadPack("bad-nested")).rejects.toThrow(/style profile: malformed \(geometry\./);
   });
 });

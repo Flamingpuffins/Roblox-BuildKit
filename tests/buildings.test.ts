@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { buildBuildingSheet, type BuildingScanResult } from "../src/building.js";
@@ -45,5 +45,14 @@ describe("building sheet store", () => {
 
   it("rejects traversal", () => {
     expect(() => store.buildingSheetDir("../../bad")).toThrow();
+  });
+
+  it("rejects malformed nested current-schema sheets when loading", async () => {
+    const sheet = buildBuildingSheet([{ scan }], "Broken Nested");
+    const dir = await store.saveBuildingSheet("Broken Nested", sheet);
+    const malformed: any = JSON.parse(JSON.stringify(sheet));
+    malformed.templates[0].variation.bboxMin = [];
+    await writeFile(path.join(dir, "sheet.json"), JSON.stringify(malformed));
+    await expect(store.loadBuildingSheet("Broken Nested")).rejects.toThrow(/templates\.0\.variation\.bboxMin/);
   });
 });

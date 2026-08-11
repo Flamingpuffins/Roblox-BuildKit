@@ -107,6 +107,35 @@ describe("command round trip", () => {
     await expect(b.sendCommand("ping", {}, 150)).rejects.toThrow(/timeout waiting for edit plugin on action "ping"/);
   });
 
+  it("removes a timed-out queued command before a later plugin poll", async () => {
+    const port = await freePort();
+    const b = await startBridge(port);
+    await expect(b.sendCommand("stale", {}, 100)).rejects.toThrow(/command was never dispatched/);
+    expect(await pollBriefly(port, "LatePlugin", "edit", 200)).toBeNull();
+  });
+
+  it("reports that a dispatched command may still be running when its result times out", async () => {
+    const port = await freePort();
+    const b = await startBridge(port);
+    const pending = b.sendCommand("slow", {}, 150);
+    const rejected = expect(pending).rejects.toThrow(/command was dispatched and may still be running/);
+    const poll = await req(port, "GET", "/poll?place=P&ctx=edit");
+    expect(JSON.parse(poll.body).action).toBe("slow");
+    await rejected;
+  });
+
+  it("never serves an expired queued command even before its timeout callback runs", async () => {
+    const port = await freePort();
+    const b = await startBridge(port);
+    const pending = b.sendCommand("expired", {}, 5000);
+    const rejected = expect(pending).rejects.toThrow(/command was never dispatched/);
+    // Force only the command's absolute deadline into the past; its 5s timer is
+    // still pending, so takeFor() itself must discard and reject it.
+    (b as any).queue[0].deadline = Date.now() - 1;
+    expect(await pollBriefly(port, "LatePlugin", "edit", 200)).toBeNull();
+    await rejected;
+  });
+
   it("propagates a plugin-side error as a rejection", async () => {
     const port = await freePort();
     const b = await startBridge(port);
@@ -227,13 +256,54 @@ describe("shared bridge (owner / client)", () => {
     await serveOne(port, "MyPlace", () => "served by promoted owner");
     await expect(pending).resolves.toBe("served by promoted owner");
   });
+
+  it("forwards lease operations from client mode to the owner", async () => {
+    const port = await freePort();
+    const owner = await startBridge(port);
+    const client = await startBridge(port);
+    expect(await client.acquireLease("shared", 1000)).toBe(true);
+    expect(await owner.acquireLease("shared", 1000)).toBe(false);
+    await client.releaseLease("shared");
+    expect(await owner.acquireLease("shared", 1000)).toBe(true);
+  });
+
+  it("drops owner leases on death and lets a client acquire after promotion", async () => {
+    const port = await freePort();
+    const owner = await startBridge(port);
+    const client = await startBridge(port);
+    expect(await owner.acquireLease("orphaned", 60_000)).toBe(true);
+    await owner.stop();
+    expect(await client.acquireLease("orphaned", 1000)).toBe(true);
+  });
+});
+
+describe("leases", () => {
+  it("enforces contention, release, and expiry", async () => {
+    const port = await freePort();
+    const b = await startBridge(port);
+    expect(await b.acquireLease("build", 100)).toBe(true);
+    expect(await b.acquireLease("build", 100)).toBe(false);
+    await b.releaseLease("build");
+    expect(await b.acquireLease("build", 100)).toBe(true);
+    await new Promise((r) => setTimeout(r, 125));
+    expect(await b.acquireLease("build", 100)).toBe(true);
+  });
+
+  it("validates keys and clamps TTLs to the supported range", async () => {
+    const port = await freePort();
+    const b = await startBridge(port);
+    await expect(b.acquireLease("", 1000)).rejects.toThrow(/lease key/);
+    expect(await b.acquireLease("clamped", 1)).toBe(true);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(await b.acquireLease("clamped", 1)).toBe(false);
+  });
 });
 
 describe("endpoint guards", () => {
   it("rejects browser-origin requests to the plugin endpoints", async () => {
     const port = await freePort();
     await startBridge(port);
-    for (const [method, path] of [["GET", "/poll?place=P"], ["POST", "/result"], ["POST", "/submit"]] as const) {
+    for (const [method, path] of [["GET", "/poll?place=P"], ["POST", "/result"], ["POST", "/submit"], ["POST", "/lease"], ["POST", "/unlease"]] as const) {
       const withOrigin = await req(port, method, path, {}, { Origin: "https://evil.example" });
       expect(withOrigin.status, `${method} ${path} with Origin`).toBe(403);
       const withFetchSite = await req(port, method, path, {}, { "Sec-Fetch-Site": "cross-site" });
@@ -266,6 +336,8 @@ describe("endpoint guards", () => {
       ["POST", "/result"],
       ["POST", "/submit"],
       ["POST", "/config"],
+      ["POST", "/lease"],
+      ["POST", "/unlease"],
       ["GET", "/places"],
     ] as const) {
       const noToken = await req(port, method, path, {});

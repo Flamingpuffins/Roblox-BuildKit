@@ -2,6 +2,8 @@
 // local part placement, joins, repetition, and controlled variation. They deliberately
 // exclude palette/environment; those remain the responsibility of style sheets.
 
+import { z } from "zod";
+
 export const BUILDING_SHEET_SCHEMA_VERSION = 1 as const;
 
 export type Vec3 = [number, number, number];
@@ -448,14 +450,66 @@ export function buildBuildingSheet(inputs: WeightedBuildingScan[], name: string)
   };
 }
 
+const persistenceFinite = z.number().finite();
+const persistenceNonNegative = persistenceFinite.nonnegative();
+const persistenceVec3 = z.tuple([persistenceFinite, persistenceFinite, persistenceFinite]);
+const persistencePositiveVec3 = z.tuple([persistenceFinite.positive(), persistenceFinite.positive(), persistenceFinite.positive()]);
+const assemblyCategorySchema = z.enum(["building", "shell", "floor", "room", "wall", "opening", "roof", "circulation", "detail", "prop", "generic"]);
+const relationSchema = z.enum(["above", "below", "adjacent-x", "adjacent-z", "inside"]);
+const rangeSchema = z.object({ min: persistenceNonNegative, typical: persistenceNonNegative, max: persistenceNonNegative }).strict()
+  .refine((range) => range.min <= range.typical && range.typical <= range.max, "must satisfy min <= typical <= max");
+const categoryMixSchema = z.object({
+  building: persistenceNonNegative, shell: persistenceNonNegative, floor: persistenceNonNegative,
+  room: persistenceNonNegative, wall: persistenceNonNegative, opening: persistenceNonNegative,
+  roof: persistenceNonNegative, circulation: persistenceNonNegative, detail: persistenceNonNegative,
+  prop: persistenceNonNegative, generic: persistenceNonNegative,
+}).strict();
+
+export const BUILDING_SHEET_PERSISTENCE_SCHEMA = z.object({
+  schema: z.literal(BUILDING_SHEET_SCHEMA_VERSION), name: z.string().min(1), created: z.string().min(1),
+  sources: z.array(z.object({
+    label: z.string(), place: z.string(), target: z.string(), weight: persistenceFinite.positive(),
+    partsScanned: z.number().int().nonnegative(), sampled: z.boolean(),
+  }).strict()),
+  standards: z.object({
+    anchoredPartPct: persistenceFinite.min(0).max(100), collidablePartPct: persistenceFinite.min(0).max(100),
+    hierarchyDepth: rangeSchema, partsPerAssembly: rangeSchema, categoryMix: categoryMixSchema,
+  }).strict(),
+  templates: z.array(z.object({
+    id: z.string().min(1), name: z.string(), category: assemblyCategorySchema, examples: z.array(z.string()),
+    frequency: persistenceNonNegative, bbox: persistencePositiveVec3, partCount: rangeSchema,
+    variation: z.object({ bboxMin: persistencePositiveVec3, bboxMax: persistencePositiveVec3 }).strict(),
+    childCategories: z.array(assemblyCategorySchema),
+    recipe: z.array(z.object({
+      role: z.string().min(1), className: z.string(), shape: z.string(), sizeRatio: persistenceVec3,
+      positionRatio: persistenceVec3, rotation: persistenceVec3, anchored: z.boolean(), canCollide: z.boolean(),
+    }).strict()),
+    connections: z.array(z.object({
+      a: z.string().min(1), b: z.string().min(1), relation: relationSchema, gap: persistenceNonNegative,
+    }).strict()),
+    repetition: z.array(z.object({
+      role: z.string().min(1), axis: z.enum(["x", "y", "z"]), count: z.number().int().positive(),
+      spacingRatio: persistenceFinite.positive(), toleranceRatio: persistenceNonNegative,
+    }).strict()),
+  }).strict()),
+  grammar: z.object({
+    productions: z.array(z.object({ parent: assemblyCategorySchema, child: assemblyCategorySchema, count: rangeSchema, support: persistenceFinite.min(0).max(1) }).strict()),
+    relations: z.array(z.object({ aRole: z.string().min(1), bRole: z.string().min(1), relation: relationSchema, support: persistenceFinite.min(0).max(1) }).strict()),
+  }).strict().optional(),
+  vocabulary: z.object({ assemblyNames: z.array(z.string()), partRoles: z.array(z.string()) }).strict(),
+  guidance: z.array(z.string()), warnings: z.array(z.string()).optional(),
+}).strict();
+
 export function parseBuildingSheet(value: unknown): BuildingSheet {
   if (!value || typeof value !== "object") throw new Error("building sheet: not an object");
   const sheet = value as Record<string, unknown>;
   if (sheet.schema !== BUILDING_SHEET_SCHEMA_VERSION) throw new Error(`building sheet schema v${String(sheet.schema)} is not supported (this BuildKit reads v${BUILDING_SHEET_SCHEMA_VERSION}); re-extract the sheet`);
-  if (typeof sheet.name !== "string" || !Array.isArray(sheet.sources) || !Array.isArray(sheet.templates) || !sheet.standards || typeof sheet.standards !== "object") {
-    throw new Error("building sheet: malformed (missing name/sources/templates/standards)");
+  const parsed = BUILDING_SHEET_PERSISTENCE_SCHEMA.safeParse(value);
+  if (!parsed.success) {
+    const details = parsed.error.issues.slice(0, 4).map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; ");
+    throw new Error(`building sheet: malformed (${details})`);
   }
-  return sheet as unknown as BuildingSheet;
+  return parsed.data as BuildingSheet;
 }
 
 export function checkBuildingSheet(scan: BuildingScanResult, reference: BuildingSheet): BuildingFinding[] {

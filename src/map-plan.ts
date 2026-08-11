@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 
 export const MAP_PLAN_SCHEMA_VERSION = 1 as const;
 export type MapVec3 = [number, number, number];
@@ -89,9 +90,10 @@ export interface PlanValidationIssue {
 
 export interface MapPlanValidationContext {
   availableStyles?: Set<string>;
+  unavailableStyles?: Map<string, string>;
   availableBuildingSheets?: Map<string, Set<string>>;
   buildingTemplateParts?: Map<string, Map<string, number>>;
-  validateBuildSpec?: (spec: Record<string, unknown>) => string | null;
+  validateBuildSpec?: (spec: Record<string, unknown>, operation: MapOperation) => string | null;
 }
 
 export interface MapPlanValidation {
@@ -125,23 +127,62 @@ export function normalizeMapPlan(input: Omit<MapPlan, "schema" | "created" | "co
   };
 }
 
+const persistenceFinite = z.number().finite();
+const persistenceVec3 = z.tuple([persistenceFinite, persistenceFinite, persistenceFinite]);
+const persistencePositiveVec3 = z.tuple([persistenceFinite.positive(), persistenceFinite.positive(), persistenceFinite.positive()]);
+const sheetReferenceSchema = z.object({ name: z.string().min(1), weight: persistenceFinite.positive().optional() }).strict();
+const mapConstraintsSchema = z.object({
+  maxParts: z.number().int().positive(), maxOperationsPerStage: z.number().int().positive(),
+  minBuildingSpacing: persistenceFinite.nonnegative(), requireStageVerification: z.boolean(), requireConnectedZones: z.boolean(),
+}).strict();
+
+export const MAP_PLAN_PERSISTENCE_SCHEMA = z.object({
+  schema: z.literal(MAP_PLAN_SCHEMA_VERSION), name: z.string().min(1), created: z.string().min(1), intent: z.string(),
+  site: z.object({ center: persistenceVec3, size: persistencePositiveVec3 }).strict(),
+  styleSheets: z.array(sheetReferenceSchema), buildingSheets: z.array(sheetReferenceSchema),
+  zones: z.array(z.object({
+    id: z.string().min(1), purpose: z.string(), center: persistenceVec3, size: persistencePositiveVec3,
+    density: z.enum(["landmark", "dense", "medium", "open"]).optional(), entry: z.boolean().optional(),
+  }).strict()),
+  connections: z.array(z.object({
+    id: z.string().min(1), from: z.string().min(1), to: z.string().min(1),
+    kind: z.enum(["road", "path", "bridge", "transit"]), width: persistenceFinite.positive().optional(), bidirectional: z.boolean().optional(),
+  }).strict()).optional(),
+  structures: z.array(z.object({
+    id: z.string().min(1), role: z.string(), zone: z.string().min(1), center: persistenceVec3, size: persistencePositiveVec3,
+    rotation: persistenceVec3.optional(), buildingSheet: z.string().min(1).optional(), template: z.string().min(1).optional(),
+    landmark: z.boolean().optional(), allowOverlap: z.boolean().optional(), notes: z.string().optional(),
+  }).strict()),
+  stages: z.array(z.object({
+    id: z.string().min(1), kind: z.enum(["site", "shell", "detail", "circulation", "interior", "dressing", "qa"]),
+    description: z.string(), dependsOn: z.array(z.string().min(1)).optional(),
+    operations: z.array(z.object({
+      id: z.string().min(1), action: z.enum(["build", "edit", "template"]), args: z.record(z.unknown()),
+      structure: z.string().min(1).optional(), styleSheets: z.array(sheetReferenceSchema).optional(),
+    }).strict()), requiredEvidence: z.array(z.string()).optional(),
+  }).strict()),
+  constraints: mapConstraintsSchema.partial({ requireConnectedZones: true }),
+}).strict();
+
+function mapPlanParseError(error: z.ZodError): Error {
+  const details = error.issues.slice(0, 4).map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; ");
+  return new Error(`map plan: malformed (${details})`);
+}
+
 export function parseMapPlan(value: unknown): MapPlan {
   if (!value || typeof value !== "object") throw new Error("map plan: not an object");
   const plan = value as Record<string, unknown>;
   if (plan.schema !== MAP_PLAN_SCHEMA_VERSION) throw new Error(`map plan schema v${String(plan.schema)} is not supported (this BuildKit reads v${MAP_PLAN_SCHEMA_VERSION})`);
-  if (typeof plan.name !== "string" || typeof plan.intent !== "string" || !plan.site || !Array.isArray(plan.zones) || !Array.isArray(plan.structures) || !Array.isArray(plan.stages)) {
-    throw new Error("map plan: malformed (missing name/intent/site/zones/structures/stages)");
-  }
-  const legacyWithoutConnections = !Array.isArray(plan.connections);
-  const constraints = plan.constraints && typeof plan.constraints === "object"
-    ? { ...(plan.constraints as Partial<MapPlan["constraints"]>) }
-    : {};
+  const parsed = MAP_PLAN_PERSISTENCE_SCHEMA.safeParse(value);
+  if (!parsed.success) throw mapPlanParseError(parsed.error);
+  const legacyWithoutConnections = parsed.data.connections === undefined;
+  const constraints = { ...parsed.data.constraints } as Partial<MapPlan["constraints"]>;
   // Connectivity did not exist in early schema-v1 plans. Keep those plans readable
   // without silently imposing a constraint they could not have authored.
   if (legacyWithoutConnections && constraints.requireConnectedZones === undefined) constraints.requireConnectedZones = false;
   return normalizeMapPlan({
-    ...(plan as unknown as Parameters<typeof normalizeMapPlan>[0]),
-    connections: legacyWithoutConnections ? [] : plan.connections as ZoneConnection[],
+    ...(parsed.data as unknown as Parameters<typeof normalizeMapPlan>[0]),
+    connections: legacyWithoutConnections ? [] : parsed.data.connections as ZoneConnection[],
     constraints,
   });
 }
@@ -165,8 +206,12 @@ export function validateMapPlan(plan: MapPlan, context: MapPlanValidationContext
   validateSheetRefs(plan.buildingSheets, "building", issues);
 
   if (context.availableStyles) {
-    const missing = plan.styleSheets.map((ref) => ref.name).filter((name) => !context.availableStyles!.has(name));
+    const missing = plan.styleSheets.map((ref) => ref.name).filter((name) => !context.availableStyles!.has(name) && !context.unavailableStyles?.has(name));
     if (missing.length) error("unknown-style-sheet", `style sheets not found: ${missing.join(", ")}`);
+    for (const ref of plan.styleSheets) {
+      const reason = context.unavailableStyles?.get(ref.name);
+      if (reason) error("unusable-style-sheet", `style sheet "${ref.name}" ${reason}`);
+    }
   }
   if (context.availableBuildingSheets) {
     const missing = plan.buildingSheets.map((ref) => ref.name).filter((name) => !context.availableBuildingSheets!.has(name));
@@ -252,6 +297,11 @@ export function validateMapPlan(plan: MapPlan, context: MapPlanValidationContext
   const builtStructures = new Set<string>();
   for (const stage of plan.stages) {
     if (stage.operations.length > plan.constraints.maxOperationsPerStage) error("stage-too-large", `stage "${stage.id}" has ${stage.operations.length} operations; max is ${plan.constraints.maxOperationsPerStage}`);
+    const hasEdits = stage.operations.some((operation) => operation.action === "edit");
+    const hasRecoverableBuildMarker = stage.operations.some((operation) => operation.action === "build" || operation.action === "template");
+    if (hasEdits && !hasRecoverableBuildMarker) {
+      error("edit-only-stage-unrecoverable", `stage "${stage.id}" contains edits but no build/template operation; after a lost result it cannot be recovered safely. Keep edits in a mixed atomic stage with a tagged build/template operation`);
+    }
     for (const dependency of stage.dependsOn ?? []) if (!stageById.has(dependency)) error("unknown-stage-dependency", `stage "${stage.id}" depends on missing stage "${dependency}"`);
     for (const operation of stage.operations) {
       if (operation.structure && !structureById.has(operation.structure)) error("unknown-operation-structure", `operation "${operation.id}" references missing structure "${operation.structure}"`);
@@ -266,7 +316,7 @@ export function validateMapPlan(plan: MapPlan, context: MapPlanValidationContext
         }
       }
       if (operation.action === "build" && context.validateBuildSpec) {
-        const message = context.validateBuildSpec(operation.args);
+        const message = context.validateBuildSpec(operation.args, operation);
         if (message) error("invalid-build-operation", `operation "${operation.id}": ${message}`);
       }
       if (operation.action === "template") {
@@ -279,7 +329,17 @@ export function validateMapPlan(plan: MapPlan, context: MapPlanValidationContext
           if (count === 0) error("empty-building-template", `template "${structure.template}" on structure "${structure.id}" has no direct part recipe`);
         }
       }
-      if (operation.styleSheets) validateSheetRefs(operation.styleSheets, `operation ${operation.id} style`, issues);
+      if (operation.styleSheets) {
+        validateSheetRefs(operation.styleSheets, `operation ${operation.id} style`, issues);
+        if (context.availableStyles) {
+          const missing = operation.styleSheets.map((ref) => ref.name).filter((name) => !context.availableStyles!.has(name) && !context.unavailableStyles?.has(name));
+          if (missing.length) error("unknown-operation-style-sheet", `operation "${operation.id}" style sheets not found: ${missing.join(", ")}`);
+          for (const ref of operation.styleSheets) {
+            const reason = context.unavailableStyles?.get(ref.name);
+            if (reason) error("unusable-operation-style-sheet", `operation "${operation.id}" style sheet "${ref.name}" ${reason}`);
+          }
+        }
+      }
     }
   }
   for (const structure of plan.structures) {

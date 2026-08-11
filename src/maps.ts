@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { parseMapPlan, type MapPlan, type MapPlanValidation } from "./map-plan.js";
+import { mapPlanDigest, parseMapPlan, type MapPlan, type MapPlanValidation } from "./map-plan.js";
 import { slugify } from "./styles.js";
 import { atomicWriteFile } from "./atomic-file.js";
 
@@ -80,16 +80,22 @@ export async function listMapPlans(): Promise<{ name: string; modified: string; 
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const dir = path.join(MAP_PLANS_DIR, entry.name);
-    if ((await readOptional(path.join(dir, "plan.json"))) === null) continue;
+    const planRaw = await readOptional(path.join(dir, "plan.json"));
+    if (planRaw === null) continue;
     const stateRaw = await readOptional(path.join(dir, "state.json"));
     let valid = false;
     let complete = false;
     if (stateRaw) {
       try {
         const state = JSON.parse(stateRaw) as MapExecutionState;
-        valid = state.validation?.valid === true;
-        const statuses = Object.values(state.stages ?? {});
-        complete = statuses.length > 0 && statuses.every((stage) => stage.status === "verified");
+        const plan = parseMapPlan(JSON.parse(planRaw));
+        const currentDigest = mapPlanDigest(plan);
+        const current = state.planDigest === currentDigest;
+        valid = current && state.validation?.valid === true;
+        const statuses = plan.stages.map((stage) => state.stages?.[stage.id]?.status);
+        complete = current && statuses.length > 0 && statuses.every((status) =>
+          status === "verified" || (!plan.constraints.requireStageVerification && status === "built")
+        );
       } catch {
         // Keep the plan visible; load reports malformed state if it matters.
       }

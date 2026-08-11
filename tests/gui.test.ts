@@ -97,8 +97,14 @@ describe("normalizeGuiSpec", () => {
     expect(THEME_PRESETS.noir).toEqual(before);
   });
 
-  it("lets a non-object token value replace the whole group", () => {
-    const s = normalizeGuiSpec({ name: "HUD", theme: { effects: 0 as any }, root });
-    expect(s.theme.effects).toBe(0);
+  it("rejects scalar token groups and invalid token ranges", () => {
+    expect(() => normalizeGuiSpec({ name: "HUD", theme: { effects: 0 as any }, root })).toThrow();
+    expect(() => normalizeGuiSpec({ name: "HUD", theme: { palette: { accent: [256, 0, 0] } } as any, root })).toThrow();
+    expect(() => normalizeGuiSpec({ name: "HUD", theme: { shape: { strokeTransparency: -0.1 } }, root })).toThrow();
+  });
+
+  it("allows typed extension tokens in partial custom groups", () => {
+    const s = normalizeGuiSpec({ name: "HUD", theme: { palette: { brandSecondary: [1, 2, 3] } }, root });
+    expect(s.theme.palette.brandSecondary).toEqual([1, 2, 3]);
   });
 });

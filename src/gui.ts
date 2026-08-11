@@ -61,8 +61,43 @@ export const THEME_PRESETS: Record<string, Theme> = {
 
 export const THEME_NAMES = Object.keys(THEME_PRESETS);
 
+export const RGB_SCHEMA = z.tuple([
+  z.number().int().min(0).max(255),
+  z.number().int().min(0).max(255),
+  z.number().int().min(0).max(255),
+]);
+
+const PALETTE_SCHEMA = z.object({
+  bg: RGB_SCHEMA, surface: RGB_SCHEMA, surfaceAlt: RGB_SCHEMA,
+  accent: RGB_SCHEMA, accentText: RGB_SCHEMA, text: RGB_SCHEMA,
+  textMuted: RGB_SCHEMA, stroke: RGB_SCHEMA, success: RGB_SCHEMA,
+  danger: RGB_SCHEMA, warning: RGB_SCHEMA,
+}).partial().catchall(RGB_SCHEMA);
+const FONT_SCHEMA = z.object({
+  title: z.string().min(1), titleSize: z.number().positive(),
+  heading: z.string().min(1), headingSize: z.number().positive(),
+  body: z.string().min(1), bodySize: z.number().positive(),
+  caption: z.string().min(1), captionSize: z.number().positive(),
+}).partial().catchall(z.union([z.string().min(1), z.number().positive()]));
+const SHAPE_SCHEMA = z.object({
+  corner: z.number().nonnegative(), stroke: z.number().nonnegative(),
+  strokeTransparency: z.number().min(0).max(1), padding: z.number().nonnegative(), gap: z.number().nonnegative(),
+}).partial().catchall(z.number().nonnegative());
+const EFFECTS_SCHEMA = z.object({
+  gradient: z.number().min(0).max(1), gradientRotation: z.number().finite(), shadow: z.boolean(),
+}).partial().catchall(z.union([z.number().finite(), z.boolean()]));
+
+/** Partial custom theme accepted by both the MCP boundary and direct normalization. */
+export const GUI_THEME_SCHEMA = z.object({
+  palette: PALETTE_SCHEMA.optional(),
+  font: FONT_SCHEMA.optional(),
+  shape: SHAPE_SCHEMA.optional(),
+  effects: EFFECTS_SCHEMA.optional(),
+}).strict();
+export type GuiThemeOverride = z.infer<typeof GUI_THEME_SCHEMA>;
+
 // --- tree schema -------------------------------------------------------------
-const rgb = z.array(z.number()).length(3);
+const rgb = RGB_SCHEMA;
 
 // One styled-component node. Plugin interprets the props per `type`; .passthrough()
 // keeps any extra props the plugin understands. Recursive via z.lazy for children.
@@ -116,10 +151,9 @@ export const guiNode: z.ZodType<any> = z.lazy(() =>
 );
 
 // --- normalize ---------------------------------------------------------------
-function mergeTheme(base: Theme, over: Record<string, any>): Theme {
+function mergeTheme(base: Theme, over: GuiThemeOverride): Theme {
   const out: any = structuredClone(base);
-  for (const k of Object.keys(over || {})) {
-    const v = over[k];
+  for (const [k, v] of Object.entries(over || {})) {
     if (v && typeof v === "object" && !Array.isArray(v) && typeof out[k] === "object") {
       out[k] = { ...out[k], ...v };
     } else {
@@ -132,7 +166,7 @@ function mergeTheme(base: Theme, over: Record<string, any>): Theme {
 // Resolve theme (preset name or partial object) to full tokens; default enabled=true.
 export function normalizeGuiSpec(a: {
   name: string;
-  theme?: string | Record<string, any>;
+  theme?: string | GuiThemeOverride;
   root: unknown;
   enabled?: boolean;
 }) {
@@ -143,7 +177,7 @@ export function normalizeGuiSpec(a: {
     theme = THEME_PRESETS[input] ?? THEME_PRESETS.noir;
     themeName = THEME_PRESETS[input] ? input : "noir";
   } else {
-    theme = mergeTheme(THEME_PRESETS.noir, input);
+    theme = mergeTheme(THEME_PRESETS.noir, GUI_THEME_SCHEMA.parse(input));
     themeName = "custom";
   }
   return { name: a.name, enabled: a.enabled ?? true, theme, themeName, root: a.root };

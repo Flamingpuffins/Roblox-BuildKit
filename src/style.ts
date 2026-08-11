@@ -5,6 +5,8 @@
 
 // Version it from day one (§2): every reader gates on schema, a pack from an older
 // BuildKit must fail loudly, not silently mis-apply.
+import { z } from "zod";
+
 export const PROFILE_SCHEMA_VERSION = 1 as const;
 
 // ---------------------------------------------------------------------------
@@ -967,16 +969,74 @@ export function buildProfile(scan: ScanResult, opts: BuildProfileOptions): Profi
 // mis-apply (a schema bump is a breaking change and readers must say so).
 // ---------------------------------------------------------------------------
 
+const persistenceFinite = z.number().finite();
+const persistenceNonNegative = persistenceFinite.nonnegative();
+const persistencePercentage = persistenceFinite.min(0).max(100);
+const persistenceVec3 = z.tuple([persistenceFinite, persistenceFinite, persistenceFinite]);
+const persistenceNonNegativeVec3 = z.tuple([persistenceNonNegative, persistenceNonNegative, persistenceNonNegative]);
+const persistencePositiveVec3 = z.tuple([persistenceFinite.positive(), persistenceFinite.positive(), persistenceFinite.positive()]);
+const persistenceConfidence = z.enum(["high", "low", "none"]);
+const styleSourceSummarySchema = z.object({
+  label: z.string(), place: z.string(), target: z.string(), weight: persistenceFinite.positive(),
+  partsScanned: z.number().int().nonnegative(), sampled: z.boolean(),
+}).strict();
+const scanAssetsSchema = z.object({
+  // Multi-source extraction/blending weights these counts, so persisted uses can
+  // legitimately be fractional even though a raw Studio scan emits integers.
+  meshes: z.array(z.object({ id: z.string(), uses: persistenceNonNegative }).strict()),
+  textures: z.array(z.object({
+    id: z.string(), studsPerTileU: persistenceFinite.positive().optional(), studsPerTileV: persistenceFinite.positive().optional(), uses: persistenceNonNegative,
+  }).strict()),
+  surfaceAppearances: z.array(z.object({ colorMap: z.string(), uses: persistenceNonNegative }).strict()),
+}).strict();
+
+export const PROFILE_PERSISTENCE_SCHEMA = z.object({
+  schema: z.literal(PROFILE_SCHEMA_VERSION), name: z.string().min(1), created: z.string().min(1),
+  source: z.object({
+    place: z.string(), target: z.string(), partsScanned: z.number().int().nonnegative(), sampled: z.boolean(),
+    tuples: z.number().int().nonnegative(), stride: z.number().int().positive().optional(),
+    warnings: z.array(z.string()).optional(), sources: z.array(styleSourceSummarySchema).optional(),
+  }).strict(),
+  palette: z.array(z.object({
+    rgb: z.tuple([z.number().int().min(0).max(255), z.number().int().min(0).max(255), z.number().int().min(0).max(255)]),
+    hex: z.string().regex(/^#[0-9a-f]{6}$/i), areaPct: persistencePercentage, partPct: persistencePercentage,
+    topMaterials: z.array(z.string()), role: z.enum(["dominant", "secondary", "accent"]), spread: persistenceNonNegative,
+  }).strict()),
+  materials: z.array(z.object({ name: z.string(), areaPct: persistencePercentage, partPct: persistencePercentage }).strict()),
+  surface: z.object({ neonAreaPct: persistencePercentage, glassAreaPct: persistencePercentage, transparentPartPct: persistencePercentage, meanReflectance: persistenceFinite.min(0).max(1) }).strict(),
+  assets: scanAssetsSchema,
+  environment: z.record(z.unknown()),
+  terrain: z.object({ materialsPainted: z.array(z.string()), hasWater: z.boolean() }).strict(),
+  geometry: z.object({
+    partCount: z.number().int().nonnegative(), shapeMix: z.record(persistencePercentage),
+    sizeQuantiles: z.object({ p10: persistenceVec3, p50: persistenceVec3, p90: persistenceVec3 }).strict(),
+    wallThickness: z.object({ modes: z.array(persistenceFinite.positive()), confidence: persistenceConfidence }).strict(),
+    floorToFloor: z.object({ values: z.array(persistenceFinite.positive()), mode: persistenceFinite.positive().nullable(), confidence: persistenceConfidence }).strict(),
+    openings: z.object({
+      door: z.array(z.tuple([persistenceFinite.positive(), persistenceFinite.positive()])),
+      window: z.array(z.tuple([persistenceFinite.positive(), persistenceFinite.positive()])), confidence: persistenceConfidence,
+    }).strict(),
+    // Empty scans are valid and are emitted with a zero bounding box.
+    density: z.object({ partsPer100Studs3: persistenceNonNegative, bboxStuds: persistenceNonNegativeVec3 }).strict(),
+  }).strict(),
+  tolerance: z.object({
+    paletteDeltaE: persistenceFinite.positive(), minMaterialAreaPct: persistencePercentage,
+    densityLowRatio: persistenceFinite.positive(), densityHighRatio: persistenceFinite.positive(),
+  }).strict(),
+}).strict();
+
 export function parseProfile(json: unknown): Profile {
   if (!json || typeof json !== "object") throw new Error("style profile: not an object");
   const p = json as Record<string, unknown>;
   if (p.schema !== PROFILE_SCHEMA_VERSION) {
     throw new Error(`style profile schema v${String(p.schema)} is not supported (this BuildKit reads v${PROFILE_SCHEMA_VERSION}); re-extract the pack`);
   }
-  if (typeof p.name !== "string" || !Array.isArray(p.palette) || !Array.isArray(p.materials) || !p.geometry || typeof p.geometry !== "object") {
-    throw new Error("style profile: malformed (missing name/palette/materials/geometry)");
+  const parsed = PROFILE_PERSISTENCE_SCHEMA.safeParse(json);
+  if (!parsed.success) {
+    const details = parsed.error.issues.slice(0, 4).map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; ");
+    throw new Error(`style profile: malformed (${details})`);
   }
-  return p as unknown as Profile;
+  return parsed.data as Profile;
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,22 +1172,51 @@ function finding(code: string, message: string, evidence?: string[]): Finding {
 
 // Numbers in the environment snapshot are compared with a small epsilon; color
 // channels get a looser per-channel epsilon (they round-trip through 0-255 ints).
-function envDrifts(candidate: unknown, reference: unknown, path: string, out: string[]): void {
+function envDrifts(candidate: unknown, reference: unknown, path: string, out: string[], suppressed: string[] = [], warnings: string[] = []): void {
   if (out.length >= 6) return;
+  if (candidate === undefined) {
+    const property = path.split(".").at(-1)!.toLowerCase();
+    const warning = warnings.find((item) => item.toLowerCase().includes(property) && /could not be read|failed to read|unreadable/.test(item.toLowerCase()));
+    if (warning) suppressed.push(`${path} (scan warning: ${warning})`);
+    else out.push(`${path}: missing from build scan`);
+    return;
+  }
   if (typeof reference === "number") {
-    if (typeof candidate === "number" && Math.abs(candidate - reference) > 0.02) {
+    if (typeof candidate !== "number" || Math.abs(candidate - reference) > 0.02) {
       out.push(`${path}: ${candidate} vs ${reference}`);
     }
     return;
   }
   if (Array.isArray(reference)) {
-    if (Array.isArray(candidate) && candidate.length === reference.length && reference.every((v) => typeof v === "number")) {
+    if (!Array.isArray(candidate)) {
+      out.push(`${path}: missing or not an array`);
+    } else if (reference.every((v) => typeof v === "number")) {
+      if (candidate.length !== reference.length) out.push(`${path}: ${candidate.length} values vs ${reference.length}`);
       for (let i = 0; i < reference.length; i++) {
-        if (typeof candidate[i] === "number" && Math.abs((candidate[i] as number) - (reference[i] as number)) > 2) {
+        if (typeof candidate[i] !== "number" || Math.abs((candidate[i] as number) - (reference[i] as number)) > 2) {
           out.push(`${path}[${i}]: ${candidate[i]} vs ${reference[i]}`);
           break;
         }
       }
+    } else if (reference.every((value) => value && typeof value === "object" && typeof (value as Record<string, unknown>).class === "string")) {
+      const candidateEffects = candidate.filter((value): value is Record<string, unknown> => Boolean(value && typeof value === "object" && typeof (value as Record<string, unknown>).class === "string"));
+      const used = new Set<number>();
+      for (const effect of reference as Record<string, unknown>[]) {
+        if (out.length >= 6) break;
+        const className = effect.class as string;
+        const matchIndex = candidateEffects.findIndex((value, index) => !used.has(index) && value.class === className);
+        if (matchIndex < 0) {
+          out.push(`${path}[class=${className}]: missing effect`);
+        } else {
+          used.add(matchIndex);
+          envDrifts(candidateEffects[matchIndex], effect, `${path}[class=${className}]`, out, suppressed, warnings);
+        }
+      }
+      for (let index = 0; index < candidateEffects.length && out.length < 6; index++) {
+        if (!used.has(index)) out.push(`${path}[class=${String(candidateEffects[index].class)}]: extra effect in build`);
+      }
+    } else if (JSON.stringify(candidate) !== JSON.stringify(reference)) {
+      out.push(`${path}: array differs`);
     }
     return;
   }
@@ -1135,10 +1224,15 @@ function envDrifts(candidate: unknown, reference: unknown, path: string, out: st
     for (const [k, v] of Object.entries(reference as Record<string, unknown>)) {
       if (v === null || v === undefined) continue;
       const c = (candidate as Record<string, unknown> | null | undefined)?.[k];
-      if (c === undefined) continue; // candidate missing the prop entirely — not drift, skip
-      envDrifts(c, v, `${path}.${k}`, out);
+      if (c === undefined) {
+        envDrifts(c, v, `${path}.${k}`, out, suppressed, warnings);
+        continue;
+      }
+      envDrifts(c, v, `${path}.${k}`, out, suppressed, warnings);
     }
+    return;
   }
+  if (candidate !== reference) out.push(`${path}: ${String(candidate)} vs ${String(reference)}`);
 }
 
 export function checkProfile(candidate: Profile, reference: Profile, scan?: ScanResult): CheckReport {
@@ -1261,7 +1355,18 @@ export function checkProfile(candidate: Profile, reference: Profile, scan?: Scan
 
   // --- env-drift: live Lighting differs from the reference environment snapshot
   const drifts: string[] = [];
-  envDrifts(candidate.environment, reference.environment, "environment", drifts);
+  const suppressedEnvironment: string[] = [];
+  const candidateEnvironment = candidate.environment as Record<string, unknown>;
+  const referenceEnvironment = reference.environment as Record<string, unknown>;
+  for (const singleton of ["atmosphere", "sky"] as const) {
+    if (referenceEnvironment[singleton] === undefined && candidateEnvironment[singleton] !== undefined) {
+      const warning = reference.source.warnings?.find((item) => item.toLowerCase().includes(singleton));
+      if (warning) suppressedEnvironment.push(`environment.${singleton} (reference scan warning: ${warning})`);
+      else drifts.push(`environment.${singleton}: extra in build`);
+    }
+  }
+  envDrifts(candidate.environment, reference.environment, "environment", drifts, suppressedEnvironment, scan?.warnings ?? []);
+  skipped.push(...suppressedEnvironment.map((item) => `environment drift check suppressed: ${item}`));
   if (drifts.length > 0) {
     findings.push(finding("env-drift", `lighting/environment drifts from the reference (${drifts.length} differences)`, drifts));
   }

@@ -17,15 +17,20 @@ import { loadConfig, saveConfig, CONFIG_PATH } from "./config.js";
 // ctx separates the Edit-datamodel plugin ("edit") from the in-game runtime
 // harness ("runtime") so a play-mode rbx_run never gets grabbed by the editor
 // poller (and vice versa). Both poll the same bridge; ctx is the routing key.
-type Cmd = { id: string; action: string; args: unknown; targetPlace: string | null; targetCtx: string };
+type Cmd = { id: string; action: string; args: unknown; targetPlace: string | null; targetCtx: string; deadline: number };
 type Pending = {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
+  cmd: Cmd;
+  dispatched: boolean;
 };
 type Waiter = { fn: (c: Cmd | null) => void; place: string; ctx: string };
 
 const POLL_HOLD_MS = 25_000; // how long /poll is held open when idle
+const DEFAULT_LEASE_TTL_MS = 30_000;
+const MIN_LEASE_TTL_MS = 100;
+const MAX_LEASE_TTL_MS = 5 * 60_000;
 
 // A command targeted at `target` may run on a poller named `place` when no filter
 // is set (target null) or the poller's place contains the filter (case-insensitive).
@@ -61,6 +66,7 @@ export class Bridge {
   // pushing secrets. Not a defense against a pre-existing port squatter — it receives the
   // token from the plugin's own request — so the config file + trust model stay documented.
   private token = "";
+  private leases = new Map<string, number>(); // key -> absolute expiry, owner-mode only
 
   async start(port: number, tokenOverride?: string): Promise<void> {
     this.port = port;
@@ -105,9 +111,18 @@ export class Bridge {
   // doesn't leak listeners between cases) and for a clean shutdown; in normal operation the
   // process just exits, which frees the port anyway. Safe to call when not the owner.
   async stop(): Promise<void> {
+    // Nothing left in queue may survive a stop and later be handed to a poller.
+    this.queue.splice(0);
+    this.leases.clear();
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
-      p.reject(new Error("bridge stopped"));
+      p.reject(
+        new Error(
+          p.dispatched
+            ? "bridge stopped after command was dispatched; it may still be running"
+            : "bridge stopped before command dispatch; command was never dispatched"
+        )
+      );
       this.pending.delete(id);
     }
     for (const w of this.waiters.splice(0)) w.fn(null);
@@ -184,6 +199,72 @@ export class Bridge {
     return this.sendLocal(action, args, timeoutMs, ctx);
   }
 
+  // A lightweight owner-coordinated mutex for multiple MCP clients sharing this
+  // bridge. Leases live only in the owner process, so owner death releases all of
+  // them naturally. The TTL prevents a crashed client from wedging a key forever.
+  async acquireLease(key: string, ttlMs = DEFAULT_LEASE_TTL_MS): Promise<boolean> {
+    const valid = this.validateLease(key, ttlMs);
+    if (!valid.ok) throw new TypeError(valid.error);
+    if (this.mode === "client") return this.acquireRemoteLease(key, valid.ttlMs);
+    return this.acquireLocalLease(key, valid.ttlMs);
+  }
+
+  async releaseLease(key: string): Promise<void> {
+    const valid = this.validateLease(key, DEFAULT_LEASE_TTL_MS);
+    if (!valid.ok) throw new TypeError(valid.error);
+    if (this.mode === "client") return this.releaseRemoteLease(key);
+    this.leases.delete(key);
+  }
+
+  private async acquireRemoteLease(key: string, ttlMs: number, attempt = 0): Promise<boolean> {
+    try {
+      const r = await this.httpJson("POST", "/lease", { key, ttlMs }, 5000);
+      if (!r?.ok) throw new Error(String(r?.error || "shared-bridge lease acquisition failed"));
+      return r.acquired === true;
+    } catch (e: any) {
+      const gone = e && (e.code === "ECONNREFUSED" || e.code === "ECONNRESET");
+      if (gone && attempt < 3) {
+        if (await this.tryPromote()) return this.acquireLocalLease(key, ttlMs);
+        return this.acquireRemoteLease(key, ttlMs, attempt + 1);
+      }
+      throw e;
+    }
+  }
+
+  private async releaseRemoteLease(key: string, attempt = 0): Promise<void> {
+    try {
+      const r = await this.httpJson("POST", "/unlease", { key }, 5000);
+      if (!r?.ok) throw new Error(String(r?.error || "shared-bridge lease release failed"));
+    } catch (e: any) {
+      const gone = e && (e.code === "ECONNREFUSED" || e.code === "ECONNRESET");
+      if (gone && attempt < 3) {
+        // If the owner died, its lease map died with it. Promotion makes the
+        // release a successful no-op; otherwise retry against the race winner.
+        if (await this.tryPromote()) return;
+        return this.releaseRemoteLease(key, attempt + 1);
+      }
+      throw e;
+    }
+  }
+
+  private validateLease(key: unknown, ttlMs: unknown): { ok: true; ttlMs: number } | { ok: false; error: string } {
+    if (typeof key !== "string" || key.length === 0 || key.length > 256) {
+      return { ok: false, error: "lease key must be a non-empty string of at most 256 characters" };
+    }
+    if (typeof ttlMs !== "number" || !Number.isFinite(ttlMs)) {
+      return { ok: false, error: "lease ttlMs must be a finite number" };
+    }
+    return { ok: true, ttlMs: Math.min(MAX_LEASE_TTL_MS, Math.max(MIN_LEASE_TTL_MS, Math.floor(ttlMs))) };
+  }
+
+  private acquireLocalLease(key: string, ttlMs: number): boolean {
+    const now = Date.now();
+    const expiry = this.leases.get(key);
+    if (expiry !== undefined && expiry > now) return false;
+    this.leases.set(key, now + ttlMs);
+    return true;
+  }
+
   // Owner-side command dispatch: queue + wait for /result. targetPlace defaults to
   // this server's active place filter, but /submit passes the *client's* filter so
   // each agent's rbx_use_place is honoured independently.
@@ -195,27 +276,41 @@ export class Bridge {
     targetPlace: string | null = this.activePlace
   ): Promise<any> {
     const id = "c" + ++this.seq;
-    const cmd: Cmd = { id, action, args, targetPlace, targetCtx: ctx };
+    const cmd: Cmd = { id, action, args, targetPlace, targetCtx: ctx, deadline: Date.now() + Math.max(0, timeoutMs) };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        const where = cmd.targetPlace ? ` for place "${cmd.targetPlace}"` : "";
-        const hint =
-          ctx === "runtime"
-            ? " (is the game in Play mode with BuildKitRuntime installed? run rbx_runtime install, then Play.)"
-            : " (is BuildKitPlugin running + polling in Studio?)";
-        reject(new Error(`timeout waiting for ${ctx} plugin on action "${action}"${where}${hint}`));
+        this.expireCommand(id);
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, cmd, dispatched: false });
       // hand straight to a matching idle poller if one is waiting, else queue it.
       const wi = this.waiters.findIndex((w) => w.ctx === ctx && placeMatches(w.place, cmd.targetPlace));
-      if (wi >= 0) {
+      if (wi >= 0 && cmd.deadline > Date.now()) {
         const [w] = this.waiters.splice(wi, 1);
+        this.pending.get(id)!.dispatched = true;
         w.fn(cmd);
       } else {
         this.queue.push(cmd);
       }
     });
+  }
+
+  private expireCommand(id: string): void {
+    const p = this.pending.get(id);
+    if (!p) return;
+    clearTimeout(p.timer);
+    this.pending.delete(id);
+    const qi = this.queue.findIndex((c) => c.id === id);
+    if (qi >= 0) this.queue.splice(qi, 1);
+    const cmd = p.cmd;
+    const where = cmd.targetPlace ? ` for place "${cmd.targetPlace}"` : "";
+    const hint =
+      cmd.targetCtx === "runtime"
+        ? " (is the game in Play mode with BuildKitRuntime installed? run rbx_runtime install, then Play.)"
+        : " (is BuildKitPlugin running + polling in Studio?)";
+    const state = p.dispatched
+      ? "; command was dispatched and may still be running"
+      : "; command was never dispatched";
+    p.reject(new Error(`timeout waiting for ${cmd.targetCtx} plugin on action "${cmd.action}"${where}${state}${hint}`));
   }
 
   // Client-side: POST the command to the owner bridge and await its /submit reply.
@@ -302,9 +397,20 @@ export class Bridge {
 
   // Pop the first queued command this poller (place + ctx) is allowed to run.
   private takeFor(place: string, ctx: string): Cmd | undefined {
+    const now = Date.now();
+    for (let j = this.queue.length - 1; j >= 0; j--) {
+      if (this.queue[j].deadline <= now) {
+        const [expired] = this.queue.splice(j, 1);
+        this.expireCommand(expired.id);
+      }
+    }
     const i = this.queue.findIndex((c) => c.targetCtx === ctx && placeMatches(place, c.targetPlace));
     if (i < 0) return undefined;
-    return this.queue.splice(i, 1)[0];
+    const cmd = this.queue.splice(i, 1)[0];
+    const p = this.pending.get(cmd.id);
+    if (!p) return undefined;
+    p.dispatched = true;
+    return cmd;
   }
 
   // When a bridge token is configured, require X-BuildKit-Token on plugin-facing
@@ -410,6 +516,37 @@ export class Bridge {
       return;
     }
 
+    // Shared owner-coordinated leases. These use the same auth and browser/JSON
+    // guards as /submit because they are MCP-client-only mutation endpoints.
+    if (req.method === "POST" && (url === "/lease" || url === "/unlease")) {
+      if (this.rejectBrowser(req, res)) return;
+      if (!this.requireToken(req, res)) return;
+      if (!this.requireJson(req, res)) return;
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        let d: any;
+        try {
+          d = JSON.parse(body || "{}");
+        } catch {
+          this.endJson(res, 400, { ok: false, error: "bad json" });
+          return;
+        }
+        const valid = this.validateLease(d.key, url === "/unlease" ? DEFAULT_LEASE_TTL_MS : d.ttlMs ?? DEFAULT_LEASE_TTL_MS);
+        if (!valid.ok) {
+          this.endJson(res, 400, { ok: false, error: valid.error });
+          return;
+        }
+        if (url === "/unlease") {
+          this.leases.delete(d.key);
+          this.endJson(res, 200, { ok: true });
+        } else {
+          this.endJson(res, 200, { ok: true, acquired: this.acquireLocalLease(d.key, valid.ttlMs) });
+        }
+      });
+      return;
+    }
+
     // Shared bridge: client seeds/refreshes its place caches from the owner.
     if (req.method === "GET" && url.startsWith("/places")) {
       if (!this.requireToken(req, res)) return;
@@ -490,5 +627,10 @@ export class Bridge {
     if (res.writableEnded) return;
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ...payload, places: this.listPlaces(), runtimePlaces: this.listRuntimePlaces() }));
+  }
+  private endJson(res: http.ServerResponse, status: number, payload: Record<string, unknown>) {
+    if (res.writableEnded) return;
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(payload));
   }
 }

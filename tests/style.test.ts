@@ -297,6 +297,25 @@ describe("parseProfile", () => {
     const p = officeProfile();
     expect(parseProfile(p)).toEqual(p);
   });
+
+  it("accepts weighted asset counts and an empty-scan bounding box emitted by v1 builders", () => {
+    const p = officeProfile();
+    p.assets.meshes = [{ id: "rbxassetid://weighted-mesh", uses: 1.25 }];
+    p.assets.textures = [{ id: "rbxassetid://weighted-texture", uses: 0.5 }];
+    p.geometry.density.bboxStuds = [0, 0, 0];
+    expect(parseProfile(p)).toEqual(p);
+  });
+
+  it("rejects malformed nested geometry at the persistence boundary", () => {
+    const malformed = { ...officeProfile(), geometry: {} };
+    expect(() => parseProfile(malformed)).toThrow(/style profile: malformed \(geometry\.(partCount|shapeMix|sizeQuantiles)/);
+  });
+
+  it("reports the nested path for invalid finite and range values", () => {
+    const malformed = officeProfile();
+    malformed.palette[0].areaPct = Number.NaN;
+    expect(() => parseProfile(malformed)).toThrow(/palette\.0\.areaPct/);
+  });
 });
 
 // --- checkProfile ----------------------------------------------------------
@@ -563,6 +582,62 @@ describe("checkProfile", () => {
     const f = findings.find((x) => x.code === "env-drift");
     expect(f).toBeDefined();
     expect(f!.evidence!.some((e) => e.includes("ClockTime"))).toBe(true);
+  });
+
+  it("compares environment effects by class and reports missing keys", () => {
+    const refEnv = JSON.parse(JSON.stringify(officeScan().environment)) as Record<string, any>;
+    refEnv.effects = [
+      { class: "BloomEffect", props: { Intensity: 1, Threshold: 0.8 } },
+      { class: "BloomEffect", props: { Intensity: 0.5, Threshold: 0.9 } },
+    ];
+    const ref = buildProfile(officeScan({ environment: refEnv }), { name: "ref" });
+    const candidateEnv = JSON.parse(JSON.stringify(refEnv)) as Record<string, any>;
+    candidateEnv.effects[1].props.Intensity = 0.25;
+    candidateEnv.effects.push({ class: "ColorCorrectionEffect", props: { Brightness: 0.1 } });
+    delete candidateEnv.lighting.Brightness;
+    const scan = officeScan({ environment: candidateEnv });
+    const report = checkProfile(buildProfile(scan, { name: "cand" }), ref, scan);
+    const evidence = report.findings.find((finding) => finding.code === "env-drift")?.evidence ?? [];
+    expect(evidence.some((item) => item.includes("BloomEffect") && item.includes("Intensity"))).toBe(true);
+    expect(evidence.some((item) => item.includes("ColorCorrectionEffect") && item.includes("extra effect"))).toBe(true);
+    expect(evidence.some((item) => item.includes("Brightness") && item.includes("missing"))).toBe(true);
+  });
+
+  it("reports a reference effect that is missing from the build", () => {
+    const refEnv = JSON.parse(JSON.stringify(officeScan().environment)) as Record<string, any>;
+    refEnv.effects = [{ class: "BloomEffect", props: { Intensity: 1 } }];
+    const ref = buildProfile(officeScan({ environment: refEnv }), { name: "ref" });
+    const candidateEnv = JSON.parse(JSON.stringify(refEnv)) as Record<string, any>;
+    candidateEnv.effects = [];
+    const scan = officeScan({ environment: candidateEnv });
+    const evidence = checkProfile(buildProfile(scan, { name: "cand" }), ref, scan)
+      .findings.find((finding) => finding.code === "env-drift")?.evidence ?? [];
+    expect(evidence.some((item) => item.includes("BloomEffect") && item.includes("missing effect"))).toBe(true);
+  });
+
+  it("surfaces warning-suppressed missing environment properties in skipped", () => {
+    const ref = officeProfile();
+    const environment = JSON.parse(JSON.stringify(officeScan().environment)) as Record<string, any>;
+    delete environment.lighting.Brightness;
+    const scan = officeScan({ environment, warnings: ["Lighting.Brightness could not be read"] });
+    const report = checkProfile(buildProfile(scan, { name: "cand" }), ref, scan);
+    expect(report.findings.flatMap((finding) => finding.evidence ?? []).some((item) => item.includes("Brightness"))).toBe(false);
+    expect(report.skipped.some((item) => item.includes("Brightness") && item.includes("suppressed"))).toBe(true);
+  });
+
+  it("reports singleton environment objects that are absent from the reference", () => {
+    const referenceEnvironment = JSON.parse(JSON.stringify(officeScan().environment)) as Record<string, any>;
+    delete referenceEnvironment.atmosphere;
+    delete referenceEnvironment.sky;
+    const ref = buildProfile(officeScan({ environment: referenceEnvironment }), { name: "ref" });
+    const candidateEnvironment = JSON.parse(JSON.stringify(referenceEnvironment)) as Record<string, any>;
+    candidateEnvironment.atmosphere = { Density: 0.2 };
+    candidateEnvironment.sky = { StarCount: 1000 };
+    const scan = officeScan({ environment: candidateEnvironment });
+    const evidence = checkProfile(buildProfile(scan, { name: "cand" }), ref, scan)
+      .findings.find((finding) => finding.code === "env-drift")?.evidence ?? [];
+    expect(evidence).toContain("environment.atmosphere: extra in build");
+    expect(evidence).toContain("environment.sky: extra in build");
   });
 });
 

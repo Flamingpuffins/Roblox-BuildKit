@@ -55,6 +55,17 @@ describe("building sheet analysis", () => {
     expect(parseBuildingSheet(JSON.parse(JSON.stringify(sheet)))).toEqual(sheet);
   });
 
+  it("rejects malformed current-schema standards and templates with nested paths", () => {
+    const valid = buildBuildingSheet([{ scan: scan("workspace.Valid") }], "valid");
+    const badStandards: any = JSON.parse(JSON.stringify(valid));
+    badStandards.standards.hierarchyDepth = {};
+    expect(() => parseBuildingSheet(badStandards)).toThrow(/standards\.hierarchyDepth/);
+
+    const badTemplate: any = JSON.parse(JSON.stringify(valid));
+    badTemplate.templates[0].bbox = [10, 20];
+    expect(() => parseBuildingSheet(badTemplate)).toThrow(/templates\.0\.bbox/);
+  });
+
   it("normalizes grammar evidence per source instead of letting source cardinality dominate", () => {
     const crowded = scan("workspace.Crowded");
     crowded.assemblies = Array.from({ length: 20 }, (_, index) => ({

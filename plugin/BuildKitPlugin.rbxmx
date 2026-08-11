@@ -78,6 +78,14 @@ local function post(path, body)
 	end)
 end
 
+-- Deadlines originate in the local bridge as Unix epoch milliseconds. Both
+-- processes use the same machine clock, and DateTime keeps millisecond precision,
+-- so a command that timed out at the bridge must not receive a grace window here.
+local function commandIsStale(cmd)
+	return type(cmd.deadline) == "number"
+		and cmd.deadline <= DateTime.now().UnixTimestampMillis
+end
+
 local function handle(cmd)
 	if cmd.action == "ping" then
 		return { pong = true, place = game.Name, ctx = "runtime" }, nil
@@ -115,12 +123,16 @@ task.spawn(function()
 				return HttpService:JSONDecode(res.Body)
 			end)
 			if okd and cmd and cmd.id then
-				-- pcall handle() too: nothing a command does can kill the loop.
-				local okh, result, err = pcall(handle, cmd)
-				if not okh then
-					post("/result", { id = cmd.id, ok = false, error = "runtime error: " .. tostring(result) })
+				if commandIsStale(cmd) then
+					post("/result", { id = cmd.id, ok = false, stale = true, error = "runtime command deadline expired before execution" })
 				else
-					post("/result", { id = cmd.id, ok = (err == nil), result = result, error = err })
+					-- pcall handle() too: nothing a command does can kill the loop.
+					local okh, result, err = pcall(handle, cmd)
+					if not okh then
+						post("/result", { id = cmd.id, ok = false, error = "runtime error: " .. tostring(result) })
+					else
+						post("/result", { id = cmd.id, ok = (err == nil), result = result, error = err })
+					end
 				end
 			elseif not okd then
 				post("/result", { ok = false, error = "runtime could not decode command: " .. tostring(res.Body) })
@@ -138,26 +150,66 @@ print("[BuildKitRuntime] live (last-resort harness), polling " .. BASE)
 ]==]
 
 -- Wrap a mutating action in a ChangeHistoryService recording so Studio's native
--- Ctrl+Z (and rbx_undo) can revert it as one step. Falls back to running fn
--- directly if a recording can't be opened (e.g. one already in progress).
-local function recorded(name, fn)
+-- Ctrl+Z (and rbx_undo) can revert it as one step. Ordinary single operations keep
+-- their historical fallback when Studio cannot open a recording. Atomic callers
+-- use requiredRecorded, which refuses to run before fn can mutate anything.
+local recordingDepth = 0
+local recordingOwner = nil
+
+local function runRecorded(name, fn, requireRecording)
 	local id
-	local okBegin = pcall(function()
-		id = ChangeHistoryService:TryBeginRecording(name, name)
-	end)
-	local ok, res = pcall(fn)
-	if okBegin and id then
-		pcall(function()
-			ChangeHistoryService:FinishRecording(
-				id,
-				ok and Enum.FinishRecordingOperation.Commit or Enum.FinishRecordingOperation.Cancel
-			)
+	local ownsRecording = false
+	local currentThread = coroutine.running()
+	local nestedRecording = recordingDepth > 0 and recordingOwner == currentThread
+	if recordingDepth == 0 then
+		local okBegin, recordingOrError = pcall(function()
+			return ChangeHistoryService:TryBeginRecording(name, name)
 		end)
+		if okBegin then id = recordingOrError end
+		if id then
+			ownsRecording = true
+			recordingOwner = currentThread
+		elseif requireRecording then
+			local detail = okBegin and "Studio did not grant a recording" or tostring(recordingOrError)
+			error("BuildKit batch refused before mutation: unable to begin ChangeHistory recording (" .. detail .. ")", 0)
+		end
+	elseif not nestedRecording then
+		-- Never let a different coroutine mutate while an atomic batch owns the
+		-- recording. Otherwise its changes could be committed or cancelled as part
+		-- of a batch it does not belong to.
+		error("BuildKit mutation refused before mutation: another BuildKit task owns the active ChangeHistory recording", 0)
 	end
-	if not ok then
-		error(res)
+
+	local participatesInRecording = ownsRecording or nestedRecording
+	if participatesInRecording then recordingDepth += 1 end
+	local ok, res = pcall(fn)
+	if participatesInRecording then recordingDepth -= 1 end
+	if ownsRecording then recordingOwner = nil end
+
+	if ownsRecording then
+		local finishOperation = ok and Enum.FinishRecordingOperation.Commit or Enum.FinishRecordingOperation.Cancel
+		local okFinish, finishError = pcall(function()
+			ChangeHistoryService:FinishRecording(id, finishOperation)
+		end)
+		if not okFinish then
+			-- The wrapper state is already clear. Make one best-effort cancellation
+			-- attempt so Studio does not retain an open recording after any finish error.
+			pcall(function()
+				ChangeHistoryService:FinishRecording(id, Enum.FinishRecordingOperation.Cancel)
+			end)
+			error("BuildKit could not finish ChangeHistory recording: " .. tostring(finishError), 0)
+		end
 	end
+	if not ok then error(res, 0) end
 	return res
+end
+
+local function recorded(name, fn)
+	return runRecorded(name, fn, false)
+end
+
+local function requiredRecorded(name, fn)
+	return runRecorded(name, fn, true)
 end
 
 -- ---------- geometry helpers -------------------------------------------------
@@ -413,6 +465,17 @@ local PARAMETRIC_KINDS = {
 	fridge = true, stove = true, toilet = true, bathtub = true, prop = true,
 }
 local _watched, _pending, _regenBusy = {}, {}, {}
+local GENERATED_CHILD_ATTRIBUTE = "BuildKitGenerated"
+
+local function isInternalBuildKitAttribute(attr)
+	return string.sub(attr, 1, 8) == "BuildKit"
+end
+
+local function markGeneratedChildren(model)
+	for _, child in ipairs(model:GetChildren()) do
+		child:SetAttribute(GENERATED_CHILD_ATTRIBUTE, true)
+	end
+end
 
 local function tagBuildKit(model, spec)
 	if not (model and spec) then return end
@@ -444,6 +507,9 @@ local function tagBuildKit(model, spec)
 	if spec.color then
 		model:SetAttribute("Color", Color3.fromRGB(spec.color[1], spec.color[2], spec.color[3]))
 	end
+	-- Direct children present when a parametric builder finishes are owned by
+	-- regeneration. Children users add later remain unmarked and survive swaps.
+	markGeneratedChildren(model)
 end
 
 local function watchBuildKit(model)
@@ -451,7 +517,7 @@ local function watchBuildKit(model)
 	_watched[model] = true
 	model.AttributeChanged:Connect(function(attr)
 		-- ignore internal tags + ignore changes made BY a regen
-		if attr == "BuildKitKind" or attr == "BuildKitSpec" or _regenBusy[model] or _pending[model] then return end
+		if isInternalBuildKitAttribute(attr) or _regenBusy[model] or _pending[model] then return end
 		_pending[model] = true
 		task.defer(function() -- debounce so multi-attribute edits batch into one rebuild
 			_pending[model] = nil
@@ -584,10 +650,12 @@ local function csgShell(model)
 	model.PrimaryPart = union
 end
 
--- post-build pass: apply the opt-in quality options that operate on the finished model.
+-- Post-build quality is best-effort: guarded helpers leave usable builder geometry on
+-- failure rather than aborting a build/regeneration. Props perform their own specialized
+-- subtract/union in buildProp, so never run the generic shell union on them as well.
 local function applyQuality(model, spec)
 	if not (model and type(spec) == "table") then return end
-	if spec.csg then pcall(csgShell, model) end
+	if spec.csg and spec.kind ~= "prop" then pcall(csgShell, model) end
 	if spec.weather then pcall(applyWeather, model) end
 end
 
@@ -1643,14 +1711,12 @@ end
 -- `parts` list (relative to spec.center). Lets rbx_build make ANY prop (cigarette,
 -- mug, lamp...) without a dedicated kind or execute_luau. Tagged parametric so the
 -- Scale attribute (and spec edits) rebuild it in place like the furniture kinds.
--- With spec.csg it's instead unioned into one smooth solid (final bake, not parametric).
+-- With spec.csg it is unioned into one smooth solid; plugin regeneration rebuilds and
+-- reapplies that dedicated prop CSG path from the persisted spec.
 local function buildProp(spec)
 	local c = spec.center or { 0, 0, 0 }
 	local k = tonumber(spec.scale) or 1
-	-- Props own their CSG (csgProp below). Clear spec.csg so the later applyQuality pass
-	-- doesn't ALSO run the furniture csgShell on the same model (was producing 2-3 unions).
 	local wantCsg = spec.csg
-	spec.csg = nil
 	local parts = spec.parts
 	local pname = spec.prop and tostring(spec.prop):lower() or nil
 	if pname and PROP_PRESETS[pname] then
@@ -1674,7 +1740,8 @@ local function buildProp(spec)
 	end
 	model.PrimaryPart = model:FindFirstChildWhichIsA("BasePart")
 	-- Opt-in CSG: union solids (subtract `negate` parts first) into one smooth solid.
-	-- A union isn't a parts list, so CSG props skip the regen script (final bake, not parametric).
+	-- Successful CSG props skip the embedded raw-parts runtime script; the plugin's tagged
+	-- spec remains parametric and recreates an equivalent union when attributes change.
 	if wantCsg and csgProp(model) then
 		return model
 	end
@@ -2503,8 +2570,8 @@ BUILDERS = {
 }
 
 -- Rebuild a tagged piece IN PLACE from its current attributes (size/color/center from
--- live attributes, nested fields from BuildKitSpec). Clears old geometry, builds into
--- the same model so identity/selection + the attributes survive.
+-- live attributes, nested fields from BuildKitSpec). Geometry is first built into a
+-- detached scratch Model. Only a successful build is swapped into the live model.
 regenBuildKit = function(model)
 	local kind = model:GetAttribute("BuildKitKind")
 	local fn = BUILDERS[kind]
@@ -2526,16 +2593,72 @@ regenBuildKit = function(model)
 	local cf = model:GetPivot()
 	spec.center = { cf.Position.X, cf.Position.Y, cf.Position.Z }
 	spec.parent, spec.name = nil, model.Name
+	local scratch = Instance.new("Model")
+	scratch.Name = model.Name .. "__BuildKitRegenScratch"
 	_regenBusy[model] = true
-	recorded("BuildKit regen " .. tostring(kind), function()
-		for _, c in ipairs(model:GetChildren()) do
-			c:Destroy()
-		end
-		_regenTarget = model
-		pcall(fn, spec)
+	local ok, regenErr = pcall(function()
+		_regenTarget = scratch
+		local okBuild, buildErr = pcall(fn, spec)
 		_regenTarget = nil
+		if not okBuild then error(buildErr, 0) end
+
+		-- Apply the same best-effort quality pass as an initial build while geometry is
+		-- still detached. Builder failures cannot touch the live model, and any guarded
+		-- CSG/weather failure leaves the scratch builder geometry usable for the swap.
+		applyQuality(scratch, spec)
+		markGeneratedChildren(scratch)
+		local scratchPrimary = scratch.PrimaryPart
+		local oldPrimary = model.PrimaryPart
+		local oldPrimaryName = oldPrimary and oldPrimary.Name or nil
+		local oldChildren = model:GetChildren()
+		local hasExplicitOwnership = false
+		for _, child in ipairs(oldChildren) do
+			if child:GetAttribute(GENERATED_CHILD_ATTRIBUTE) == true then
+				hasExplicitOwnership = true
+				break
+			end
+		end
+
+		recorded("BuildKit regen " .. tostring(kind), function()
+			-- Preserve builder-owned model metadata (for example a prop's serialized
+			-- parts recipe) without replacing the live model's identity attributes.
+			for attr, value in pairs(scratch:GetAttributes()) do
+				model:SetAttribute(attr, value)
+			end
+			for _, child in ipairs(scratch:GetChildren()) do
+				child.Parent = model
+			end
+			-- New builders normally select a fresh primary. If they do not, retain a
+			-- custom primary or restore the generated primary by its stable name.
+			if scratchPrimary and scratchPrimary:IsDescendantOf(model) then
+				model.PrimaryPart = scratchPrimary
+			elseif oldPrimary and oldPrimary.Parent and oldPrimary:GetAttribute(GENERATED_CHILD_ATTRIBUTE) ~= true then
+				model.PrimaryPart = oldPrimary
+			elseif oldPrimaryName then
+				local replacement = model:FindFirstChild(oldPrimaryName, true)
+				model.PrimaryPart = replacement and replacement:IsA("BasePart") and replacement or nil
+			else
+				model.PrimaryPart = nil
+			end
+			for _, child in ipairs(oldChildren) do
+				-- Tagged builds have explicit ownership, preserving later custom
+				-- children. Legacy untagged builds require one all-child migration swap.
+				if not hasExplicitOwnership or child:GetAttribute(GENERATED_CHILD_ATTRIBUTE) == true then
+					child:Destroy()
+				end
+			end
+			scratch:Destroy()
+		end)
 	end)
-	_regenBusy[model] = false
+	-- Finally-style cleanup: no builder or recording error can strand this state.
+	_regenTarget = nil
+	_regenBusy[model] = nil
+	pcall(function() scratch:Destroy() end)
+	if not ok then
+		local message = "BuildKit regeneration failed for " .. model:GetFullName() .. ": " .. tostring(regenErr)
+		warn(message)
+		error(message, 0)
+	end
 end
 
 -- ---------- GUI builder ------------------------------------------------------
@@ -2560,12 +2683,23 @@ local GUI_DEFAULT_THEME = {
 }
 
 local function gmerge(base, over)
-	over = over or {}
+	-- The MCP schema rejects scalar token groups, but the plugin can also receive
+	-- commands from another local bridge client. Keep this boundary defensive so
+	-- malformed input fails before a ScreenGui is partially created.
+	if type(over) ~= "table" then
+		error("GUI theme override must be a table")
+	end
 	local out = {}
 	for k, v in pairs(base) do
 		local ov = over[k]
-		if type(v) == "table" and type(ov) == "table" then
-			out[k] = gmerge(v, ov)
+		if type(v) == "table" then
+			if ov == nil then
+				out[k] = v
+			elseif type(ov) == "table" then
+				out[k] = gmerge(v, ov)
+			else
+				error("GUI theme group '" .. tostring(k) .. "' must be a table")
+			end
 		elseif ov ~= nil then
 			out[k] = ov
 		else
@@ -4550,10 +4684,15 @@ function handlers.style_scan(args)
 	else
 		root = workspace
 	end
-	local descendants = root:GetDescendants()
-	if root:IsA("BasePart") then table.insert(descendants, 1, root) end
-	local n = #descendants
-	local sampleLimit = args.sampleLimit or 60000
+	local allParts = {}
+	for _, part in ipairs(partsOf(root)) do
+		-- Terrain inherits BasePart, but its giant synthetic Size/Material are not a
+		-- discrete authored part and would dominate both bounds and style weights.
+		if not part:IsA("Terrain") then allParts[#allParts + 1] = part end
+	end
+	local partCount = #allParts
+	local sampleLimit = math.clamp(math.floor(tonumber(args.sampleLimit) or 60000), 1, 60000)
+	local n = partCount
 	local sampled = n > sampleLimit
 	local stride = sampled and math.max(1, math.ceil(n / sampleLimit)) or 1
 	local collectPaths = args.collectPaths or false
@@ -4561,7 +4700,6 @@ function handlers.style_scan(args)
 	local tuples = {}
 	local tupleIndex = {}
 	local scannedParts = 0
-	local partCount = 0
 
 	-- Slab candidates for the wall/floor heuristics (decision 0.4): Blocks whose
 	-- max/min size >= 4. Cap at 4000 — the modes are stable well before that.
@@ -4574,12 +4712,31 @@ function handlers.style_scan(args)
 		local mx = math.max(s.X, s.Y, s.Z)
 		local mn = math.min(s.X, s.Y, s.Z)
 		if mn <= 0.001 or mx / mn < 4 then return end
+		local thinAxis
+		if s.X <= s.Y and s.X <= s.Z then
+			thinAxis = d.CFrame.RightVector
+		elseif s.Y <= s.Z then
+			thinAxis = d.CFrame.UpVector
+		else
+			thinAxis = d.CFrame.LookVector
+		end
+		local footprintArea
+		if s.X <= s.Y and s.X <= s.Z then
+			footprintArea = s.Y * s.Z
+		elseif s.Y <= s.Z then
+			footprintArea = s.X * s.Z
+		else
+			footprintArea = s.X * s.Y
+		end
 		slabCount += 1
 		slabs[slabCount] = {
 			minDim = styleRound(mn),
-			isVertical = s.Y > mn * 3,
+			-- A wall's thin-axis normal is horizontal; a floor/ceiling normal is vertical.
+			isVertical = math.abs(thinAxis.Y) < 0.5,
 			centerY = styleRound(d.Position.Y),
-			footprintArea = styleRound(s.X * s.Z),
+			-- Weight by the slab face (the two non-thin local dimensions). This is
+			-- rotation-invariant and avoids inflating a diagonal wall to its world AABB.
+			footprintArea = styleRound(footprintArea),
 		}
 	end
 
@@ -4653,17 +4810,21 @@ function handlers.style_scan(args)
 		end
 		return tostring(v)
 	end
-	local function readProps(inst, props)
+	local envWarnings = {}
+	local function readProps(inst, props, label)
 		local out = {}
 		for _, p in ipairs(props) do
 			local ok, v = pcall(function() return inst[p] end)
-			if ok then out[p] = ser(v) end
+			if ok then
+				out[p] = ser(v)
+			else
+				envWarnings[#envWarnings + 1] = tostring(label or inst.ClassName) .. "." .. p .. " could not be read"
+			end
 		end
 		return out
 	end
 	-- Reads that failed and therefore are NOT in the profile. Returned to the server so
 	-- extract can surface them, rather than letting an absent property read as "unset".
-	local envWarnings = {}
 	local function serializeEnvironment()
 		local env = {}
 		-- Technology (Voxel/ShadowMap/Future) is the single highest-impact property in
@@ -4677,23 +4838,23 @@ function handlers.style_scan(args)
 		else
 			envWarnings[#envWarnings + 1] = "Lighting.Technology could not be read — it is NOT in this profile and apply will leave the target's own lighting technology unchanged (Future vs Voxel is the biggest single visual difference)"
 		end
-		local lighting = readProps(Lighting, LIGHT_PROPS)
+		local lighting = readProps(Lighting, LIGHT_PROPS, "Lighting")
 		if next(lighting) then env.lighting = lighting end
 		local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
 		if atmo then
-			local a = readProps(atmo, ATMO_PROPS)
+			local a = readProps(atmo, ATMO_PROPS, "Atmosphere")
 			if next(a) then env.atmosphere = a end
 		end
 		local sky = Lighting:FindFirstChildOfClass("Sky")
 		if sky then
-			local s = readProps(sky, SKY_PROPS)
+			local s = readProps(sky, SKY_PROPS, "Sky")
 			if next(s) then env.sky = s end
 		end
 		local effects = {}
 		for _, e in ipairs(Lighting:GetChildren()) do
 			local props = EFFECT_PROPS[e.ClassName]
 			if props then
-				local pr = readProps(e, props)
+				local pr = readProps(e, props, e.ClassName)
 				if next(pr) then effects[#effects + 1] = { class = e.ClassName, props = pr } end
 			end
 		end
@@ -4757,22 +4918,24 @@ function handlers.style_scan(args)
 		return { materialsPainted = mats, hasWater = hasWater }
 	end
 
+	-- Bounds and the population count are exact even when expensive style analysis
+	-- is sampled. worldAABB correctly projects rotated part half-extents.
 	local bboxMin, bboxMax
+	for _, part in ipairs(allParts) do
+		local center, half = worldAABB(part)
+		local lo, hi = center - half, center + half
+		if not bboxMin then
+			bboxMin, bboxMax = lo, hi
+		else
+			bboxMin = Vector3.new(math.min(bboxMin.X, lo.X), math.min(bboxMin.Y, lo.Y), math.min(bboxMin.Z, lo.Z))
+			bboxMax = Vector3.new(math.max(bboxMax.X, hi.X), math.max(bboxMax.Y, hi.Y), math.max(bboxMax.Z, hi.Z))
+		end
+	end
 	local openings = {}
 	for i = 1, n, stride do
-		local d = descendants[i]
-		if d:IsA("BasePart") and not d:IsA("Terrain") then
+		local d = allParts[i]
+		if d then
 			scannedParts += 1
-			local c = d.Position
-			local hs = d.Size / 2
-			local lo = Vector3.new(c.X - hs.X, c.Y - hs.Y, c.Z - hs.Z)
-			local hi = Vector3.new(c.X + hs.X, c.Y + hs.Y, c.Z + hs.Z)
-			if not bboxMin then
-				bboxMin, bboxMax = lo, hi
-			else
-				bboxMin = Vector3.new(math.min(bboxMin.X, lo.X), math.min(bboxMin.Y, lo.Y), math.min(bboxMin.Z, lo.Z))
-				bboxMax = Vector3.new(math.max(bboxMax.X, hi.X), math.max(bboxMax.Y, hi.Y), math.max(bboxMax.Z, hi.Z))
-			end
 			local shape = d.ClassName
 			if shape == "Part" then shape = d.Shape.Name end
 			local sz = d.Size
@@ -4818,7 +4981,6 @@ function handlers.style_scan(args)
 			end
 		end
 	end
-	partCount = sampled and scannedParts * stride or scannedParts
 	for _, t in ipairs(tuples) do
 		t.area = styleRound(t.area)
 		t.transparency = styleRound(t.transparency, 3)
@@ -4985,6 +5147,7 @@ function handlers.plan_scan(args)
 					planDigest = inst:GetAttribute("BuildKitPlanDigest"),
 					stageId = inst:GetAttribute("BuildKitStageId"),
 					opId = inst:GetAttribute("BuildKitOpId"),
+					batchComplete = inst:GetAttribute("BuildKitBatchComplete") == true,
 					structureId = inst:GetAttribute("BuildKitStructureId"),
 					structureRotation = {
 						inst:GetAttribute("BuildKitStructureRotationX") or 0,
@@ -5021,16 +5184,35 @@ local function envValueOf(propType, val)
 end
 function handlers.style_apply_env(args)
 	args = args or {}
+	local mode = args.mode or "replace"
+	if mode ~= "replace" and mode ~= "merge" then
+		error("style_apply_env mode must be 'replace' or 'merge'")
+	end
 	local env = args.profile and args.profile.environment
 	if type(env) ~= "table" then
-		return { applied = 0, skipped = { "no environment block in profile" } }
+		return { applied = 0, removed = {}, removedCount = 0, skipped = { "no environment block in profile" } }
 	end
-	local applied, skipped = 0, {}
+	local applied, skipped, removed = 0, {}, {}
+	local supportedEffects = {
+		ColorCorrectionEffect = true,
+		BloomEffect = true,
+		BlurEffect = true,
+		SunRaysEffect = true,
+		DepthOfFieldEffect = true,
+	}
 	local function setProp(inst, prop, val, enumName)
-		local cur = inst[prop]
-		local ok
+		local okRead, cur = pcall(function() return inst[prop] end)
+		local ok = false
+		if not okRead then
+			skipped[#skipped + 1] = inst.ClassName .. "." .. prop .. " (unsupported/unreadable)"
+			return
+		end
 		if enumName then
-			ok = pcall(function() inst[prop] = Enum[enumName][val] end)
+			ok = pcall(function()
+				local enumValue = Enum[enumName][val]
+				if not enumValue then error("unknown enum item") end
+				inst[prop] = enumValue
+			end)
 		else
 			local converted = envValueOf(typeof(cur), val)
 			if converted == nil then
@@ -5042,7 +5224,25 @@ function handlers.style_apply_env(args)
 		if ok then
 			applied += 1
 		else
-			skipped[#skipped + 1] = prop .. " (unsupported/unsettable)"
+			skipped[#skipped + 1] = inst.ClassName .. "." .. prop .. " (unsupported/unsettable)"
+		end
+	end
+	local function parentToLighting(inst)
+		local ok = pcall(function() inst.Parent = Lighting end)
+		if not ok then
+			skipped[#skipped + 1] = inst.ClassName .. " (could not parent to Lighting)"
+			pcall(function() inst:Destroy() end)
+			return false
+		end
+		return true
+	end
+	local function removeInst(inst)
+		local label = inst.ClassName .. ":" .. inst.Name
+		local ok = pcall(function() inst:Destroy() end)
+		if ok then
+			removed[#removed + 1] = label
+		else
+			skipped[#skipped + 1] = label .. " (could not remove)"
 		end
 	end
 	recorded("BuildKit style apply", function()
@@ -5057,26 +5257,44 @@ function handlers.style_apply_env(args)
 		if type(env.lighting) == "table" then
 			for prop, val in pairs(env.lighting) do setProp(Lighting, prop, val) end
 		end
+		local keptAtmosphere, keptSky
 		if type(env.atmosphere) == "table" then
 			local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
 			if not atmo then
 				atmo = Instance.new("Atmosphere")
-				atmo.Parent = Lighting
+				if not parentToLighting(atmo) then atmo = nil end
 			end
-			for prop, val in pairs(env.atmosphere) do setProp(atmo, prop, val) end
+			if atmo then
+				keptAtmosphere = atmo
+				for prop, val in pairs(env.atmosphere) do setProp(atmo, prop, val) end
+			end
 		end
 		if type(env.sky) == "table" then
 			local sky = Lighting:FindFirstChildOfClass("Sky")
 			if not sky then
 				sky = Instance.new("Sky")
-				sky.Parent = Lighting
+				if not parentToLighting(sky) then sky = nil end
 			end
-			for prop, val in pairs(env.sky) do setProp(sky, prop, val) end
+			if sky then
+				keptSky = sky
+				for prop, val in pairs(env.sky) do setProp(sky, prop, val) end
+			end
+		end
+		local effectPools, usedEffects, usedCounts = {}, {}, {}
+		for _, child in ipairs(Lighting:GetChildren()) do
+			if supportedEffects[child.ClassName] then
+				local pool = effectPools[child.ClassName] or {}
+				pool[#pool + 1] = child
+				effectPools[child.ClassName] = pool
+			end
 		end
 		if type(env.effects) == "table" then
 			for _, e in ipairs(env.effects) do
 				if type(e) == "table" and type(e.class) == "string" then
-					local inst = Lighting:FindFirstChildOfClass(e.class)
+					local nextIndex = (usedCounts[e.class] or 0) + 1
+					usedCounts[e.class] = nextIndex
+					local pool = effectPools[e.class]
+					local inst = pool and pool[nextIndex] or nil
 					if not inst then
 						local okC, created = pcall(function() return Instance.new(e.class) end)
 						if not okC or not created then
@@ -5084,16 +5302,25 @@ function handlers.style_apply_env(args)
 							continue
 						end
 						inst = created
-						inst.Parent = Lighting
+						if not parentToLighting(inst) then continue end
 					end
+					usedEffects[inst] = true
 					if type(e.props) == "table" then
 						for prop, val in pairs(e.props) do setProp(inst, prop, val) end
 					end
 				end
 			end
 		end
+		if mode == "replace" then
+			for _, child in ipairs(Lighting:GetChildren()) do
+				local absentSingleton = (child:IsA("Atmosphere") and child ~= keptAtmosphere)
+					or (child:IsA("Sky") and child ~= keptSky)
+				local absentEffect = supportedEffects[child.ClassName] and not usedEffects[child]
+				if absentSingleton or absentEffect then removeInst(child) end
+			end
+		end
 	end)
-	return { applied = applied, skipped = skipped }
+	return { applied = applied, mode = mode, removed = removed, removedCount = #removed, skipped = skipped }
 end
 
 -- Isolate: hide every BasePart not under `target` by Transparency=1 (NOT
@@ -5293,19 +5520,53 @@ end
 
 -- Run several build/edit ops as ONE undo step + one round trip. Each op is
 -- { action = "build"|"edit", args = {...} } where args is what that handler takes.
--- Nested recorded() no-ops (TryBeginRecording returns nil while one is open), so
--- the outer recording owns the whole batch — if any op errors it Cancels = atomic.
+-- Nested recorded() calls participate in the outer recording, so the required
+-- outer recording owns the whole batch and any op error cancels it atomically.
 local BATCHABLE = { build = true, edit = true }
+local function hasMapBuildIdentity(op)
+	local a = op and op.args
+	return op.action == "build" and type(a) == "table"
+		and a.planId ~= nil and a.planDigest ~= nil and a.stageId ~= nil and a.opId ~= nil
+end
+
+local function matchesMapBuildIdentity(model, args)
+	return model:IsA("Model")
+		and tostring(model:GetAttribute("BuildKitPlanId")) == tostring(args.planId)
+		and tostring(model:GetAttribute("BuildKitPlanDigest")) == tostring(args.planDigest)
+		and tostring(model:GetAttribute("BuildKitStageId")) == tostring(args.stageId)
+		and tostring(model:GetAttribute("BuildKitOpId")) == tostring(args.opId)
+end
+
 function handlers.batch(args)
 	local ops = args.ops or {}
-	return recorded("BuildKit batch (" .. #ops .. ")", function()
+	return requiredRecorded("BuildKit batch (" .. #ops .. ")", function()
 		local results = {}
+		local trackedBuilds = {}
+		for _, op in ipairs(ops) do
+			if hasMapBuildIdentity(op) then
+				local existing = {}
+				for _, inst in ipairs(workspace:GetDescendants()) do
+					if matchesMapBuildIdentity(inst, op.args) then existing[inst] = true end
+				end
+				trackedBuilds[#trackedBuilds + 1] = { args = op.args, existing = existing }
+			end
+		end
 		for i, op in ipairs(ops) do
 			local action = op.action
 			if not BATCHABLE[action] then
 				error("batch op " .. i .. ": action not batchable: " .. tostring(action))
 			end
 			results[i] = handlers[action](op.args or {})
+		end
+		-- This durable attestation is part of the same required recording and is
+		-- written only after every operation succeeds. A lost bridge result can then
+		-- distinguish a fully completed mixed build/edit batch from build tags alone.
+		for _, tracked in ipairs(trackedBuilds) do
+			for _, inst in ipairs(workspace:GetDescendants()) do
+				if not tracked.existing[inst] and matchesMapBuildIdentity(inst, tracked.args) then
+					inst:SetAttribute("BuildKitBatchComplete", true)
+				end
+			end
 		end
 		return { count = #ops, results = results }
 	end)
@@ -5683,6 +5944,13 @@ local function post(path, body)
 	end)
 end
 
+-- See the runtime harness check above. Missing deadlines remain valid for
+-- compatibility with older bridge processes and manually submitted commands.
+local function commandIsStale(cmd)
+	return type(cmd.deadline) == "number"
+		and cmd.deadline <= DateTime.now().UnixTimestampMillis
+end
+
 -- Config defaults so the Settings panel is pre-filled and the bridge gets seeded AUTOMATICALLY
 -- on first connect — no manual Save needed. plugin:GetSetting overrides these once the user edits.
 -- SECURITY: openCloudKey is intentionally BLANK here — never hardcode it. Paste it into the
@@ -5744,19 +6012,23 @@ task.spawn(function()
 					return HttpService:JSONDecode(res.Body)
 				end)
 				if okd and cmd and cmd.id then
-					local handler = handlers[cmd.action]
-					local result, err
-					if handler then
-						local ok2, r = pcall(handler, cmd.args or {})
-						if ok2 then
-							result = r
-						else
-							err = tostring(r) .. "\n" .. tostring(debug.traceback("", 2))
-						end
+					if commandIsStale(cmd) then
+						post("/result", { id = cmd.id, ok = false, stale = true, error = "plugin command deadline expired before execution" })
 					else
-						err = "unknown action: " .. tostring(cmd.action)
+						local handler = handlers[cmd.action]
+						local result, err
+						if handler then
+							local ok2, r = pcall(handler, cmd.args or {})
+							if ok2 then
+								result = r
+							else
+								err = tostring(r) .. "\n" .. tostring(debug.traceback("", 2))
+							end
+						else
+							err = "unknown action: " .. tostring(cmd.action)
+						end
+						post("/result", { id = cmd.id, ok = (err == nil), result = result, error = err })
 					end
-					post("/result", { id = cmd.id, ok = (err == nil), result = result, error = err })
 				elseif not okd then
 					-- A command we can't decode still needs an answer, else the server
 					-- waits on it forever. Report it so the tool gets a real error.

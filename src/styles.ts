@@ -3,6 +3,7 @@
 // contain PNGs of the user's own places and are large. BUILDKIT_STYLES_DIR overrides.
 // No secrets here, so no chmod dance unlike config.ts.
 import { mkdir, readFile, writeFile, readdir, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { parseProfile, type Profile } from "./style.js";
@@ -108,16 +109,38 @@ async function writeManifest(name: string, manifest: PackManifestEntry[]): Promi
   await atomicWriteFile(path.join(packDir(name), "shots", "manifest.json"), JSON.stringify(manifest, null, 2));
 }
 
+// Atomic file replacement protects readers from partial JSON, but a read-modify-write
+// still needs serialization or concurrent appends can both persist the same old base.
+const manifestQueues = new Map<string, Promise<void>>();
+
+async function withManifestLock<T>(name: string, action: () => Promise<T>): Promise<T> {
+  const key = slugify(name);
+  const prior = manifestQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const tail = prior.then(() => gate);
+  manifestQueues.set(key, tail);
+  await prior;
+  try {
+    return await action();
+  } finally {
+    release();
+    if (manifestQueues.get(key) === tail) manifestQueues.delete(key);
+  }
+}
+
 // Record a shot (already on disk or not) into the pack's manifest. Returns the manifest.
 // The shot BYTES always land on disk via captureWindow's keepAt (or addShots/imports) —
 // there is exactly ONE write path, and it isn't base64. This only appends the entry.
 export async function recordShot(name: string, file: string, label: string, kind: string, source: "capture" | "import"): Promise<PackManifestEntry[]> {
   const dir = packDir(name);
   await mkdir(path.join(dir, "shots"), { recursive: true });
-  const manifest = await loadManifest(name);
-  manifest.push({ file, label, kind, source });
-  await writeManifest(name, manifest);
-  return manifest;
+  return withManifestLock(name, async () => {
+    const manifest = await loadManifest(name);
+    manifest.push({ file, label, kind, source });
+    await writeManifest(name, manifest);
+    return manifest;
+  });
 }
 
 // Absolute path of a shot inside a pack (for reading its bytes).
@@ -126,16 +149,38 @@ export function shotPath(name: string, file: string): string {
 }
 
 // PNG / JPEG / GIF magic bytes — validate by content, not extension.
-const IMAGE_MAGIC: { magic: number[]; ext: string }[] = [
-  { magic: [0x89, 0x50, 0x4e, 0x47], ext: ".png" },
-  { magic: [0xff, 0xd8, 0xff], ext: ".jpg" },
-  { magic: [0x47, 0x49, 0x46, 0x38], ext: ".gif" },
+const IMAGE_MAGIC: { magic: number[]; ext: string; mime: string }[] = [
+  { magic: [0x89, 0x50, 0x4e, 0x47], ext: ".png", mime: "image/png" },
+  { magic: [0xff, 0xd8, 0xff], ext: ".jpg", mime: "image/jpeg" },
+  { magic: [0x47, 0x49, 0x46, 0x38], ext: ".gif", mime: "image/gif" },
 ];
 function sniffImage(buf: Buffer): string | null {
   for (const { magic, ext } of IMAGE_MAGIC) {
     if (buf.length >= magic.length && magic.every((b, i) => buf[i] === b)) return ext;
   }
   return null;
+}
+
+export function imageMime(buf: Buffer): string | null {
+  for (const { magic, mime } of IMAGE_MAGIC) {
+    if (buf.length >= magic.length && magic.every((byte, index) => buf[index] === byte)) return mime;
+  }
+  return null;
+}
+
+async function writeUniqueImportedShot(shotsDir: string, slug: string, ext: string, buf: Buffer): Promise<string> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const file = `${slug}-${Date.now()}-${randomUUID().slice(0, 12)}${ext}`;
+    try {
+      // Exclusive creation makes the no-overwrite guarantee hold even across
+      // processes; the UUID makes the retry path vanishingly rare.
+      await writeFile(path.join(shotsDir, file), buf, { flag: "wx" });
+      return file;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  throw new Error(`could not allocate a unique shot filename for "${slug}"`);
 }
 
 // B.4 — import arbitrary user screenshots into a pack (creates the pack if absent;
@@ -150,9 +195,8 @@ export async function addShots(name: string, files: { path: string; label: strin
     const ext = sniffImage(buf);
     if (!ext) throw new Error(`not an image (magic bytes): ${f.path}`);
     const slug = slugify(f.label) || slugify(path.basename(f.path, path.extname(f.path))) || "shot";
-    const dest = path.join(shotsDir, `${slug}${ext}`);
-    await writeFile(dest, buf);
-    await recordShot(name, path.basename(dest), f.label, f.kind ?? "user", "import");
+    const file = await writeUniqueImportedShot(shotsDir, slug, ext, buf);
+    await recordShot(name, file, f.label, f.kind ?? "user", "import");
   }
   return loadManifest(name);
 }

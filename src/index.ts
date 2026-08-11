@@ -8,12 +8,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { Bridge } from "./bridge.js";
 import { captureWindow } from "./capture.js";
-import { guiNode, normalizeGuiSpec, THEME_NAMES } from "./gui.js";
+import { GUI_THEME_SCHEMA, guiNode, normalizeGuiSpec, THEME_NAMES } from "./gui.js";
 import { mapFile, classOf } from "./sync.js";
 import {
   buildProfile,
@@ -26,6 +27,7 @@ import {
 } from "./style.js";
 import {
   addShots,
+  imageMime,
   listPacks,
   loadPack,
   packDir,
@@ -322,6 +324,19 @@ server.registerTool(
 // The build spec schema, shared by rbx_build (wrapped under `spec`) and rbx_batch
 // (build op args are the spec fields DIRECTLY). One source of truth so the batch
 // path can't drift from the single-build path. Exported for the test suite.
+const FINITE = z.number().finite();
+const POSITIVE = FINITE.positive();
+const NONNEGATIVE = FINITE.nonnegative();
+const POSITIVE_INT = z.number().int().positive();
+const NONNEGATIVE_INT = z.number().int().nonnegative();
+const RGB = z.tuple([
+  z.number().int().min(0).max(255),
+  z.number().int().min(0).max(255),
+  z.number().int().min(0).max(255),
+]);
+const VEC3 = z.tuple([FINITE, FINITE, FINITE]);
+const POSITIVE_VEC3 = z.tuple([POSITIVE, POSITIVE, POSITIVE]);
+
 export const BUILD_SPEC = z
   .object({
     kind: z.enum([
@@ -334,21 +349,21 @@ export const BUILD_SPEC = z
         z
           .object({
             shape: z.enum(["box", "cylinder", "ball", "wedge"]).optional().describe("Default box. Cylinder length is along its LOCAL X — use rot to orient."),
-            pos: z.array(z.number()).length(3).optional().describe("[x,y,z] offset from center. Default [0,0,0]."),
-            size: z.array(z.number()).length(3),
-            rot: z.array(z.number()).length(3).optional().describe("[rx,ry,rz] degrees."),
-            color: z.array(z.number()).length(3).optional(),
+            pos: VEC3.optional().describe("[x,y,z] offset from center. Default [0,0,0]."),
+            size: POSITIVE_VEC3,
+            rot: VEC3.optional().describe("[rx,ry,rz] degrees."),
+            color: RGB.optional(),
             material: z.string().optional(),
-            transparency: z.number().optional(),
+            transparency: FINITE.min(0).max(1).optional(),
             neon: z.boolean().optional().describe("Material=Neon (glows)."),
             canCollide: z.boolean().optional(),
             negate: z.boolean().optional().describe("with spec.csg: SUBTRACT this part from the union (hollow out mugs/cups/bowls)."),
             name: z.string().optional(),
             light: z
               .object({
-                color: z.array(z.number()).length(3).optional(),
-                brightness: z.number().optional(),
-                range: z.number().optional(),
+                color: RGB.optional(),
+                brightness: NONNEGATIVE.optional(),
+                range: POSITIVE.optional(),
               })
               .passthrough()
               .optional()
@@ -359,10 +374,10 @@ export const BUILD_SPEC = z
                 z
                   .object({
                     preset: z.enum(["fire", "smoke", "magic", "energy", "sparkle"]).optional(),
-                    color: z.array(z.number()).length(3).optional().describe("[r,g,b] flat tint override."),
-                    rate: z.number().optional(),
-                    speed: z.number().optional(),
-                    size: z.number().optional().describe("multiplier on particle size."),
+                    color: RGB.optional().describe("[r,g,b] flat tint override."),
+                    rate: NONNEGATIVE.optional(),
+                    speed: NONNEGATIVE.optional(),
+                    size: POSITIVE.optional().describe("multiplier on particle size."),
                     texture: z.string().optional(),
                   })
                   .passthrough(),
@@ -387,34 +402,33 @@ export const BUILD_SPEC = z
       ])
       .optional()
       .describe("prop preset: a ready-made multi-part prop (noir set-dressing). With this you can omit `parts`. `color` overrides the hero colour; `scale` resizes."),
-    scale: z.number().optional().describe("prop: uniform scale multiplier (default 1). Editable later via the Scale attribute (rebuilds in place)."),
-    seats: z.number().optional().describe("sofa: number of seat cushions (default 3)."),
-    drawers: z.number().optional().describe("nightstand: drawer count (default 2)."),
-    columns: z.number().optional().describe("dresser: drawer columns (default 2)."),
-    rows: z.number().optional().describe("dresser: drawer rows per column (default 3)."),
-    cushionColor: z.array(z.number()).length(3).optional().describe("sofa/armchair: [r,g,b] cushion color."),
-    cooktopColor: z.array(z.number()).length(3).optional().describe("stove: [r,g,b] cooktop color."),
+    scale: POSITIVE.optional().describe("prop: uniform scale multiplier (default 1). Editable later via the Scale attribute (rebuilds in place)."),
+    seats: POSITIVE_INT.optional().describe("sofa: number of seat cushions (default 3)."),
+    drawers: POSITIVE_INT.optional().describe("nightstand: drawer count (default 2)."),
+    columns: POSITIVE_INT.optional().describe("dresser: drawer columns (default 2)."),
+    rows: POSITIVE_INT.optional().describe("dresser: drawer rows per column (default 3)."),
+    cushionColor: RGB.optional().describe("sofa/armchair: [r,g,b] cushion color."),
+    cooktopColor: RGB.optional().describe("stove: [r,g,b] cooktop color."),
     style: z.string().optional().describe("cabinet: 'shaker' for frame+panel doors (else flat)."),
-    shelves: z.number().optional().describe("shelf: number of shelf boards; also fridge interior shelf count (default 3). Cabinet door sections use per-section `shelves`."),
-    panelColor: z.array(z.number()).length(3).optional().describe("cabinet shaker: [r,g,b] door panel color."),
-    mattressColor: z.array(z.number()).length(3).optional().describe("bed: [r,g,b] mattress color."),
+    shelves: NONNEGATIVE_INT.optional().describe("shelf: number of shelf boards; also fridge interior shelf count (default 3). Cabinet door sections use per-section `shelves`."),
+    panelColor: RGB.optional().describe("cabinet shaker: [r,g,b] door panel color."),
+    mattressColor: RGB.optional().describe("bed: [r,g,b] mattress color."),
     name: z.string().optional(),
-    center: z.array(z.number()).length(3).describe("[x,y,z] center of the volume (prop: the origin parts offset from)."),
+    center: VEC3.describe("[x,y,z] center of the volume (prop: the origin parts offset from)."),
     size: z
-      .array(z.number())
-      .length(3)
+      .tuple([POSITIVE, POSITIVE, POSITIVE])
       .optional()
       .describe("[width,height,depth]. Required for kinds without a default size (room/slab/stairs); furniture auto-sizes to real proportions when omitted, and an active style pack fills room height/thickness."),
-    thickness: z.number().optional().describe("Wall/slab thickness (cabinet: carcass panel thickness, default 0.4)."),
+    thickness: POSITIVE.optional().describe("Wall/slab thickness (cabinet: carcass panel thickness, default 0.4)."),
     material: z.string().optional().describe("Roblox Material enum name, e.g. Brick, Concrete, WoodPlanks."),
-    color: z.array(z.number()).length(3).optional().describe("[r,g,b] 0-255."),
+    color: RGB.optional().describe("[r,g,b] 0-255."),
     parent: z.string().optional().describe("Name of an existing model to parent into; else a new model in workspace."),
     front: z
       .array(
         z.object({
           type: z.enum(["drawers", "doors"]),
-          count: z.number(),
-          shelves: z.number().optional().describe("doors section: N interior shelves behind the doors (omit for empty, e.g. under a sink)."),
+          count: POSITIVE_INT,
+          shelves: NONNEGATIVE_INT.optional().describe("doors section: N interior shelves behind the doors (omit for empty, e.g. under a sink)."),
         })
       )
       .optional()
@@ -434,11 +448,11 @@ export const BUILD_SPEC = z
     backsplash: z.boolean().optional().describe("cabinet: add a backsplash (needs countertop)."),
     sink: z
       .object({
-        width: z.number().optional(),
-        depth: z.number().optional(),
-        offset: z.number().optional().describe("x offset of the basin from cabinet center."),
-        basinDepth: z.number().optional(),
-        basinColor: z.array(z.number()).length(3).optional(),
+        width: POSITIVE.optional(),
+        depth: POSITIVE.optional(),
+        offset: FINITE.optional().describe("x offset of the basin from cabinet center."),
+        basinDepth: POSITIVE.optional(),
+        basinColor: RGB.optional(),
         faucet: z.boolean().optional().describe("default true."),
         apron: z.boolean().optional().describe("farmhouse apron sink: a big exposed white basin front flush at the cabinet face (hero element)."),
       })
@@ -446,25 +460,25 @@ export const BUILD_SPEC = z
       .describe(
         "cabinet+countertop: cut a basin hole THROUGH the counter + carcass top and drop in a sink (basin walls/bottom + gooseneck faucet) so it isn't capped by counter blocks. width/depth in studs (default ~55% inner width × D-1.2). Put doors (or nothing), not drawers, in the section under the sink."
       ),
-    hardwareColor: z.array(z.number()).length(3).optional().describe("cabinet: [r,g,b] for pulls/knobs (default aged brass)."),
-    interiorColor: z.array(z.number()).length(3).optional().describe("cabinet: [r,g,b] for drawer trays/interior."),
+    hardwareColor: RGB.optional().describe("cabinet: [r,g,b] for pulls/knobs (default aged brass)."),
+    interiorColor: RGB.optional().describe("cabinet: [r,g,b] for drawer trays/interior."),
     door: z
-      .object({ wall: z.enum(["front", "back", "left", "right"]), width: z.number(), height: z.number() })
+      .object({ wall: z.enum(["front", "back", "left", "right"]), width: POSITIVE, height: POSITIVE })
       .optional(),
     windows: z
       .array(
         z.object({
           wall: z.enum(["front", "back", "left", "right"]),
-          width: z.number(),
-          height: z.number(),
-          sill: z.number(),
-          offset: z.number().optional().describe("Lateral offset from wall center."),
+          width: POSITIVE,
+          height: POSITIVE,
+          sill: NONNEGATIVE,
+          offset: FINITE.optional().describe("Lateral offset from wall center."),
         })
       )
       .optional(),
     floor: z.boolean().optional(),
     ceiling: z.boolean().optional(),
-    steps: z.number().optional().describe("stairs: number of steps."),
+    steps: POSITIVE_INT.optional().describe("stairs: number of steps."),
   })
   .passthrough();
 
@@ -582,7 +596,7 @@ server.registerTool(
     inputSchema: {
       name: z.string().describe("ScreenGui name (unique; same name replaces the previous build)."),
       theme: z
-        .union([z.enum(THEME_NAMES as [string, ...string[]]), z.object({}).passthrough()])
+        .union([z.enum(THEME_NAMES as [string, ...string[]]), GUI_THEME_SCHEMA])
         .optional()
         .describe("Preset name or a partial {palette,font,shape,effects} token object. Default 'noir'."),
       enabled: z.boolean().optional().describe("StarterGui ScreenGui.Enabled (shown at runtime). Default true."),
@@ -1207,6 +1221,28 @@ server.registerTool(
 // A style pack = profile.json (numbers) + shots/*.png (vibe) + brief.md (judgment).
 // All three layers matter; ship all three or the feature doesn't work (§plan 0).
 const KIND_RANK: Record<string, number> = { exterior: 0, interior: 1 };
+const STYLE_LEASE_TTL_MS = 300_000;
+
+async function releaseStyleLease(key: string): Promise<void> {
+  try {
+    await bridge.releaseLease(key);
+  } catch (error) {
+    console.error(`BuildKit: failed to release style-pack lease ${key}:`, error);
+  }
+}
+
+async function withStylePackLease<T>(name: string, action: () => Promise<T>): Promise<T> {
+  const slug = slugify(name);
+  const key = `style:${slug}`;
+  if (!(await bridge.acquireLease(key, STYLE_LEASE_TTL_MS))) {
+    throw new Error(`style pack "${slug}" is busy; another style operation holds its lease`);
+  }
+  try {
+    return await action();
+  } finally {
+    await releaseStyleLease(key);
+  }
+}
 server.registerTool(
   "rbx_style",
   {
@@ -1247,6 +1283,10 @@ server.registerTool(
         .describe("shots: images to import (validated by magic bytes, not extension)."),
       brief: z.string().optional().describe("save_brief: the prose brief — max a paragraph each on silhouette/massing, surface story, repetition & rhythm, density gradient, light & time, and three things that would instantly read as wrong."),
       what: z.array(z.enum(["env", "defaults"])).optional().describe("apply: 'env' = apply environment verbatim (default), 'defaults' = activate build defaults. Default ['env','defaults']."),
+      environmentMode: z
+        .enum(["replace", "merge"])
+        .optional()
+        .describe("apply: 'replace' (default) removes extra managed Lighting children so the profile is reproduced verbatim; 'merge' preserves extras."),
     },
   },
   async (a) => {
@@ -1254,6 +1294,12 @@ server.registerTool(
       // --- extract: scan -> profile -> save -> shot sweep -----------------
       if (a.mode === "extract") {
         const name = (a.name || "style").trim();
+        const persist = a.save !== false;
+        const leaseKey = `style:${slugify(name)}`;
+        if (persist && !(await bridge.acquireLease(leaseKey, STYLE_LEASE_TTL_MS))) {
+          return errResult(`style pack "${slugify(name)}" is busy; another style operation holds its lease`);
+        }
+        try {
         const sourceDefs = a.sources?.length
           ? a.sources
           : [{ target: a.target, label: undefined, weight: 1, interiorAt: a.interiorAt }];
@@ -1264,7 +1310,6 @@ server.registerTool(
         }
         const scan = combineStyleScans(weightedScans);
         const profile = buildProfile(scan, { name });
-        const persist = a.save !== false;
         let dir = "";
         if (persist) dir = await savePack(name, { profile });
         const dominant = profile.palette[0];
@@ -1318,7 +1363,9 @@ server.registerTool(
                 // B.2: captureWindow writes the PNG straight into the pack via keepAt —
                 // ONE persist path (no base64 round trip); recordShot only logs the
                 // manifest entry. keepAt:undefined when save:false = ephemeral shots.
-                const dest = persist ? path.join(packDir(name), "shots", `${Date.now()}-${slugify(s.label)}.png`) : undefined;
+                const dest = persist
+                  ? path.join(packDir(name), "shots", `${Date.now()}-${slugify(s.label)}-${randomUUID().slice(0, 12)}.png`)
+                  : undefined;
                 const { base64 } = await captureWindow(CAPTURE_PS1, savedCam?.viewport, dest);
                 if (persist && dest) await recordShot(name, path.basename(dest), s.label, s.kind, "capture");
                 content.push({ type: "text" as const, text: `--- ${s.desc} ---` });
@@ -1336,13 +1383,18 @@ server.registerTool(
           }
         }
         return { content };
+        } finally {
+          if (persist) await releaseStyleLease(leaseKey);
+        }
       }
 
       // --- shots: import user screenshots (shots-only packs are born here) ---
       if (a.mode === "shots") {
         if (!a.name || !a.files?.length) return errResult("shots mode needs a name and at least one file");
-        const manifest = await addShots(a.name, a.files);
-        return textResult({ pack: a.name, dir: packDir(a.name), manifest, note: "shots-only pack — profile is null by design; write the brief via save_brief" });
+        return withStylePackLease(a.name, async () => {
+          const manifest = await addShots(a.name!, a.files!);
+          return textResult({ pack: a.name, dir: packDir(a.name!), manifest, note: "shots-only pack — profile is null by design; write the brief via save_brief" });
+        });
       }
 
       // --- list -------------------------------------------------------------
@@ -1369,9 +1421,11 @@ server.registerTool(
           try {
             const buf = await readFile(shotPath(pack.name, s.file));
             content.push({ type: "text" as const, text: `--- ${s.label} (${s.kind}, ${s.source}) ---` });
-            content.push({ type: "image" as const, data: buf.toString("base64"), mimeType: "image/png" });
-          } catch {
-            content.push({ type: "text" as const, text: `shot ${s.file}: missing on disk` });
+            const mimeType = imageMime(buf);
+            if (!mimeType) throw new Error("unsupported image content");
+            content.push({ type: "image" as const, data: buf.toString("base64"), mimeType });
+          } catch (error) {
+            content.push({ type: "text" as const, text: `shot ${s.file}: ${error instanceof Error ? error.message : String(error)}` });
           }
         }
         const omitted = ranked.length - shots.length;
@@ -1392,8 +1446,10 @@ server.registerTool(
       // --- save_brief: the authoring step that makes shots pay off -----------
       if (a.mode === "save_brief") {
         if (!a.name || a.brief === undefined) return errResult("save_brief needs a name and a brief string");
-        const p = await saveBrief(a.name, a.brief);
-        return textResult({ pack: a.name, brief: p, chars: a.brief.length, note: "mode:load returns this brief with the shots, so a later session gets the judgment back, not just pixels" });
+        return withStylePackLease(a.name, async () => {
+          const p = await saveBrief(a.name!, a.brief!);
+          return textResult({ pack: a.name, brief: p, chars: a.brief!.length, note: "mode:load returns this brief with the shots, so a later session gets the judgment back, not just pixels" });
+        });
       }
 
       // --- apply: environment verbatim (C.1) + build defaults (C.2) ----------
@@ -1404,7 +1460,7 @@ server.registerTool(
         const what = a.what && a.what.length > 0 ? a.what : ["env", "defaults"];
         const report: Record<string, unknown> = { pack: pack.name };
         if (what.includes("env")) {
-          report.env = await bridge.sendCommand("style_apply_env", { profile: pack.profile }, 60_000);
+          report.env = await bridge.sendCommand("style_apply_env", { profile: pack.profile, mode: a.environmentMode ?? "replace" }, 60_000);
         }
         if (what.includes("defaults")) {
           activeStyle = { name: pack.name, profile: pack.profile };
@@ -1560,12 +1616,25 @@ async function styleFromRefs(refs: SheetReference[], label: string): Promise<{ n
 
 async function validatePersistedPlan(plan: MapPlan) {
   const availableStyles = new Set<string>();
-  for (const ref of plan.styleSheets) {
+  const unavailableStyles = new Map<string, string>();
+  const profiles = new Map<string, Profile>();
+  const allStyleRefs = [...plan.styleSheets, ...plan.stages.flatMap((stage) => stage.operations.flatMap((operation) => operation.styleSheets ?? []))];
+  for (const ref of allStyleRefs) {
+    const canonical = slugify(ref.name);
+    if (profiles.has(canonical) || unavailableStyles.has(ref.name)) {
+      if (profiles.has(canonical)) availableStyles.add(ref.name);
+      continue;
+    }
     try {
       const pack = await loadPack(ref.name);
-      if (pack.profile) availableStyles.add(ref.name);
-    } catch {
-      // The validator reports the missing reference.
+      if (pack.profile) {
+        profiles.set(canonical, pack.profile);
+        availableStyles.add(ref.name);
+      } else if (existsSync(pack.dir)) {
+        unavailableStyles.set(ref.name, "is shots-only and cannot fill build defaults");
+      }
+    } catch (error) {
+      unavailableStyles.set(ref.name, `could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   const availableBuildingSheets = new Map<string, Set<string>>();
@@ -1579,24 +1648,38 @@ async function validatePersistedPlan(plan: MapPlan) {
       // The validator reports the missing reference.
     }
   }
-  let defaultStyle: { name: string; profile: Profile } | null = null;
-  try {
-    if (plan.styleSheets.length) defaultStyle = await styleFromRefs(plan.styleSheets, `${plan.name}-style`);
-  } catch {
-    // Missing style references are reported separately; schema validation still runs.
-  }
+  const blendCache = new Map<string, { name: string; profile: Profile }>();
+  const styleForRefs = (refs: SheetReference[], label: string): { name: string; profile: Profile } | null => {
+    // Reference order breaks equal-weight ties when selecting the environment,
+    // so it is part of the cache identity just as it is at execution time.
+    const key = refs.map((ref) => `${slugify(ref.name)}:${ref.weight ?? 1}`).join("|");
+    const cached = blendCache.get(key);
+    if (cached) return cached;
+    const inputs = refs.map((ref) => {
+      const profile = profiles.get(slugify(ref.name));
+      return profile ? { profile, weight: ref.weight, label: ref.name } : null;
+    });
+    if (inputs.some((input) => input === null)) return null;
+    const style = { name: label, profile: blendProfiles(inputs as { profile: Profile; weight?: number; label: string }[], label) };
+    blendCache.set(key, style);
+    return style;
+  };
   return validateMapPlan(plan, {
     availableStyles,
+    unavailableStyles,
     availableBuildingSheets,
     buildingTemplateParts,
-    validateBuildSpec: (raw) => {
+    validateBuildSpec: (raw, operation) => {
       const parsed = BUILD_SPEC.safeParse(raw);
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
         return `${issue.path.join(".") || "spec"}: ${issue.message}`;
       }
       try {
-        buildSpecWithStyle(parsed.data as unknown as Record<string, unknown>, defaultStyle, "map plan");
+        const refs = operation.styleSheets?.length ? operation.styleSheets : plan.styleSheets;
+        const style = styleForRefs(refs, `${plan.name}-${operation.id}-style`);
+        if (!style) return `operation style references are missing or unusable: ${refs.map((ref) => ref.name).join(", ")}`;
+        buildSpecWithStyle(parsed.data as unknown as Record<string, unknown>, style, "map plan");
         return null;
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
@@ -1613,6 +1696,30 @@ export function satisfiesEvidence(required: string, item: string): boolean {
     || /within budget|under budget/.test(value);
 }
 
+export function canRecoverMapStageFromBuildMarkers(
+  operations: readonly { id: string; action: string }[],
+  models: readonly { opId?: string; batchComplete?: boolean }[] = [],
+): boolean {
+  if (!operations.some((operation) => operation.action === "edit")) return true;
+  const expectedBuildOps = operations.filter((operation) => operation.action === "build" || operation.action === "template");
+  return expectedBuildOps.length > 0 && expectedBuildOps.every((operation) => {
+    const matching = models.filter((model) => model.opId === operation.id);
+    return matching.length > 0 && matching.every((model) => model.batchComplete === true);
+  });
+}
+
+const MAP_LEASE_TTL_MS = 300_000;
+
+async function releaseMapLease(key: string): Promise<void> {
+  try {
+    await bridge.releaseLease(key);
+  } catch (error) {
+    // A lease expires even if its best-effort release cannot reach the current
+    // bridge owner. Do not replace a successful map result with cleanup noise.
+    console.error(`BuildKit: failed to release map lease ${key}:`, error);
+  }
+}
+
 // --- full-map workflow: plan -> validate -> staged build -> verify ----------
 server.registerTool(
   "rbx_map",
@@ -1620,7 +1727,7 @@ server.registerTool(
     title: "Validated full-map build system",
     description:
       "Compose multiple style sheets and building sheets into a persisted map plan. The tool ENFORCES plan-before-build: save the macro layout and staged operations, run check, then start one bounded stage. " +
-      "Use action:'template' to instantiate a structure's learned building-sheet recipe at its planned bounds. Every build is tagged with plan/stage/op identity. A built stage must be verified with evidence before the next stage. Modes: save/list/load/check/start/verify/status.",
+      "Use action:'template' to instantiate a structure's learned building-sheet recipe at its planned bounds. Every build is tagged with plan/stage/op identity. By default, a built stage must be verified with evidence before the next stage; plans may explicitly make verification optional. Modes: save/list/load/check/start/verify/status.",
     inputSchema: {
       mode: z.enum(["save", "list", "load", "check", "start", "verify", "status"]),
       name: z.string().optional().describe("Map-plan name for every mode except save (where plan.name is used)."),
@@ -1635,23 +1742,36 @@ server.registerTool(
       if (a.mode === "save") {
         if (!a.plan) return errResult("save needs a complete plan");
         const plan = normalizeMapPlan(a.plan as unknown as Parameters<typeof normalizeMapPlan>[0]);
-        const dir = await saveMapPlan(plan);
-        return textResult({ plan: plan.name, dir, digest: mapPlanDigest(plan), next: "Run rbx_map(mode:'check',name) before start. Saving alone never authorizes a build." });
+        const leaseKey = `plan:${slugify(plan.name)}`;
+        if (!(await bridge.acquireLease(leaseKey, MAP_LEASE_TTL_MS))) return errResult(`map plan "${plan.name}" is busy; another map operation holds its lease`);
+        try {
+          const dir = await saveMapPlan(plan);
+          return textResult({ plan: plan.name, dir, digest: mapPlanDigest(plan), next: "Run rbx_map(mode:'check',name) before start. Saving alone never authorizes a build." });
+        } finally {
+          await releaseMapLease(leaseKey);
+        }
       }
       if (a.mode === "list") return textResult(await listMapPlans());
       if (!a.name) return errResult(`${a.mode} needs a map-plan name`);
-      const stored = await loadMapPlan(a.name);
+      let stored = await loadMapPlan(a.name);
       if (a.mode === "load") return textResult({ plan: stored.plan, state: stored.state, dir: stored.dir });
       if (a.mode === "check") {
-        const validation = await validatePersistedPlan(stored.plan);
-        // A changed plan is a new execution contract. Never carry "verified" stage
-        // state across a new digest merely because the author reused the same ids.
-        if (stored.state.planDigest !== validation.digest) stored.state.stages = {};
-        stored.state.validation = validation;
-        stored.state.planDigest = validation.digest;
-        for (const stage of stored.plan.stages) stored.state.stages[stage.id] ??= { status: "pending" };
-        await saveMapState(stored.name, stored.state);
-        return textResult(validation);
+        const leaseKey = `plan:${stored.name}`;
+        if (!(await bridge.acquireLease(leaseKey, MAP_LEASE_TTL_MS))) return errResult(`map plan "${stored.name}" is busy; another map operation holds its lease`);
+        try {
+          stored = await loadMapPlan(a.name);
+          const validation = await validatePersistedPlan(stored.plan);
+          // A changed plan is a new execution contract. Never carry "verified" stage
+          // state across a new digest merely because the author reused the same ids.
+          if (stored.state.planDigest !== validation.digest) stored.state.stages = {};
+          stored.state.validation = validation;
+          stored.state.planDigest = validation.digest;
+          for (const stage of stored.plan.stages) stored.state.stages[stage.id] ??= { status: "pending" };
+          await saveMapState(stored.name, stored.state);
+          return textResult(validation);
+        } finally {
+          await releaseMapLease(leaseKey);
+        }
       }
       if (a.mode === "status") {
         let live: unknown = null;
@@ -1659,6 +1779,10 @@ server.registerTool(
         return textResult({ plan: stored.name, validation: stored.state.validation, stages: stored.state.stages, live });
       }
       if (a.mode === "start") {
+        const leaseKey = `plan:${stored.name}`;
+        if (!(await bridge.acquireLease(leaseKey, MAP_LEASE_TTL_MS))) return errResult(`map plan "${stored.name}" is busy; another map operation holds its lease`);
+        try {
+        stored = await loadMapPlan(a.name);
         const validation = await validatePersistedPlan(stored.plan);
         if (!validation.valid) return errResult({ message: "plan validation failed", validation });
         if (!stored.state.validation?.valid || stored.state.planDigest !== validation.digest) {
@@ -1669,15 +1793,25 @@ server.registerTool(
         if (blocking && stored.plan.constraints.requireStageVerification) return errResult(`stage "${blocking.id}" is built but not verified; verify it before advancing`);
         const next = stored.plan.stages.find((stage) => {
           const state = stored.state.stages[stage.id];
-          return state?.status === "pending" && (stage.dependsOn ?? []).every((dependency) => stored.state.stages[dependency]?.status === "verified");
+          return state?.status === "pending" && (stage.dependsOn ?? []).every((dependency) => {
+            const dependencyStatus = stored.state.stages[dependency]?.status;
+            return dependencyStatus === "verified" || (!stored.plan.constraints.requireStageVerification && dependencyStatus === "built");
+          });
         });
         if (!next) {
-          const complete = stored.plan.stages.every((stage) => stored.state.stages[stage.id]?.status === "verified");
-          return textResult(complete ? "all map stages are built and verified" : "no stage is ready; inspect dependency and verification state");
+          const complete = stored.plan.stages.every((stage) => {
+            const status = stored.state.stages[stage.id]?.status;
+            return status === "verified" || (!stored.plan.constraints.requireStageVerification && status === "built");
+          });
+          return textResult(
+            complete
+              ? stored.plan.constraints.requireStageVerification ? "all map stages are built and verified" : "all map stages are built (verification optional)"
+              : "no stage is ready; inspect dependency and verification state"
+          );
         }
         const expectedBuildOps = next.operations.filter((operation) => operation.action === "build" || operation.action === "template").map((operation) => operation.id);
         if (expectedBuildOps.length) {
-          const live = await bridge.sendCommand("plan_scan", { planId: stored.name }, 30_000) as { models?: { opId?: string; stageId?: string; planDigest?: string }[] };
+          const live = await bridge.sendCommand("plan_scan", { planId: stored.name }, 30_000) as { models?: { opId?: string; stageId?: string; planDigest?: string; batchComplete?: boolean }[] };
           const matchingStage = (live.models ?? []).filter((model) => model.stageId === next.id && expectedBuildOps.includes(model.opId ?? ""));
           const stale = matchingStage.filter((model) => model.planDigest !== validation.digest).map((model) => model.opId);
           if (stale.length) return errResult(`stage "${next.id}" has tagged builds from an older plan revision: ${[...new Set(stale)].join(", ")}; remove or reconcile them before starting the checked plan`);
@@ -1685,9 +1819,22 @@ server.registerTool(
           if (currentOps.size) {
             const missing = expectedBuildOps.filter((opId) => !currentOps.has(opId));
             if (missing.length) return errResult(`stage "${next.id}" is partially present in Studio; refusing to duplicate it. Missing operations: ${missing.join(", ")}`);
+            const currentModels = matchingStage.filter((model) => model.planDigest === validation.digest);
+            if (!canRecoverMapStageFromBuildMarkers(next.operations, currentModels)) {
+              return errResult(`stage "${next.id}" has all tagged builds but also contains edit operations without a complete atomic batch attestation; reconcile or remove the tagged builds, then rerun the stage`);
+            }
             stored.state.stages[next.id] = { status: "built", builtAt: new Date().toISOString(), result: { recoveredFromLiveScene: true, operations: [...currentOps] } };
             await saveMapState(stored.name, stored.state);
-            return textResult({ plan: stored.name, stage: next.id, status: "built", recoveredFromLiveScene: true, requiredEvidence: next.requiredEvidence ?? [], next: "The stage already existed after a lost result. Verify it before advancing." });
+            return textResult({
+              plan: stored.name,
+              stage: next.id,
+              status: "built",
+              recoveredFromLiveScene: true,
+              requiredEvidence: next.requiredEvidence ?? [],
+              next: stored.plan.constraints.requireStageVerification
+                ? "The stage already existed after a lost result. Verify it before advancing."
+                : "The stage already existed after a lost result. Verification is optional; the next dependency-ready stage may start.",
+            });
           }
         }
         const compiled: { action: "build" | "edit"; args: Record<string, unknown> }[] = [];
@@ -1734,9 +1881,25 @@ server.registerTool(
         const result = compiled.length ? await bridge.sendCommand("batch", { ops: compiled }, 180_000) : { count: 0, note: "verification-only stage" };
         stored.state.stages[next.id] = { status: "built", builtAt: new Date().toISOString(), result };
         await saveMapState(stored.name, stored.state);
-        return textResult({ plan: stored.name, stage: next.id, kind: next.kind, result, requiredEvidence: next.requiredEvidence ?? [], next: "Run the required captures/QA/nav checks, then rbx_map verify. The next stage is locked until verification." });
+        return textResult({
+          plan: stored.name,
+          stage: next.id,
+          kind: next.kind,
+          result,
+          requiredEvidence: next.requiredEvidence ?? [],
+          next: stored.plan.constraints.requireStageVerification
+            ? "Run the required captures/QA/nav checks, then rbx_map verify. The next stage is locked until verification."
+            : "Verification is optional for this plan; the next dependency-ready stage may start.",
+        });
+        } finally {
+          await releaseMapLease(leaseKey);
+        }
       }
       if (a.mode === "verify") {
+        const leaseKey = `plan:${stored.name}`;
+        if (!(await bridge.acquireLease(leaseKey, MAP_LEASE_TTL_MS))) return errResult(`map plan "${stored.name}" is busy; another map operation holds its lease`);
+        try {
+        stored = await loadMapPlan(a.name);
         if (a.passed !== true) return errResult("verification only advances when passed:true after real checks; fix defects and rerun evidence first");
         const stage = a.stage
           ? stored.plan.stages.find((candidate) => candidate.id === a.stage)
@@ -1769,6 +1932,9 @@ server.registerTool(
         stored.state.stages[stage.id] = { ...stored.state.stages[stage.id], status: "verified", verifiedAt: new Date().toISOString(), evidence };
         await saveMapState(stored.name, stored.state);
         return textResult({ plan: stored.name, stage: stage.id, status: "verified", evidence, next: "The next dependency-ready stage may now start." });
+        } finally {
+          await releaseMapLease(leaseKey);
+        }
       }
       return errResult(`unknown map mode: ${String(a.mode)}`);
     } catch (e) {
