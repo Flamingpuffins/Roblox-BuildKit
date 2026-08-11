@@ -1,9 +1,7 @@
-// Tests for the tool layer in src/index.ts. Importing the module registers all tools on
-// its McpServer but (thanks to the `isMain` guard at the bottom) does NOT start a bridge.
-// We assert on the exported BUILD_SPEC schema and the batch build-op validation — the
-// behaviors that previously reached the plugin unvalidated.
+// Tests for schema, batch-validation, and map evidence behavior.
 import { describe, it, expect } from "vitest";
-import { BUILD_SPEC, satisfiesEvidence, validateBatchOps } from "../src/index.js";
+import { BUILD_SPEC } from "../src/schemas.js";
+import { satisfiesEvidence, validateBatchOps } from "../src/index.js";
 
 describe("map verification evidence", () => {
   it("requires an affirmative result instead of accepting a matching failure substring", () => {

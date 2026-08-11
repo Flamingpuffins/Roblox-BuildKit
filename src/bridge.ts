@@ -126,6 +126,7 @@ export class Bridge {
       this.pending.delete(id);
     }
     for (const w of this.waiters.splice(0)) w.fn(null);
+    this.queue = []; // never dispatch queued-but-abandoned commands after shutdown
     const server = this.server;
     this.server = undefined;
     if (!server) return;

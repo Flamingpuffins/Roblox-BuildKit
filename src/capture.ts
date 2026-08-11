@@ -12,13 +12,15 @@ const pexec = promisify(execFile);
 // viewport (optional): plugin-reported [width,height] of Studio's 3D render area.
 // When supplied, capture.ps1 crops the screenshot to that region so the surrounding
 // Studio chrome (Explorer/Output docks, ribbon) is excluded.
+// placeHint (optional): the active place filter (from rbx_use_place). With multiple
+// Studios open, capture.ps1 picks the window whose title contains this — otherwise it
+// grabs the first Studio process, which may be the wrong place.
 // keepAt (optional): persist a copy of the PNG at this path before the temp file is
-// unlinked, and return it as `path`. Style-pack shots land here so the bytes reach
-// disk without a second base64 round trip. Existing callers (no keepAt) get the same
-// behavior as before, just wrapped in {base64}.
+// unlinked. Style-pack shots use this to avoid a second base64 round trip.
 export async function captureWindow(
   scriptPath: string,
   viewport?: [number, number],
+  placeHint?: string,
   keepAt?: string
 ): Promise<{ base64: string; path?: string }> {
   const out = path.join(os.tmpdir(), `rbxcap_${process.pid}_${Date.now()}.png`);
@@ -26,6 +28,9 @@ export async function captureWindow(
     const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Out", out];
     if (viewport && viewport[0] > 0 && viewport[1] > 0) {
       args.push("-VpW", String(Math.round(viewport[0])), "-VpH", String(Math.round(viewport[1])));
+    }
+    if (placeHint && placeHint.trim()) {
+      args.push("-Place", placeHint.trim());
     }
     const { stderr } = await pexec("powershell.exe", args, { timeout: 20_000, windowsHide: true });
     if (stderr && stderr.trim()) console.error("[buildkit] capture stderr:", stderr.trim());

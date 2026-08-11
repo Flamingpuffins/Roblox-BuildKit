@@ -4637,6 +4637,7 @@ function handlers.optimize(args)
 			if d.Position.Magnitude > 10000 then far = far + 1 end
 			if d:IsA("MeshPart") then
 				meshParts = meshParts + 1
+				-- selene: allow(incorrect_standard_library_use) -- CollisionFidelity.Precise exists in Roblox; selene 0.31's bundled std is stale
 				if d.CollisionFidelity == Enum.CollisionFidelity.Precise then precise[#precise + 1] = d end
 			end
 		elseif d:IsA("Decal") or d:IsA("Texture") then
@@ -5917,6 +5918,25 @@ function handlers.set_lighting(args)
 		return { mode = "noir" }
 	end
 end
+
+-- Restore the user's original lighting if a day-mode stash is still active when the
+-- plugin is unloaded/disabled — a session that ends mid-capture otherwise leaves the
+-- place stuck in bright "day" lighting with no way to flip it back.
+local function restoreLightingIfStashed()
+	if lightStash.ClockTime ~= nil then
+		pcall(function()
+			Lighting.ClockTime = lightStash.ClockTime
+			Lighting.Brightness = lightStash.Brightness
+			Lighting.Ambient = lightStash.Ambient
+			Lighting.OutdoorAmbient = lightStash.OutdoorAmbient
+			Lighting.ExposureCompensation = lightStash.ExposureCompensation
+		end)
+		lightStash = {}
+	end
+end
+pcall(function()
+	plugin.Unloading:Connect(restoreLightingIfStashed)
+end)
 
 -- ---------- long-poll loop ---------------------------------------------------
 -- Optional shared-secret bridge auth: must match the server's BRIDGE_TOKEN (env) or

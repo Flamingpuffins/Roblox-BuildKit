@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // roblox-buildkit MCP server.
 // Pairs with BuildKitPlugin (Luau) running in Studio: this process queues
 // commands the plugin executes in the Edit datamodel, and screenshots the
@@ -65,6 +64,7 @@ import {
   saveMapPlan,
   saveMapState,
 } from "./maps.js";
+import { rgb255, cap } from "./schemas.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CAPTURE_PS1 = path.resolve(__dirname, "..", "scripts", "capture.ps1");
@@ -105,6 +105,28 @@ async function teardown(ops: ({ action: string; args?: any } | null)[]) {
 // so a frame that stalls is a dead plugin — fail each shot fast instead of eating the
 // default 30s for every one of up to 24 shots.
 const FRAME_MS = 12_000;
+// Screenshot with the active place filter threaded through, so capture.ps1 picks the
+// right Studio window when several are open (matches the bridge's command routing).
+async function shot(viewport?: any, keepAt?: string) {
+  const { base64 } = await captureWindow(
+    CAPTURE_PS1,
+    viewport,
+    bridge.getActivePlace() ?? undefined,
+    keepAt
+  );
+  return base64;
+}
+
+// The ~30 plain dispatch tools all share the same shape: send a command, return its
+// result as text, or wrap the error. This helper collapses that boilerplate — a tool
+// handler becomes `async (a) => run("action", a, 60_000)`.
+async function run(action: string, args: unknown, timeoutMs = 30_000) {
+  try {
+    return textResult(await bridge.sendCommand(action, args, timeoutMs));
+  } catch (e) {
+    return errResult(e);
+  }
+}
 
 const server = new McpServer({ name: "roblox-buildkit", version: SERVER_VERSION });
 
@@ -160,7 +182,7 @@ server.registerTool(
       }
       saved = await bridge.sendCommand("save_camera");
       const framed = await bridge.sendCommand("frame", { target: a.target, view: a.view ?? "iso", zoom: a.zoom ?? 1.1 });
-      const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
+      const b64 = await shot(saved?.viewport);
       const tags = `${a.isolate ? " [isolated]" : ""}${a.annotate ? " [annotated]" : ""}${a.contrast ? " [contrast]" : ""}`;
       return imageResult(b64, `framed ${a.target ?? "workspace"} view=${a.view ?? "iso"} size=${JSON.stringify(framed?.size)}${tags}`);
     } catch (e) {
@@ -210,7 +232,7 @@ server.registerTool(
         );
       }
       await bridge.sendCommand("frame", { target: a.target, view: "top", zoom: a.zoom ?? 1.05 });
-      const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
+      const b64 = await shot(saved?.viewport);
       return imageResult(b64, `floor plan of ${a.target} (hid ${cut?.hiddenCount} parts above y=${a.ceilingY})`);
     } catch (e) {
       return errResult(e);
@@ -283,7 +305,7 @@ server.registerTool(
       for (const s of shots) {
         try {
           await bridge.sendCommand("frame_dir", { target: a.target, azimuth: s.az, elevation: s.el, zoom }, FRAME_MS);
-          const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
+          const b64 = await shot(saved?.viewport);
           content.push({ type: "text" as const, text: `--- ${s.label} ---` });
           content.push({ type: "image" as const, data: b64, mimeType: "image/png" });
         } catch (e) {
@@ -311,13 +333,7 @@ server.registerTool(
     description: "Return bounding-box center/size, part count, and immediate children of a target (or whole workspace).",
     inputSchema: { target: z.string().optional() },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("inspect", { target: a.target }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("inspect", { target: a.target })
 );
 
 // --- build: parametric primitives --------------------------------------------
@@ -572,13 +588,8 @@ server.registerTool(
       anchored: z.boolean().optional().describe("Anchor all inserted parts. Default true."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("insert", a, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("insert", a, 60_000)
+
 );
 
 // --- GUI: build a styled ScreenGui + render an edit-time preview --------------
@@ -607,7 +618,7 @@ server.registerTool(
     try {
       const spec = normalizeGuiSpec(a as any);
       const res = await bridge.sendCommand("build_gui", spec, 60_000);
-      const { base64: b64 } = await captureWindow(CAPTURE_PS1, res?.viewport);
+      const b64 = await shot(res?.viewport);
       return imageResult(
         b64,
         `built GUI "${res?.name}" theme=${spec.themeName} enabled=${res?.enabled} (real in StarterGui, edit-preview in CoreGui). ` +
@@ -637,7 +648,7 @@ server.registerTool(
     try {
       const res = await bridge.sendCommand("gui_preview", { name: a.name, mode: a.mode });
       if (a.mode === "on") {
-        const { base64: b64 } = await captureWindow(CAPTURE_PS1, res?.viewport);
+        const b64 = await shot(res?.viewport);
         return imageResult(b64, `preview ON for "${a.name}"`);
       }
       return textResult({ name: a.name, preview: "off", cleared: res?.cleared ?? 0 });
@@ -655,13 +666,8 @@ server.registerTool(
     description: "Toggle scene lighting: 'day' for bright neutral capture, 'noir' to restore a dark moody look.",
     inputSchema: { mode: z.enum(["day", "noir"]) },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("set_lighting", { mode: a.mode }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("set_lighting", { mode: a.mode })
+
 );
 
 // --- frame: compute camera coords WITHOUT moving the camera ------------------
@@ -715,20 +721,15 @@ server.registerTool(
       to: z.array(z.number()).length(3).optional().describe("move: absolute [x,y,z] target for the bbox center."),
       degrees: z.array(z.number()).length(3).optional().describe("rotate: [x,y,z] degrees about bbox center."),
       scale: z.union([z.number(), z.array(z.number()).length(3)]).optional().describe("scale: factor (model) or factor/[x,y,z] (part)."),
-      color: z.array(z.number()).length(3).optional().describe("recolor: [r,g,b] 0-255."),
+      color: rgb255.optional().describe("recolor: [r,g,b] 0-255."),
       material: z.string().optional().describe("material: Roblox Material enum name."),
       name: z.string().optional().describe("rename: new name; clone: name for the copy."),
       offset: z.array(z.number()).length(3).optional().describe("clone: [dx,dy,dz] world offset for the copy."),
       anchored: z.boolean().optional().describe("anchor: true to anchor every part (default), false to unanchor. Fixes rbx_qa unanchored warnings."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("edit", a, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("edit", a, 60_000)
+
 );
 
 // --- qa: geometric lint ------------------------------------------------------
@@ -749,13 +750,8 @@ server.registerTool(
       fit: z.boolean().optional().describe("Also report cross-assembly fit-gaps: different sub-models whose faces nearly meet but don't touch (a piece that should sit snug but leaves a slot). Opt-in; verify vs a capture."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("qa", { target: a.target, fix: a.fix ?? false, fit: a.fit ?? false }, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("qa", { target: a.target, fix: a.fix ?? false, fit: a.fit ?? false }, 60_000)
+
 );
 
 // --- undo/redo Studio waypoints ----------------------------------------------
@@ -769,13 +765,8 @@ server.registerTool(
       redo: z.boolean().optional().describe("Redo instead of undo. Default false."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("undo", { steps: a.steps ?? 1, redo: a.redo ?? false }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("undo", { steps: a.steps ?? 1, redo: a.redo ?? false })
+
 );
 
 // --- batch: many build/edit ops as one undo step + one round trip -----------
@@ -848,16 +839,11 @@ server.registerTool(
       "VERIFY a build/edit in text without spending a screenshot — only capture when geometry is genuinely ambiguous.",
     inputSchema: {
       target: z.string().optional().describe("Instance name (recursive). Omit = whole workspace."),
-      depth: z.number().optional().describe("Child recursion depth 0-4. Default 1."),
+      depth: z.number().int().min(0).max(4).optional().describe("Child recursion depth 0-4. Default 1."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("describe", { target: a.target, depth: a.depth ?? 1 }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("describe", { target: a.target, depth: a.depth ?? 1 })
+
 );
 
 // --- selection bridge: read what the user clicked / show what you mean -------
@@ -873,13 +859,8 @@ server.registerTool(
       target: z.string().optional().describe("set: instance name to select (recursive)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("selection", { mode: a.mode, target: a.target }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("selection", { mode: a.mode, target: a.target })
+
 );
 
 // --- measure: distance/delta between two points ------------------------------
@@ -895,13 +876,8 @@ server.registerTool(
       b: z.union([z.string(), z.array(z.number()).length(3)]).describe("Instance name or [x,y,z]."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("measure", { a: a.a, b: a.b }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("measure", { a: a.a, b: a.b })
+
 );
 
 // --- find: query the scene instead of guessing exact names -------------------
@@ -929,16 +905,11 @@ server.registerTool(
         .optional()
         .describe("Proximity: within radius of a [x,y,z] point or another instance's bbox center."),
       root: z.string().optional().describe("Limit search under this instance (default whole workspace)."),
-      limit: z.number().optional().describe("Max results (default 50, cap 500)."),
+      limit: cap(500).optional().describe("Max results (default 50, cap 500)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("find", a, 15_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("find", a, 15_000)
+
 );
 
 // --- cast: raycast / volume overlap query ------------------------------------
@@ -957,16 +928,11 @@ server.registerTool(
       size: z.array(z.number()).length(3).optional().describe("box: full size."),
       radius: z.number().optional().describe("sphere: radius."),
       ignore: z.array(z.string()).optional().describe("Instance names to exclude from the cast/overlap."),
-      limit: z.number().optional().describe("box/sphere: max parts (default 50, cap 500)."),
+      limit: cap(500).optional().describe("box/sphere: max parts (default 50, cap 500)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("cast", a, 15_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("cast", a, 15_000)
+
 );
 
 // --- script: READ Luau source (the read side sync never had) -----------------
@@ -982,16 +948,11 @@ server.registerTool(
       query: z.string().optional().describe("find: literal substring to search for."),
       from: z.number().optional().describe("read: first line (1-based)."),
       to: z.number().optional().describe("read: last line."),
-      limit: z.number().optional().describe("find: max matches (default 100, cap 500)."),
+      limit: cap(500).optional().describe("find: max matches (default 100, cap 500)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("script", a, 15_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("script", a, 15_000)
+
 );
 
 // --- prop: get/set/list ANY property (rbx_attr is Attributes only) ------------
@@ -1009,13 +970,8 @@ server.registerTool(
       names: z.array(z.string()).optional().describe("list: which properties to read (default: common BasePart props)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("prop", a, 15_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("prop", a, 15_000)
+
 );
 
 // --- group: wrap parts into a Model / ungroup / weld -------------------------
@@ -1035,13 +991,8 @@ server.registerTool(
       anchored: z.boolean().optional().describe("weld: anchor the root part (default true)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("group", a, 30_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("group", a, 30_000)
+
 );
 
 // --- console: read Studio LogService output ----------------------------------
@@ -1052,18 +1003,13 @@ server.registerTool(
     description:
       "Read the Studio output log (LogService) in-channel — prints, warnings, errors — without leaving BuildKit. `errorsOnly` keeps just warnings+errors; `filter` keeps lines containing a substring; `limit` caps the tail (default 50). For PLAY-mode logs the official get_console_output is better; this is the edit-time channel (e.g. see a build script's warnings right after rbx_run/execute_luau).",
     inputSchema: {
-      limit: z.number().optional().describe("Max lines from the tail (default 50, cap 300)."),
+      limit: cap(300).optional().describe("Max lines from the tail (default 50, cap 300)."),
       errorsOnly: z.boolean().optional().describe("Only warnings + errors."),
       filter: z.string().optional().describe("Only lines containing this substring."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("console", a, 15_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("console", a, 15_000)
+
 );
 
 // --- checkpoint: hard savepoint clone in ServerStorage -----------------------
@@ -1080,13 +1026,8 @@ server.registerTool(
       target: z.string().optional().describe("save: instance name to snapshot."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("checkpoint", { mode: a.mode, name: a.name, target: a.target }, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("checkpoint", { mode: a.mode, name: a.name, target: a.target }, 60_000)
+
 );
 
 // --- isolate: hide everything except the target (bracket a clean capture) ----
@@ -1102,13 +1043,8 @@ server.registerTool(
       target: z.string().optional().describe("on: instance to keep visible (recursive)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("isolate", { mode: a.mode, target: a.target }, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("isolate", { mode: a.mode, target: a.target }, 60_000)
+
 );
 
 // --- restore: sweep-undo every outstanding hide/recolor ----------------------
@@ -1144,13 +1080,8 @@ server.registerTool(
       target: z.string().optional().describe("on: instance to annotate (recursive)."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("annotate", { mode: a.mode, target: a.target }));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("annotate", { mode: a.mode, target: a.target })
+
 );
 
 // --- place routing: pin commands to one Studio when several are open ---------
@@ -1366,7 +1297,7 @@ server.registerTool(
                 const dest = persist
                   ? path.join(packDir(name), "shots", `${Date.now()}-${slugify(s.label)}-${randomUUID().slice(0, 12)}.png`)
                   : undefined;
-                const { base64 } = await captureWindow(CAPTURE_PS1, savedCam?.viewport, dest);
+                const base64 = await shot(savedCam?.viewport, dest);
                 if (persist && dest) await recordShot(name, path.basename(dest), s.label, s.kind, "capture");
                 content.push({ type: "text" as const, text: `--- ${s.desc} ---` });
                 content.push({ type: "image" as const, data: base64, mimeType: "image/png" });
@@ -1996,13 +1927,8 @@ server.registerTool(
       visualize: z.boolean().optional().describe("Draw the path under workspace.BuildKitNavPath (delete the folder to clear). Default false."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("navcheck", a, 30_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("navcheck", a, 30_000)
+
 );
 
 // --- tag: CollectionService gameplay wiring ----------------------------------
@@ -2018,13 +1944,8 @@ server.registerTool(
       tag: z.string().optional().describe("add/remove/query: the tag name."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("tag", a));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("tag", a)
+
 );
 
 // --- attr: instance attributes -----------------------------------------------
@@ -2044,13 +1965,8 @@ server.registerTool(
         .describe("set: the value. A 3-number array becomes a Vector3."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("attr", a));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("attr", a)
+
 );
 
 // --- diff: compare two trees / checkpoints -----------------------------------
@@ -2065,13 +1981,8 @@ server.registerTool(
       b: z.string().describe("Checkpoint name or instance name (the 'after')."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("diff", a, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("diff", a, 60_000)
+
 );
 
 // --- optimize: performance / streaming audit ---------------------------------
@@ -2086,13 +1997,8 @@ server.registerTool(
       fix: z.boolean().optional().describe("Lower Precise MeshPart CollisionFidelity to Box (one undo step). Default false."),
     },
   },
-  async (a) => {
-    try {
-      return textResult(await bridge.sendCommand("optimize", a, 60_000));
-    } catch (e) {
-      return errResult(e);
-    }
-  }
+  async (a) => run("optimize", a, 60_000)
+
 );
 
 // --- sync: push disk .luau file(s) into Studio ---
@@ -2211,7 +2117,7 @@ server.registerTool(
     }
     const seconds = Math.max(0.5, a.seconds ?? 5);
     const interval = Math.max(0.25, a.interval ?? 0.5);
-    let frames = Math.floor(seconds / interval) + 1;
+    let frames = Math.floor(seconds / interval + 1e-9) + 1;
     const capped = frames > 40;
     if (capped) frames = 40;
     const moveCam = !a.play && (a.target !== undefined);
@@ -2231,11 +2137,13 @@ server.registerTool(
         `watching ${a.target ?? "current view"} — ${frames} frames every ~${interval}s` +
         `${a.follow ? " (following)" : ""}${capped ? " [capped at 40 frames]" : ""}. OS window-grab: Studio must be the visible foreground window.`;
       const content: any[] = [{ type: "text" as const, text: header }];
+      // Label the time in 100ms steps: (i*interval).toFixed(1) mislabels e.g. 0.25s as "0.3".
+      const fmtT = (i: number) => String(Math.round(i * interval * 100) / 100);
       for (let i = 0; i < frames; i++) {
-        const t = (i * interval).toFixed(1);
+        const t = fmtT(i);
         try {
           if (canMove && a.follow) await bridge.sendCommand("frame", { target: a.target, view: a.view ?? "iso", zoom: a.zoom ?? 1.1 }, FRAME_MS);
-          const { base64: b64 } = await captureWindow(CAPTURE_PS1, saved?.viewport);
+          const b64 = await shot(saved?.viewport);
           content.push({ type: "text" as const, text: `--- t=${t}s ---` });
           content.push({ type: "image" as const, data: b64, mimeType: "image/png" });
           grabbed++;
@@ -2324,6 +2232,18 @@ if (HAS_PIPELINE)
       const env: Record<string, string> = { RBX_KEY: String(key) };
       if (cfg.comfyUrl) env.BK_COMFY_URL = String(cfg.comfyUrl);
       const res = await runPipeline(args, env);
+      // The pipeline's shape is opaque (local script, not in-repo) — guard the deref so a
+      // result that omits a promised field fails with an actionable message instead of a
+      // cryptic "Cannot read properties of undefined".
+      if (!res || typeof res !== "object" || typeof res.name !== "string") {
+        return errResult(new Error(`pipeline returned a malformed result: ${JSON.stringify(res)}`));
+      }
+      if (!res.split && typeof res.assetId !== "number") {
+        return errResult(new Error(`pipeline result missing assetId (split=false): ${JSON.stringify(res)}`));
+      }
+      if (res.split && (typeof res.base?.assetId !== "number" || typeof res.lid?.assetId !== "number")) {
+        return errResult(new Error(`pipeline result missing base/lid assetIds (split=true): ${JSON.stringify(res)}`));
+      }
       const place = a.place ?? [0, (a.size ?? 4) / 2 + 0.5, 0];
       const onErr = (e: unknown) => ({ insertError: e instanceof Error ? e.message : String(e) });
       const inserted = res.split
