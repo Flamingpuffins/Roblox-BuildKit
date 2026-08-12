@@ -43,6 +43,13 @@ parent-to-child production rules and recurring semantic part relations. High-sup
 rules are construction invariants; lower-support rules remain controlled alternatives.
 It intentionally omits colors, materials, and lighting.
 
+Building-sheet artifacts are V2 construction authority. They may carry authored semantic
+manifests, high-confidence `constructionDefaults` (`wallThickness`, `floorHeight`, `roomSize`),
+and reference `metrics`. Use `rbx_building_sheet(mode:'save_manifest')` to persist or edit these
+optional fields. Required manifest roles/counts/capacities/routes block candidate checks; an absent
+manifest or unavailable metric is a warning. Budget comparisons are advisory only and never block
+execution. A style sheet remains visual-only and cannot populate construction dimensions.
+
 Use `rbx_building_sheet extract`, then write a brief naming construction order, invariant
 joins, allowed variation, functional implications, and instant failure modes. Use `check`
 against a candidate model to catch category, hierarchy, join, anchoring, and rhythm drift.
@@ -95,10 +102,17 @@ controlled variants without changing the learned recipe.
    `BuildKitOpId`, `BuildKitStructureId`, the checked plan digest, and planned rotation.
 5. The agent performs the stage's real visual, geometry, navigation, room/floor/side, and
    performance checks.
-6. `verify` requires `passed:true`, affirmative declared evidence, and live
-   reconciliation of all expected build-operation tags. Template bounds and rotation
-   are checked against the macro plan; missing, duplicate, stale-revision, shifted, or
-   oversized builds fail. Only then does the next stage unlock.
+6. `verify` requires typed V2 evidence records (`id`, plan digest, stage, target, timestamp,
+   pass state, kind, and metrics) and live reconciliation of all expected build-operation tags.
+   Free-text evidence and an affirmative `passed` flag are not accepted. Template bounds and
+   rotation are checked against the macro plan; missing, duplicate, stale-revision, shifted, or
+   oversized builds fail. Only then does the next stage unlock. V1 migrated evidence is retained
+   only for stages already verified in the legacy state; pending stages require current records.
+
+The navigation/geometry gate uses editor-time proxies: `rbx_navcheck` (PathfindingService),
+`rbx_cast` raycasts/overlap checks, protected-clearance volumes, visibility captures, and QA/fit
+reports. This is geometry/navigation validation, not live playtesting; avatar walking or Play mode
+is not required for update 9 evidence.
 
 Before a stage starts, live tags are also checked. A complete stage left behind after a
 lost bridge result is recovered into persisted state; a partial or stale-revision stage

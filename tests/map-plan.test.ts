@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { mapPlanDigest, normalizeMapPlan, parseMapPlan, plannedStructureAabb, validateMapPlan, type MapPlan } from "../src/map-plan.js";
+import {
+  createEvidenceRecord,
+  mapPlanDigest,
+  normalizeMapPlan,
+  parseMapPlan,
+  plannedStructureAabb,
+  validateMapPlan,
+  validateNavigationProxyResults,
+  validateProtectedClearanceResults,
+  validateStageEvidence,
+  validateVisibilityProxyResults,
+  type MapPlan,
+} from "../src/map-plan.js";
 
 function validPlan(): MapPlan {
   return normalizeMapPlan({
@@ -168,5 +180,132 @@ describe("map plan validation", () => {
     const aabb = plannedStructureAabb(plan.structures[1]);
     expect(aabb.size[0]).toBeCloseTo(49.497, 2);
     expect(aabb.size[2]).toBeCloseTo(49.497, 2);
+  });
+
+  it("migrates V1 plans to V2 and keeps the digest deterministic", () => {
+    const legacy: any = JSON.parse(JSON.stringify(validPlan()));
+    legacy.schema = 1;
+    delete legacy.manifest;
+    delete legacy.protectedCirculation;
+    const migrated = parseMapPlan(legacy);
+    expect(migrated.schema).toBe(2);
+    expect(mapPlanDigest(migrated)).toBe(mapPlanDigest({ ...migrated, created: "another timestamp" }));
+    expect(parseMapPlan(JSON.parse(JSON.stringify(migrated)))).toEqual(migrated);
+  });
+
+  it("migrates known V1 evidence command strings into satisfiable typed requirements", () => {
+    const legacy: any = JSON.parse(JSON.stringify(validPlan()));
+    legacy.schema = 1;
+    legacy.stages[0].requiredEvidence = ["floor-plan capture checked"];
+    legacy.stages[1].requiredEvidence = ["rbx_qa clean"];
+    legacy.stages[2].requiredEvidence = ["navcheck reachable"];
+    legacy.stages[3].requiredEvidence = ["rbx_qa clean", "navcheck reachable"];
+    delete legacy.manifest;
+    delete legacy.protectedCirculation;
+    const migrated = parseMapPlan(legacy);
+    expect(migrated.stages[0].requiredEvidence).toEqual([{ kind: "capture" }]);
+    expect(migrated.stages[1].requiredEvidence).toEqual([{ kind: "qa" }]);
+    expect(migrated.stages[2].requiredEvidence).toEqual([{ kind: "navigation" }]);
+    const digest = mapPlanDigest(migrated);
+    const qa = createEvidenceRecord({ kind: "qa", planDigest: digest, stageId: "shell", target: "shell", timestamp: "2026-01-01T00:00:00.000Z", passed: true, metrics: { clean: true } });
+    const route = createEvidenceRecord({ kind: "route", planDigest: digest, stageId: "paths", target: "core->edge", timestamp: "2026-01-01T00:00:00.000Z", passed: true, metrics: { reachable: true, jumpCount: 0 } });
+    expect(validateStageEvidence(migrated, "shell", [qa]).valid).toBe(true);
+    expect(validateStageEvidence(migrated, "paths", [route]).valid).toBe(true);
+  });
+
+  it("rejects unknown evidence strings instead of accepting an unsatisfiable plan", () => {
+    const plan = validPlan();
+    plan.stages[0].requiredEvidence = ["mystery verification phrase"];
+    const result = validateMapPlan(plan, context);
+    expect(result.valid).toBe(false);
+    expect(result.issues.some((issue) => issue.code === "unknown-evidence-requirement")).toBe(true);
+  });
+
+  it("requires current typed evidence and rejects stale, wrong-stage, missing-target, and failed records", () => {
+    const plan = validPlan();
+    const digest = mapPlanDigest(plan);
+    const base = { kind: "qa" as const, planDigest: digest, stageId: "shell", target: "shell-envelope", timestamp: "2026-01-01T00:00:00.000Z", passed: true, metrics: { clean: true, failures: 0 } };
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord(base)]).valid).toBe(true);
+    expect(validateStageEvidence(plan, "shell", ["qa clean"]).valid).toBe(false);
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, planDigest: "stale" })]).issues.some((issue) => issue.code === "stale-plan-digest")).toBe(true);
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, stageId: "qa" })]).issues.some((issue) => issue.code === "wrong-stage-evidence")).toBe(true);
+    expect(validateStageEvidence(plan, "shell", [{ ...createEvidenceRecord(base), target: "" }]).valid).toBe(false);
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, passed: false })]).issues.some((issue) => issue.code === "failed-evidence")).toBe(true);
+    expect(validateStageEvidence(plan, "shell", []).issues.some((issue) => issue.code === "missing-structured-evidence")).toBe(true);
+  });
+
+  it("treats failed:false as neutral while rejecting failed:true", () => {
+    const plan = validPlan();
+    const digest = mapPlanDigest(plan);
+    const metrics = { failed: false, clean: true };
+    const clean = createEvidenceRecord({ kind: "qa", planDigest: digest, stageId: "shell", target: "shell", timestamp: "2026-01-01T00:00:00.000Z", passed: true, metrics });
+    expect(validateStageEvidence(plan, "shell", [clean]).valid).toBe(true);
+    const failed = createEvidenceRecord({ ...clean, metrics: { failed: true, clean: true } });
+    expect(validateStageEvidence(plan, "shell", [failed]).valid).toBe(false);
+  });
+
+  it("treats dirty and blocked flags as negative-only metrics", () => {
+    const plan = validPlan();
+    const digest = mapPlanDigest(plan);
+    const base = { kind: "qa" as const, planDigest: digest, stageId: "shell", target: "shell", timestamp: "2026-01-01T00:00:00.000Z", passed: true };
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, metrics: { dirty: false, clean: true, failures: 0 } })]).valid).toBe(true);
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, metrics: { dirty: true, clean: true, failures: 0 } })]).valid).toBe(false);
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, metrics: { blocked: false, clean: true, failures: 0 } })]).valid).toBe(true);
+    expect(validateStageEvidence(plan, "shell", [createEvidenceRecord({ ...base, metrics: { blocked: true, clean: true, failures: 0 } })]).valid).toBe(false);
+  });
+
+  it("keeps frame-like capture evidence out of destination visibility", () => {
+    const plan = normalizeMapPlan({ ...validPlan(), manifest: { destinations: ["market"] } });
+    const digest = mapPlanDigest(plan);
+    const capture = createEvidenceRecord({ kind: "visibility", planDigest: digest, stageId: "final-qa", target: "market", timestamp: "2026-01-01T00:00:00.000Z", passed: true, metrics: { captured: true, captureOnly: true, captureRefs: ["market-shot"] } });
+    const result = validateStageEvidence(plan, "final-qa", [capture], { requireManifestNavigation: true });
+    expect(result.issues.some((issue) => issue.code === "failed-visibility-evidence")).toBe(true);
+    expect(result.issues.some((issue) => issue.code === "missing-capture-reference")).toBe(false);
+  });
+
+  it("does not let an unbudgeted performance audit satisfy required performance evidence", () => {
+    const plan = normalizeMapPlan({ ...validPlan(), stages: validPlan().stages.map((stage) => stage.id === "shell" ? { ...stage, requiredEvidence: [{ kind: "performance" as const }] } : stage) });
+    const digest = mapPlanDigest(plan);
+    const advisory = createEvidenceRecord({ kind: "performance", planDigest: digest, stageId: "shell", target: "shell", timestamp: "2026-01-01T00:00:00.000Z", passed: true, metrics: { parts: 10, advisory: true } });
+    expect(validateStageEvidence(plan, "shell", [advisory]).valid).toBe(false);
+    const budgeted = createEvidenceRecord({ ...advisory, metrics: { parts: 10, maxParts: 20, withinBudget: true } });
+    expect(validateStageEvidence(plan, "shell", [budgeted]).valid).toBe(true);
+  });
+
+  it("hard-fails declared semantic role/count/capacity/destination/route rules while absent manifests warn", () => {
+    const plan = validPlan();
+    const absent = validateMapPlan(plan, context);
+    expect(absent.valid).toBe(true);
+    expect(absent.issues.some((issue) => issue.code === "semantic-manifest-absent")).toBe(true);
+    const candidate = { ...plan, manifest: {
+      roles: { landmark: 2 }, requiredCounts: { structures: 4 }, capacities: { landmark: 100 },
+      destinations: ["missing-destination"], routes: [{ id: "missing-route" }],
+    } };
+    const checked = validateMapPlan(candidate, context);
+    expect(checked.valid).toBe(false);
+    expect(checked.issues.map((issue) => issue.code)).toEqual(expect.arrayContaining(["manifest-role-count", "manifest-required-count", "manifest-required-capacity", "manifest-missing-destination", "manifest-missing-route"]));
+  });
+
+  it("validates navigation, visibility, and protected-clearance proxy coverage", () => {
+    const plan = normalizeMapPlan({
+      ...validPlan(),
+      manifest: { routes: [{ id: "core-edge", zeroJump: true }], destinations: ["market"] },
+      protectedCirculation: { volumes: [{ id: "corridor", center: [0, 0, 80], size: [20, 10, 40] }] },
+    });
+    expect(validateNavigationProxyResults(plan, [{ routeId: "core-edge", source: [0, 0, 0], destination: [1, 0, 1], reachable: true, jumpCount: 1 }]).valid).toBe(false);
+    expect(validateVisibilityProxyResults(plan, [{ target: "market", visible: false }]).valid).toBe(false);
+    expect(validateProtectedClearanceResults(plan, [{ target: "corridor", clear: false, intersects: true }]).valid).toBe(false);
+    expect(validateNavigationProxyResults(plan, [{ routeId: "core-edge", source: [0, 0, 0], destination: [1, 0, 1], reachable: true, jumpCount: 0, captureRefs: [] }]).valid).toBe(true);
+    expect(validateVisibilityProxyResults(plan, [{ target: "market", visible: true, raycastHit: true }]).valid).toBe(true);
+    expect(validateProtectedClearanceResults(plan, [{ target: "corridor", clear: true, intersects: false, minimumDistance: 2 }]).valid).toBe(true);
+  });
+
+  it("requires every protected route result and enforces route or plan clearance", () => {
+    const routeOnly = normalizeMapPlan({ ...validPlan(), protectedCirculation: { minClearance: 2, routes: [{ id: "aisle", minClearance: 3 }] } });
+    expect(validateProtectedClearanceResults(routeOnly, []).valid).toBe(false);
+    expect(validateProtectedClearanceResults(routeOnly, [{ target: "aisle", clear: true, intersects: false, requiredDistance: 0, minimumDistance: 2 }]).valid).toBe(false);
+    expect(validateProtectedClearanceResults(routeOnly, [{ target: "aisle", clear: true, intersects: false, minimumDistance: 3 }]).valid).toBe(true);
+    const volumeFallback = normalizeMapPlan({ ...validPlan(), protectedCirculation: { routes: [{ id: "aisle", volume: "aisle-volume", minClearance: 1 }], volumes: [{ id: "aisle-volume", center: [0, 0, 0], size: [10, 10, 10] }] } });
+    expect(validateProtectedClearanceResults(volumeFallback, [{ target: "aisle-volume", clear: true, intersects: false, minimumDistance: 1 }]).valid).toBe(true);
   });
 });

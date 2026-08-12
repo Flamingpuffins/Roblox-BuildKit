@@ -40,10 +40,13 @@ async function readOptional(file: string): Promise<string | null> {
   }
 }
 
-export async function saveBuildingSheet(name: string, sheet: BuildingSheet, brief?: string): Promise<string> {
+export async function saveBuildingSheet(name: string, sheet: BuildingSheet | unknown, brief?: string): Promise<string> {
   const dir = buildingSheetDir(name);
   await mkdir(dir, { recursive: true });
-  await atomicWriteFile(path.join(dir, "sheet.json"), JSON.stringify(sheet, null, 2));
+  // Validate and migrate before writing so V1 inputs remain usable but all new
+  // durable artifacts are canonical V2 sheets.
+  const normalized = parseBuildingSheet(sheet);
+  await atomicWriteFile(path.join(dir, "sheet.json"), JSON.stringify(normalized, null, 2));
   if (brief !== undefined) await atomicWriteFile(path.join(dir, "brief.md"), brief);
   return dir;
 }

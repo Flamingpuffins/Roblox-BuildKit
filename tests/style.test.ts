@@ -221,7 +221,9 @@ describe("floorToFloor", () => {
     expect(p.geometry.floorToFloor.values).toEqual([14, 14, 12]);
     expect(p.geometry.floorToFloor.mode).toBe(14);
     const { spec } = fillSpecFromProfile({ kind: "room", center: [0, 0, 0] }, p);
-    expect((spec.size as number[])[1]).toBe(14); // the mode, never values[0] (12)
+    // V2 keeps floor-to-floor geometry as style diagnostics only. Construction
+    // dimensions are filled from a BuildingSheet instead.
+    expect(spec.size).toBeUndefined();
   });
 
   it("returns none for a single storey", () => {
@@ -240,7 +242,7 @@ describe("buildProfile on tests/fixtures/scan-noir.json", () => {
   const p = buildProfile(scan, { name: "noir-precinct" });
 
   it("marks schema 1 and carries the source block", () => {
-    expect(p.schema).toBe(1);
+    expect(p.schema).toBe(2);
     expect(p.source.partsScanned).toBe(1035);
     expect(p.source.sampled).toBe(false);
     expect(p.source.tuples).toBe(11);
@@ -287,6 +289,19 @@ describe("buildProfile on tests/fixtures/scan-noir.json", () => {
 // --- schema versioning -----------------------------------------------------
 
 describe("parseProfile", () => {
+  it("migrates a valid V1 profile to V2 on read", () => {
+    const v1 = { ...officeProfile(), schema: 1 } as unknown;
+    const migrated = parseProfile(v1);
+    expect(migrated.schema).toBe(2);
+    expect(migrated.geometry.wallThickness.confidence).toBe("high");
+    expect(parseProfile(JSON.parse(JSON.stringify(migrated)))).toEqual(migrated);
+  });
+
+  it("rejects malformed V1 profiles with a nested path", () => {
+    const malformed = { ...officeProfile(), schema: 1, geometry: {} } as unknown;
+    expect(() => parseProfile(malformed)).toThrow(/style profile v1: malformed \(geometry\./);
+  });
+
   it("throws on a schema from an older BuildKit", () => {
     const p = officeProfile();
     const json = { ...p, schema: 0 };
@@ -717,13 +732,12 @@ describe("fillSpecFromProfile", () => {
     expect(fillSpecFromProfile({ kind: "room", center: [0, 0, 0] }, p).spec.material).toBe("Concrete");
   });
 
-  it("fills room wall thickness + height only at high confidence", () => {
+  it("never supplies construction dimensions from style geometry", () => {
     const p = officeProfile();
     const { spec, fills } = fillSpecFromProfile({ kind: "room", center: [0, 0, 0] }, p);
-    expect(spec.thickness).toBeGreaterThan(1.2);
-    expect((spec.size as number[])[1]).toBe(14);
-    expect(fills.some((f) => f.includes("wall thickness"))).toBe(true);
-    expect(fills.some((f) => f.includes("room height"))).toBe(true);
+    expect(spec.thickness).toBeUndefined();
+    expect(spec.size).toBeUndefined();
+    expect(fills.some((f) => f.includes("wall thickness") || f.includes("room height"))).toBe(false);
   });
 
   it("skips thickness/height fills when confidence is low/none", () => {

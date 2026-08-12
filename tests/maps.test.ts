@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { mapPlanDigest, normalizeMapPlan, validateMapPlan } from "../src/map-plan.js";
+import { mapPlanDigest, normalizeMapPlan, parseMapPlan, validateMapPlan } from "../src/map-plan.js";
 
 let tempDir: string;
 let store: typeof import("../src/maps.js");
@@ -82,5 +82,92 @@ describe("map plan store", () => {
     malformed.constraints.maxOperationsPerStage = -1;
     await writeFile(path.join(loaded.dir, "plan.json"), JSON.stringify(malformed));
     await expect(store.loadMapPlan("map-one")).rejects.toThrow(/constraints\.maxOperationsPerStage/);
+  });
+
+  it("reads V1 plan/state files as V2 and preserves verified stages as explicit legacy evidence", async () => {
+    const plan = normalizeMapPlan({
+      name: "v1-migration", intent: "migration", site: { center: [0, 0, 0], size: [100, 50, 100] },
+      styleSheets: [{ name: "style" }], buildingSheets: [{ name: "buildings" }], zones: [], structures: [],
+      stages: [{ id: "shell", kind: "shell", description: "shell", operations: [], requiredEvidence: ["qa"] }],
+    });
+    await store.saveMapPlan(plan);
+    const loaded = await store.loadMapPlan(plan.name);
+    const legacyPlan: any = JSON.parse(JSON.stringify(loaded.plan));
+    legacyPlan.schema = 1;
+    delete legacyPlan.manifest;
+    delete legacyPlan.semanticManifest;
+    delete legacyPlan.protectedCirculation;
+    delete legacyPlan.constraints.requireZeroJump;
+    delete legacyPlan.constraints.maxRouteJumps;
+    delete legacyPlan.constraints.requiredCaptureRefs;
+    const legacyState = {
+      planDigest: "old-v1-digest", validation: validateMapPlan(plan),
+      stages: { shell: { status: "verified", evidence: ["old QA capture"] } },
+    };
+    await writeFile(path.join(loaded.dir, "plan.json"), JSON.stringify(legacyPlan));
+    await writeFile(path.join(loaded.dir, "state.json"), JSON.stringify(legacyState));
+    const migrated = await store.loadMapPlan(plan.name);
+    expect(migrated.plan.schema).toBe(2);
+    expect(migrated.state.schema).toBe(2);
+    expect(migrated.state.stages.shell.legacy).toBe(true);
+    expect(migrated.state.stages.shell.evidence?.[0]).toMatchObject({ kind: "legacy", stageId: "shell", target: "shell" });
+    const checked = store.validateMapExecutionState(migrated.plan, migrated.state);
+    expect(migrated.state.planDigest).toBe("old-v1-digest");
+    expect(migrated.state.validation?.digest).toBe(mapPlanDigest(plan));
+    expect(checked.valid).toBe(false);
+    expect(checked.complete).toBe(false);
+    expect(checked.issues.some((issue) => issue.code === "stale-execution-state")).toBe(true);
+  });
+
+  it("preserves a genuinely current V1 digest and forces revalidation when no digest was recorded", async () => {
+    const plan = normalizeMapPlan({
+      name: "v1-digest-regression", intent: "migration", site: { center: [0, 0, 0], size: [100, 50, 100] },
+      styleSheets: [{ name: "style" }], buildingSheets: [{ name: "buildings" }], zones: [], structures: [],
+      stages: [{ id: "shell", kind: "shell", description: "shell", operations: [], requiredEvidence: ["qa"] }],
+    });
+    await store.saveMapPlan(plan);
+    const loaded = await store.loadMapPlan(plan.name);
+    const legacyPlan: any = JSON.parse(JSON.stringify(loaded.plan));
+    legacyPlan.schema = 1;
+    delete legacyPlan.manifest;
+    delete legacyPlan.semanticManifest;
+    delete legacyPlan.protectedCirculation;
+    delete legacyPlan.constraints.requireZeroJump;
+    delete legacyPlan.constraints.maxRouteJumps;
+    delete legacyPlan.constraints.requiredCaptureRefs;
+    const migratedPlan = parseMapPlan(legacyPlan);
+    const digest = mapPlanDigest(migratedPlan);
+    const validation = validateMapPlan(migratedPlan);
+    const currentLegacyState = { planDigest: digest, validation, stages: { shell: { status: "verified", evidence: ["old QA capture"] } } };
+    await writeFile(path.join(loaded.dir, "plan.json"), JSON.stringify(legacyPlan));
+    await writeFile(path.join(loaded.dir, "state.json"), JSON.stringify(currentLegacyState));
+    const current = await store.loadMapPlan(plan.name);
+    expect(current.state.planDigest).toBe(digest);
+    expect(current.state.stages.shell.evidence?.[0]?.planDigest).toBe(digest);
+    expect(store.validateMapExecutionState(current.plan, current.state).valid).toBe(true);
+
+    const noDigest = { validation, stages: { shell: { status: "verified", evidence: ["old QA capture"] } } };
+    const migratedNoDigest = store.migrateMapExecutionState(noDigest, current.plan);
+    expect(migratedNoDigest.planDigest).toBeUndefined();
+    expect(migratedNoDigest.validation?.digest).toBe(digest);
+    expect(store.validateMapExecutionState(current.plan, migratedNoDigest).valid).toBe(false);
+    expect(store.validateMapExecutionState(current.plan, migratedNoDigest).issues.some((issue) => issue.code === "stale-execution-state")).toBe(true);
+  });
+
+  it("does not let legacy evidence verify a pending V2 stage or persist free text as V2", async () => {
+    const plan = normalizeMapPlan({
+      name: "pending-evidence", intent: "migration", site: { center: [0, 0, 0], size: [100, 50, 100] },
+      styleSheets: [{ name: "style" }], buildingSheets: [{ name: "buildings" }], zones: [], structures: [],
+      stages: [{ id: "shell", kind: "shell", description: "shell", operations: [], requiredEvidence: ["qa"] }],
+    });
+    await store.saveMapPlan(plan);
+    await expect(store.saveMapState(plan.name, {
+      schema: 2,
+      planDigest: mapPlanDigest(plan),
+      stages: { shell: { status: "verified", evidence: ["qa clean"] } },
+    })).rejects.toThrow(/unstructured V2 evidence/);
+    const state = store.migrateMapExecutionState({ stages: { shell: { status: "pending", evidence: ["old evidence"] } } }, plan);
+    expect(store.validateMapExecutionState(plan, state).valid).toBe(false);
+    expect(store.validateMapExecutionState(plan, state).issues.some((issue) => issue.code === "pending-legacy-evidence")).toBe(true);
   });
 });

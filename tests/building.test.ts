@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBuildingSheet,
+  applyConstructionRoleDefaults,
+  assertConstructionDimensions,
   categorizeAssembly,
+  compareBuildingSheetMetrics,
   checkBuildingSheet,
   compileBuildingTemplate,
+  extractSemanticManifest,
+  GENERATED_GLAZING_DEFAULTS,
   inferConnections,
+  inferConstructionRole,
   inferRepetition,
+  lintUntaggedGlass,
+  fillSpecFromBuildingSheet,
+  metricsForBuildingScan,
   parseBuildingSheet,
   type BuildingScanResult,
   type PartRecipe,
@@ -108,5 +117,87 @@ describe("building sheet analysis", () => {
     expect(spec.parts.every((part) => part.size.every((value) => value > 0))).toBe(true);
     expect(spec.parts.every((part) => part.groupRot[1] === 90)).toBe(true);
     expect(spec.parts.find((part) => part.name === "wall")?.pos[0]).toBe(-4);
+  });
+
+  it("writes V2 construction authority and migrates V1 sheets on read", () => {
+    const current = buildBuildingSheet([{ scan: { ...scan("workspace.V2"), constructionDefaults: { wallThickness: 1.5, floorHeight: 14, roomSize: [24, 14, 24] } } }], "v2");
+    expect(current.schema).toBe(2);
+    expect(current.constructionDefaults.wallThickness).toBe(1.5);
+    expect(current.metrics.partCount).toBe(5);
+    const legacy = { ...current, schema: 1 } as any;
+    delete legacy.constructionDefaults;
+    delete legacy.metrics;
+    const migrated = parseBuildingSheet(legacy);
+    expect(migrated.schema).toBe(2);
+    expect(migrated.constructionDefaults).toEqual({});
+    expect(migrated.metrics.partCount).toBe(5);
+  });
+
+  it("uses explicit construction values before sheet defaults and detects missing required dimensions", () => {
+    const sheet = buildBuildingSheet([{ scan: { ...scan("workspace.Defaults"), constructionDefaults: { wallThickness: 1.5, floorHeight: 14, roomSize: [24, 14, 24] } } }], "defaults");
+    const filled = fillSpecFromBuildingSheet({ kind: "room", center: [0, 0, 0] }, sheet);
+    expect(filled.spec.size).toEqual([24, 14, 24]);
+    expect(filled.spec.thickness).toBe(1.5);
+    expect(assertConstructionDimensions({ kind: "room", center: [0, 0, 0], size: [10, 10, 10], thickness: 0.5 }, sheet)).toMatchObject({ size: [10, 10, 10], thickness: 0.5 });
+    const explicit = fillSpecFromBuildingSheet({ kind: "room", center: [0, 0, 0], size: [10, 10, 10], thickness: 0.5 }, sheet);
+    expect(explicit.fills).toEqual([]);
+    const emptySheet = buildBuildingSheet([{ scan: scan("workspace.EmptyDefaults") }], "empty-defaults");
+    expect(() => assertConstructionDimensions({ kind: "room", center: [0, 0, 0] }, emptySheet)).toThrow(/size, thickness/);
+
+    const slab = { kind: "slab", center: [0, 0, 0], size: [20, 1, 20] };
+    expect(fillSpecFromBuildingSheet(slab, emptySheet)).toMatchObject({ spec: slab, fills: [], missing: [], complete: true });
+    expect(assertConstructionDimensions(slab, emptySheet)).toMatchObject(slab);
+    expect(() => assertConstructionDimensions({ kind: "slab", center: [0, 0, 0] }, emptySheet)).toThrow(/size/);
+    const slabExplicit = fillSpecFromBuildingSheet({ ...slab, thickness: 0.5 }, sheet);
+    expect(slabExplicit.spec).toMatchObject({ size: slab.size, thickness: 0.5 });
+    expect(slabExplicit.fills).toEqual([]);
+  });
+
+  it("applies safe glazing defaults while preserving explicit values and lints untagged Glass", () => {
+    const omitted = { role: "glazing" };
+    expect(applyConstructionRoleDefaults(omitted)).toMatchObject(GENERATED_GLAZING_DEFAULTS);
+    expect(omitted).toEqual({ role: "glazing" });
+    const explicit = { role: "window", transparency: 0, canCollide: true, canQuery: true, canTouch: true };
+    expect(applyConstructionRoleDefaults(explicit)).toMatchObject({ transparency: 0, canCollide: true, canQuery: true, canTouch: true });
+    expect(explicit).toMatchObject({ transparency: 0, canCollide: true, canQuery: true, canTouch: true });
+
+    const sheet = buildBuildingSheet([{ scan: scan("workspace.TemplateGlazing") }], "template-glazing");
+    const template = sheet.templates.find((candidate) => candidate.recipe.length > 0)!;
+    const compiled = compileBuildingTemplate(sheet, template.id, { center: [0, 0, 0], size: [20, 14, 20] }) as { parts: Array<Record<string, unknown>> };
+    expect(compiled.parts.find((part) => part.role === "glazing")).toMatchObject(GENERATED_GLAZING_DEFAULTS);
+
+    const explicitScan = scan("workspace.ExplicitTemplateGlazing");
+    explicitScan.parts = explicitScan.parts.map((part) => part.name.startsWith("Window")
+      ? { ...part, transparency: 0, canCollide: true, canQuery: true, canTouch: true }
+      : part);
+    const explicitSheet = buildBuildingSheet([{ scan: explicitScan }], "explicit-template-glazing");
+    const explicitTemplate = explicitSheet.templates.find((candidate) => candidate.recipe.length > 0)!;
+    const explicitCompiled = compileBuildingTemplate(explicitSheet, explicitTemplate.id, { center: [0, 0, 0], size: [20, 14, 20] }) as { parts: Array<Record<string, unknown>> };
+    expect(explicitCompiled.parts.find((part) => part.role === "glazing")).toMatchObject({ transparency: 0, canCollide: true, canQuery: true, canTouch: true });
+    expect(inferConstructionRole({ name: "Panel", tags: ["Glazing"] })).toBe("glazing");
+    const warnings = lintUntaggedGlass({ parts: [{ ...scan("workspace.Glass").parts[0], name: "GlassPanel", material: "Glass", path: "workspace.Glass.GlassPanel" }] });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].code).toBe("untagged-glass");
+  });
+
+  it("extracts optional semantic proposals and blocks declared required rules", () => {
+    const semanticScan = scan("workspace.Semantic");
+    semanticScan.parts = [{ ...semanticScan.parts[0], name: "Entrance", attributes: { semanticRole: "entrance" } }];
+    const missing = extractSemanticManifest(semanticScan, { entries: [{ id: "exit", role: "exit", required: true, requiredCount: 1 }] });
+    expect(missing.validation.blocking.some((rule) => rule.code === "missing-required-semantic-count" || rule.code === "missing-required-semantic-id")).toBe(true);
+    const optional = extractSemanticManifest(semanticScan);
+    expect(optional.warnings.length).toBeGreaterThan(0);
+    expect(optional.validation.blocking).toEqual([]);
+  });
+
+  it("reports advisory normalized budget drift without blocking", () => {
+    const reference = { partCount: 100, usableArea: 50, semanticCapacity: 10, partsPerArea: 2, partsPerCapacity: 10 };
+    const candidate = { partCount: 50 };
+    const comparison = compareBuildingSheetMetrics(reference, candidate);
+    expect(comparison.advisory).toBe(true);
+    expect(comparison.blocking).toBe(false);
+    expect(comparison.missing).toContain("usableArea");
+    expect(comparison.suggestedTargets.partCount).toBe(100);
+    expect(metricsForBuildingScan(scan("workspace.Metrics"))).toMatchObject({ partCount: 5, usableArea: 400 });
   });
 });

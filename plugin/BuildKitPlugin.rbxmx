@@ -463,6 +463,7 @@ local PARAMETRIC_KINDS = {
 	cabinet = true, table = true, shelf = true, bed = true, chair = true, sofa = true,
 	armchair = true, desk = true, nightstand = true, dresser = true, wardrobe = true,
 	fridge = true, stove = true, toilet = true, bathtub = true, prop = true,
+	glazing = true, arcade = true,
 }
 local _watched, _pending, _regenBusy = {}, {}, {}
 local GENERATED_CHILD_ATTRIBUTE = "BuildKitGenerated"
@@ -474,6 +475,14 @@ end
 local function markGeneratedChildren(model)
 	for _, child in ipairs(model:GetChildren()) do
 		child:SetAttribute(GENERATED_CHILD_ATTRIBUTE, true)
+		-- Mark nested generated parts too.  A generated drawer/door is a child Model,
+		-- while its actual BaseParts are descendants; QA and fix passes must be able to
+		-- distinguish those from hand-added geometry without moving user-owned parts.
+		for _, descendant in ipairs(child:GetDescendants()) do
+			if descendant:IsA("BasePart") or descendant:IsA("Model") then
+				descendant:SetAttribute(GENERATED_CHILD_ATTRIBUTE, true)
+			end
+		end
 	end
 end
 
@@ -492,6 +501,34 @@ local function tagBuildKit(model, spec)
 		model:SetAttribute("BuildKitStructureRotationY", tonumber(spec.structureRotation[2]) or 0)
 		model:SetAttribute("BuildKitStructureRotationZ", tonumber(spec.structureRotation[3]) or 0)
 	end
+	-- Semantic tags are deliberately persisted on the generated model.  They are
+	-- consumed by QA (glazing, fixtures, protected circulation) and by staged
+	-- verification; arbitrary existing models do not acquire these tags.
+	if spec.role ~= nil then model:SetAttribute("BuildKitRole", tostring(spec.role)) end
+	if spec.semanticRole ~= nil then model:SetAttribute("BuildKitSemanticRole", tostring(spec.semanticRole)) end
+	if spec.constructionRole ~= nil then model:SetAttribute("BuildKitConstructionRole", tostring(spec.constructionRole)) end
+	if spec.semanticId ~= nil then model:SetAttribute("BuildKitSemanticId", tostring(spec.semanticId)) end
+	if spec.capacity ~= nil then model:SetAttribute("BuildKitCapacity", tonumber(spec.capacity) or 0) end
+	if spec.support ~= nil then model:SetAttribute("BuildKitSupport", tostring(spec.support)) end
+	if spec.supportSurface ~= nil then model:SetAttribute("BuildKitSupportSurface", spec.supportSurface == true or tostring(spec.supportSurface)) end
+	if spec.supports ~= nil then model:SetAttribute("BuildKitSupports", tostring(spec.supports)) end
+	if spec.relation ~= nil then model:SetAttribute("BuildKitRelation", tostring(spec.relation)) end
+	if spec.joint ~= nil then model:SetAttribute("BuildKitJoint", tostring(spec.joint)) end
+	if spec.jointWith ~= nil then model:SetAttribute("BuildKitJointWith", tostring(spec.jointWith)) end
+	if spec.trimJoint ~= nil then model:SetAttribute("BuildKitTrimJoint", spec.trimJoint == true or tostring(spec.trimJoint)) end
+	if spec.fixture == true or tostring(spec.role or ""):lower() == "fixture" then model:SetAttribute("BuildKitFixture", true) end
+	if spec.protectedCirculation == true or spec.circulation == true or spec.circulationVolume == true
+		or spec.circulationRoute ~= nil or tostring(spec.role or ""):lower() == "circulation"
+		or tostring(spec.kind or ""):lower() == "circulation" then
+		model:SetAttribute("BuildKitProtectedCirculation", true)
+		if spec.circulationRoute ~= nil then model:SetAttribute("BuildKitCirculationRoute", tostring(spec.circulationRoute)) end
+	end
+	if spec.pairId ~= nil then model:SetAttribute("BuildKitPairId", tostring(spec.pairId)) end
+	if spec.groupId ~= nil then model:SetAttribute("BuildKitGroupId", tostring(spec.groupId)) end
+	-- Every generated model, including structural room/slab/stairs models, owns
+	-- the children created by its builder. Children users add later remain unmarked
+	-- and survive parametric swaps.
+	markGeneratedChildren(model)
 	if not PARAMETRIC_KINDS[spec.kind] then return end
 	model:SetAttribute("BuildKitKind", spec.kind)
 	local ok, json = pcall(function() return HttpService:JSONEncode(spec) end)
@@ -507,9 +544,6 @@ local function tagBuildKit(model, spec)
 	if spec.color then
 		model:SetAttribute("Color", Color3.fromRGB(spec.color[1], spec.color[2], spec.color[3]))
 	end
-	-- Direct children present when a parametric builder finishes are owned by
-	-- regeneration. Children users add later remain unmarked and survive swaps.
-	markGeneratedChildren(model)
 end
 
 local function watchBuildKit(model)
@@ -791,7 +825,42 @@ local function makePart(parent, ps, ox, oy, oz)
 	p.Color = colorOf(ps.color, Color3.fromRGB(160, 160, 160))
 	p.Material = ps.neon and Enum.Material.Neon or matOf(ps.material, Enum.Material.SmoothPlastic)
 	p.Transparency = ps.transparency or 0
+	-- Preserve explicit physics properties, then apply safe defaults only to a
+	-- declared generated glazing role.  Material.Glass by itself is intentionally
+	-- not semantic: existing/untagged glass keeps its authored collision policy.
+	local role = ps.role or ps.buildRole or ps.semanticRole
+	local roleName = role and tostring(role):lower() or ""
+	local declaredGlazing = ps.glazing == true or roleName == "glazing" or roleName == "window-glazing"
+	if declaredGlazing then
+		p:SetAttribute("BuildKitGlazing", true)
+		p:SetAttribute("BuildKitRole", tostring(role or "glazing"))
+		if ps.transparency == nil then p.Transparency = 0.35 end
+		if ps.canCollide == nil then p.CanCollide = false end
+		if ps.canQuery == nil then p.CanQuery = false end
+		if ps.canTouch == nil then p.CanTouch = false end
+	end
 	if ps.canCollide ~= nil then p.CanCollide = ps.canCollide end
+	if ps.canQuery ~= nil then p.CanQuery = ps.canQuery end
+	if ps.canTouch ~= nil then p.CanTouch = ps.canTouch end
+	if role ~= nil then p:SetAttribute("BuildKitRole", tostring(role)) end
+	if ps.semanticRole ~= nil then p:SetAttribute("BuildKitSemanticRole", tostring(ps.semanticRole)) end
+	if ps.constructionRole ~= nil then p:SetAttribute("BuildKitConstructionRole", tostring(ps.constructionRole)) end
+	if ps.semanticId ~= nil then p:SetAttribute("BuildKitSemanticId", tostring(ps.semanticId)) end
+	if ps.capacity ~= nil then p:SetAttribute("BuildKitCapacity", tonumber(ps.capacity) or 0) end
+	if ps.fixture == true then p:SetAttribute("BuildKitFixture", true) end
+	if ps.support ~= nil then p:SetAttribute("BuildKitSupport", tostring(ps.support)) end
+	if ps.supportSurface ~= nil then p:SetAttribute("BuildKitSupportSurface", ps.supportSurface == true or tostring(ps.supportSurface)) end
+	if ps.supports ~= nil then p:SetAttribute("BuildKitSupports", tostring(ps.supports)) end
+	if ps.relation ~= nil then p:SetAttribute("BuildKitRelation", tostring(ps.relation)) end
+	if ps.joint ~= nil then p:SetAttribute("BuildKitJoint", tostring(ps.joint)) end
+	if ps.jointWith ~= nil then p:SetAttribute("BuildKitJointWith", tostring(ps.jointWith)) end
+	if ps.trimJoint ~= nil then p:SetAttribute("BuildKitTrimJoint", ps.trimJoint == true or tostring(ps.trimJoint)) end
+	if ps.pairId ~= nil then p:SetAttribute("BuildKitPairId", tostring(ps.pairId)) end
+	if ps.groupId ~= nil then p:SetAttribute("BuildKitGroupId", tostring(ps.groupId)) end
+	if ps.circulation == true or ps.protectedCirculation == true or ps.circulationRoute ~= nil then
+		p:SetAttribute("BuildKitProtectedCirculation", true)
+		if ps.circulationRoute ~= nil then p:SetAttribute("BuildKitCirculationRoute", tostring(ps.circulationRoute)) end
+	end
 	p.TopSurface = Enum.SurfaceType.Smooth
 	p.BottomSurface = Enum.SurfaceType.Smooth
 	if ps.name then p.Name = ps.name end
@@ -879,7 +948,23 @@ local function build()
 		p.Color = col(ps.color, Color3.fromRGB(160, 160, 160))
 		p.Material = ps.neon and Enum.Material.Neon or matOf(ps.material)
 		p.Transparency = ps.transparency or 0
+		local role = ps.role or ps.buildRole or ps.semanticRole
+		local roleName = role and tostring(role):lower() or ""
+		local declaredGlazing = ps.glazing == true or roleName == "glazing" or roleName == "window-glazing"
+		if declaredGlazing then
+			p:SetAttribute("BuildKitGlazing", true)
+			p:SetAttribute("BuildKitRole", tostring(role or "glazing"))
+			if ps.transparency == nil then p.Transparency = 0.35 end
+			if ps.canCollide == nil then p.CanCollide = false end
+			if ps.canQuery == nil then p.CanQuery = false end
+			if ps.canTouch == nil then p.CanTouch = false end
+		end
 		if ps.canCollide ~= nil then p.CanCollide = ps.canCollide end
+		if ps.canQuery ~= nil then p.CanQuery = ps.canQuery end
+		if ps.canTouch ~= nil then p.CanTouch = ps.canTouch end
+		if role ~= nil then p:SetAttribute("BuildKitRole", tostring(role)) end
+		if ps.pairId ~= nil then p:SetAttribute("BuildKitPairId", tostring(ps.pairId)) end
+		if ps.groupId ~= nil then p:SetAttribute("BuildKitGroupId", tostring(ps.groupId)) end
 		p.TopSurface = Enum.SurfaceType.Smooth; p.BottomSurface = Enum.SurfaceType.Smooth
 		p.Parent = model
 		if ps.fx then fx(p, ps.fx) end
@@ -1730,6 +1815,16 @@ local function buildProp(spec)
 		if ps.color == nil and spec.color ~= nil then ps.color = spec.color end
 		if ps.material == nil and spec.material ~= nil then ps.material = spec.material end
 		if ps.groupRot == nil and spec.rotation ~= nil then ps.groupRot = spec.rotation end
+		if ps.role == nil and spec.role ~= nil then ps.role = spec.role end
+		if ps.glazing == nil and spec.glazing ~= nil then ps.glazing = spec.glazing end
+		if ps.support == nil and spec.support ~= nil then ps.support = spec.support end
+		if ps.supportSurface == nil and spec.supportSurface ~= nil then ps.supportSurface = spec.supportSurface end
+		if ps.canCollide == nil and spec.canCollide ~= nil then ps.canCollide = spec.canCollide end
+		if ps.canQuery == nil and spec.canQuery ~= nil then ps.canQuery = spec.canQuery end
+		if ps.canTouch == nil and spec.canTouch ~= nil then ps.canTouch = spec.canTouch end
+		if ps.transparency == nil and spec.transparency ~= nil then ps.transparency = spec.transparency end
+		if ps.pairId == nil and spec.pairId ~= nil then ps.pairId = spec.pairId end
+		if ps.groupId == nil and spec.groupId ~= nil then ps.groupId = spec.groupId end
 		inherited[#inherited + 1] = ps
 	end
 	parts = inherited
@@ -1753,6 +1848,56 @@ local function buildProp(spec)
 	rs.Name = "BuildKitRegen"
 	rs.Source = PROP_REGEN_SOURCE
 	rs.Parent = model
+	return model
+end
+
+-- Validated semantic helpers used by map/build integrations.  These stay small and
+-- deterministic so a schema-side `kind:"glazing"` or `kind:"arcade"` can opt into
+-- the same generated ownership and QA policies as ordinary props.  Explicit physics
+-- fields are passed through to makePart; omitted glazing fields receive safe defaults.
+local function buildGlazing(spec)
+	local c = spec.center or { 0, 0, 0 }
+	local size = spec.size or { 4, 3, 0.12 }
+	local model = getOrMakeModel(spec.parent, spec.name or "Glazing")
+	model:SetAttribute("BuildKitRole", "glazing")
+	local partSpec = {
+		shape = "box", pos = { 0, 0, 0 }, size = size,
+		color = spec.color or { 210, 225, 235 }, material = spec.material or "Glass",
+		role = "glazing", glazing = true,
+	}
+	for _, key in ipairs({ "transparency", "canCollide", "canQuery", "canTouch", "rot" }) do
+		if spec[key] ~= nil then partSpec[key] = spec[key] end
+	end
+	local pane = makePart(model, partSpec, c[1], c[2], c[3])
+	pane.Name = spec.paneName or "GlazingPane"
+	model.PrimaryPart = pane
+	return model
+end
+
+local function buildArcade(spec)
+	local c = spec.center or { 0, 0, 0 }
+	local size = spec.size or { 3.2, 5.2, 2.2 }
+	local W, H, D = tonumber(size[1]) or 3.2, tonumber(size[2]) or 5.2, tonumber(size[3]) or 2.2
+	local model = getOrMakeModel(spec.parent, spec.name or "Arcade")
+	model:SetAttribute("BuildKitRole", "arcade")
+	model:SetAttribute("BuildKitFixture", true)
+	local body = makePart(model, {
+		shape = "box", pos = { 0, 0, 0 }, size = { W, H, D },
+		color = spec.color or { 34, 36, 42 }, material = spec.material or "SmoothPlastic",
+		role = "fixture", fixture = true,
+	}, c[1], c[2] + H / 2, c[3])
+	body.Name = "ArcadeBody"
+	local screen = makePart(model, {
+		shape = "box", pos = { 0, H * 0.18, D / 2 + 0.02 }, size = { W * 0.72, H * 0.36, 0.05 },
+		color = spec.screenColor or { 20, 55, 80 }, material = "Glass", role = "glazing", glazing = true,
+	}, c[1], c[2] + H / 2, c[3])
+	screen.Name = "ArcadeScreen"
+	local controls = makePart(model, {
+		shape = "box", pos = { 0, -H * 0.22, D / 2 + 0.06 }, size = { W * 0.72, 0.22, 0.38 },
+		color = { 55, 58, 68 }, material = "Metal", role = "fixture",
+	}, c[1], c[2] + H / 2, c[3])
+	controls.Name = "ArcadeControls"
+	model.PrimaryPart = body
 	return model
 end
 
@@ -1815,7 +1960,8 @@ end
 local function buildRoom(spec)
 	local c = Vector3.new(spec.center[1], spec.center[2], spec.center[3])
 	local w, h, d = spec.size[1], spec.size[2], spec.size[3]
-	local t = spec.thickness or 1
+	local t = tonumber(spec.thickness)
+	if not t or t <= 0 then error("room requires an explicit positive thickness; choose a building sheet or provide thickness") end
 	local color = colorOf(spec.color, Color3.fromRGB(150, 140, 128))
 	local mat = matOf(spec.material, Enum.Material.Concrete)
 	local model = getOrMakeModel(spec.parent, spec.name or "Room")
@@ -2567,6 +2713,7 @@ BUILDERS = {
 	armchair = function(s) return buildSeating(s, 1) end,
 	desk = buildDesk, nightstand = buildNightstand, dresser = buildDresser, wardrobe = buildWardrobe,
 	fridge = buildFridge, stove = buildStove, toilet = buildToilet, bathtub = buildBathtub, prop = buildProp,
+	glazing = buildGlazing, arcade = buildArcade,
 }
 
 -- Rebuild a tagged piece IN PLACE from its current attributes (size/color/center from
@@ -3411,26 +3558,118 @@ local function worldAABB(p)
 	return p.Position, Vector3.new(ex, ey, ez) -- center, HALF-extents (world-aligned)
 end
 
--- Real geometry overlap set (rotation-correct): set[a][b]=true iff a and b actually intersect.
--- Gates the AABB magnitude math so oblique parts can't raise phantom overlap/z-fight flags, and
--- gives connectivity that rewards real seating instead of bounding-box kisses.
-local function realOverlaps(parts)
-	local set, idx = {}, {}
-	for i, p in ipairs(parts) do idx[p] = i; set[p] = {} end
-	local op = OverlapParams.new()
-	op.FilterType = Enum.RaycastFilterType.Include
-	op.FilterDescendantsInstances = parts
-	op.MaxParts = 0
-	op.RespectCanCollide = false
-	for _, a in ipairs(parts) do
-		local ok, hits = pcall(function() return workspace:GetPartsInPart(a, op) end)
-		if ok and hits then
-			for _, b in ipairs(hits) do
-				if b ~= a and idx[b] then set[a][b] = true; set[b][a] = true end
+local function aabbIntersects(A, B, margin)
+	margin = margin or 0
+	return math.abs(A.c.X - B.c.X) <= A.h.X + B.h.X + margin
+		and math.abs(A.c.Y - B.c.Y) <= A.h.Y + B.h.Y + margin
+		and math.abs(A.c.Z - B.c.Z) <= A.h.Z + B.h.Z + margin
+end
+
+-- Conservative spatial broad phase.  Parts are inserted into deterministic AABB
+-- buckets (with a small expansion for opt-in fit gaps); exact geometry is checked
+-- only for candidate pairs below.  There is deliberately no part-count cutoff: a
+-- 4,291-part target is scanned completely, while only human-readable samples cap.
+local function spatialBroadPhase(parts, bounds, margin)
+	local expansion = math.max(0, tonumber(margin) or 0)
+	-- Keep the number of buckets per part bounded as fit-gap margins grow. A fixed
+	-- 8-stud bucket makes the old nearest-gap margin degenerate into a broad O(k^2)
+	-- cell; scaling with the expansion keeps candidate generation plausibly bounded.
+	local bucketSize = math.max(8, expansion * 2 + 1)
+	local buckets, keys, oversized = {}, {}, {}
+	local function addBucket(key, index)
+		local cell = buckets[key]
+		if not cell then
+			cell = {}
+			buckets[key] = cell
+			keys[#keys + 1] = key
+		end
+		cell[#cell + 1] = index
+	end
+	for i, A in ipairs(bounds) do
+		local minX = math.floor((A.c.X - A.h.X - (margin or 0)) / bucketSize)
+		local maxX = math.floor((A.c.X + A.h.X + (margin or 0)) / bucketSize)
+		local minY = math.floor((A.c.Y - A.h.Y - (margin or 0)) / bucketSize)
+		local maxY = math.floor((A.c.Y + A.h.Y + (margin or 0)) / bucketSize)
+		local minZ = math.floor((A.c.Z - A.h.Z - (margin or 0)) / bucketSize)
+		local maxZ = math.floor((A.c.Z + A.h.Z + (margin or 0)) / bucketSize)
+		local cells = (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1)
+		-- A giant room/floor should not allocate millions of cells.  Keeping it in
+		-- `oversized` makes every pair involving it a candidate, which is conservative
+		-- and still complete; normal furniture remains bucketed.
+		if cells > 4096 then
+			oversized[#oversized + 1] = i
+		else
+			for x = minX, maxX do
+				for y = minY, maxY do
+					for z = minZ, maxZ do addBucket(x .. ":" .. y .. ":" .. z, i) end
+				end
 			end
 		end
 	end
-	return set
+	local seen, candidates = {}, {}
+	local function addPair(i, j)
+		if i == j then return end
+		if i > j then i, j = j, i end
+		local row = seen[i]
+		if not row then row = {}; seen[i] = row end
+		if row[j] then return end
+		-- Mark attempted pairs in a nested table (no string allocation per rejected
+		-- pair), but only materialize a candidate after the cheap AABB test.
+		row[j] = true
+		local A, B = bounds[i], bounds[j]
+		if aabbIntersects(A, B, margin) then
+			candidates[#candidates + 1] = { a = i, b = j }
+		end
+	end
+	for _, key in ipairs(keys) do
+		local cell = buckets[key]
+		for i = 1, #cell do
+			for j = i + 1, #cell do addPair(cell[i], cell[j]) end
+		end
+	end
+	for _, i in ipairs(oversized) do
+		for j = 1, #parts do addPair(i, j) end
+	end
+	-- Sorting makes candidate order stable across Lua table/hash iteration and keeps
+	-- reports reproducible for the same scene.
+	table.sort(candidates, function(a, b) return a.a == b.a and a.b < b.b or a.a < b.a end)
+	return candidates
+end
+
+-- Exact candidate check.  The broad phase is only a conservative filter; this
+-- query prevents rotated/oblique AABB corners from becoming false overlap flags.
+local function exactOverlapPair(a, b)
+	local op = OverlapParams.new()
+	op.FilterType = Enum.RaycastFilterType.Include
+	op.FilterDescendantsInstances = { b }
+	op.MaxParts = 0
+	op.RespectCanCollide = false
+	local ok, hits = pcall(function() return workspace:GetPartsInPart(a, op) end)
+	if not ok then return "failed", false, tostring(hits) end
+	if not hits then return "failed", false, "GetPartsInPart returned no result" end
+	for _, hit in ipairs(hits) do if hit == b then return "ok", true end end
+	return "ok", false
+end
+
+-- Real geometry overlap set (rotation-correct): set[a][b]=true iff a and b actually intersect.
+-- `candidates` is produced by spatialBroadPhase, so this remains complete without an
+-- O(n^2) all-pairs walk even for large generated targets.
+local function realOverlaps(parts, candidates)
+	local set, failures, failureTotal = {}, {}, 0
+	for _, p in ipairs(parts) do set[p] = {} end
+	for _, pair in ipairs(candidates or {}) do
+		local a, b = parts[pair.a], parts[pair.b]
+		if a and b then
+			local status, intersects, err = exactOverlapPair(a, b)
+			if status == "failed" then
+				failureTotal += 1
+				if #failures < 25 then failures[#failures + 1] = { a = a:GetFullName(), b = b:GetFullName(), error = err } end
+			else
+				if intersects then set[a][b] = true; set[b][a] = true end
+			end
+		end
+	end
+	return set, failures, failureTotal
 end
 
 -- Translation that seats a FLOATING part F into its nearest neighbour N (~0.12 stud overlap),
@@ -3448,6 +3687,72 @@ local function seatMove(F, N)
 	return Vector3.new(axm(fc.X, fh.X, nc.X, nh.X), axm(fc.Y, fh.Y, nc.Y, nh.Y), axm(fc.Z, fh.Z, nc.Z, nh.Z))
 end
 
+local function isGeneratedPart(part)
+	if not part then return false end
+	if part:GetAttribute(GENERATED_CHILD_ATTRIBUTE) == true then return true end
+	local parent = part.Parent
+	while parent and parent ~= workspace do
+		if parent:GetAttribute(GENERATED_CHILD_ATTRIBUTE) == true then return true end
+		parent = parent.Parent
+	end
+	return false
+end
+
+local function attrRefMatches(part, other)
+	if not (part and other) then return false end
+	local otherName = other.Name
+	local otherFull = other:GetFullName()
+	for _, key in ipairs({ "BuildKitSupport", "BuildKitSupports", "BuildKitSupportId", "BuildKitJointWith", "BuildKitJoint" }) do
+		local value = part:GetAttribute(key)
+		if value ~= nil and tostring(value) ~= "" then
+			local ref = tostring(value)
+			if ref == otherName or ref == otherFull then return true end
+		end
+	end
+	return false
+end
+
+local function sharedPairOrGroupId(a, b)
+	for _, key in ipairs({ "BuildKitPairId", "BuildKitGroupId" }) do
+		local av, bv = a:GetAttribute(key), b:GetAttribute(key)
+		if av ~= nil and bv ~= nil and tostring(av) ~= "" and tostring(av) == tostring(bv) then
+			return true
+		end
+	end
+	return false
+end
+
+local function pairwiseRelated(a, b)
+	-- A one-sided reference is not authorization: both parts must name one another,
+	-- or carry the same non-empty explicit pair/group identity. Unary relation/joint/
+	-- trim markers are intentionally not accepted here.
+	return (attrRefMatches(a, b) and attrRefMatches(b, a)) or sharedPairOrGroupId(a, b)
+end
+
+local function explicitlyRelated(a, b)
+	if not (isGeneratedPart(a) and isGeneratedPart(b)) then return false end
+	return pairwiseRelated(a, b)
+end
+
+local function isSupportSurface(part)
+	local role = tostring(part:GetAttribute("BuildKitRole") or ""):lower()
+	return part:GetAttribute("BuildKitSupportSurface") == true
+		or role == "support" or role == "surface" or role == "floor" or role == "seat-support"
+		or tostring(part.Name):lower():find("support", 1, true) ~= nil
+end
+
+local function isDeclaredButtJoint(a, b)
+	-- Butt/trim markers describe the kind of relation, but never authorize a
+	-- unary relation by themselves; the pairwise declaration is mandatory.
+	if not explicitlyRelated(a, b) then return false end
+	local ar = tostring(a:GetAttribute("BuildKitRelation") or ""):lower()
+	local br = tostring(b:GetAttribute("BuildKitRelation") or ""):lower()
+	return a:GetAttribute("BuildKitTrimJoint") == true or b:GetAttribute("BuildKitTrimJoint") == true
+		or tostring(a:GetAttribute("BuildKitJoint") or ""):lower() == "butt"
+		or tostring(b:GetAttribute("BuildKitJoint") or ""):lower() == "butt"
+		or ar == "butt" or br == "butt"
+end
+
 -- Geometric lint you can't eyeball: unanchored parts, double-placed duplicates,
 -- deep interpenetrations (z-fight/clipping risk), part-budget warnings.
 -- Within each LEAF Model (holds BaseParts but no sub-Models — a single built assembly
@@ -3456,7 +3761,7 @@ end
 -- front off its tray, a handle floating off its panel. Scoped per-leaf-model so a drawer's
 -- sliding clearance to the CARCASS (a different model) is never mistaken for a defect.
 -- ov = realOverlaps set over the whole instance; seats (optional) collects {part,move} to auto-seat.
-local function assemblyGaps(root, out, ov, seats)
+local function assemblyGaps(root, out, ov, seats, seatErrors, jointTrims)
 	local function isLeaf(m)
 		if not m:IsA("Model") then return false end
 		local hasPart = false
@@ -3466,7 +3771,7 @@ local function assemblyGaps(root, out, ov, seats)
 		end
 		return hasPart
 	end
-	local leaves = {}
+	local leaves, gapTotal = {}, 0
 	if isLeaf(root) then table.insert(leaves, root) end
 	for _, d in ipairs(root:GetDescendants()) do
 		if isLeaf(d) then table.insert(leaves, d) end
@@ -3477,7 +3782,7 @@ local function assemblyGaps(root, out, ov, seats)
 			if d:IsA("BasePart") then table.insert(ps, d) end
 		end
 		local k = #ps
-		if k >= 2 and k <= 400 then
+		if k >= 2 then
 			local par = {}
 			for i = 1, k do par[i] = i end
 			local function find(x)
@@ -3503,11 +3808,11 @@ local function assemblyGaps(root, out, ov, seats)
 					and math.abs(A.c.Y - B.c.Y) <= A.h.Y + B.h.Y + EPS
 					and math.abs(A.c.Z - B.c.Z) <= A.h.Z + B.h.Z + EPS
 			end
-			for i = 1, k do
-				for j = i + 1, k do
-					if (ov[ps[i]] and ov[ps[i]][ps[j]]) or near(i, j) then
-						par[find(i)] = find(j)
-					end
+			local candidates = spatialBroadPhase(ps, AB, EPS)
+			for _, pair in ipairs(candidates) do
+				local i, j = pair.a, pair.b
+				if (ov[ps[i]] and ov[ps[i]][ps[j]]) or near(i, j) then
+					par[find(i)] = find(j)
 				end
 			end
 			local comp = {}
@@ -3522,17 +3827,34 @@ local function assemblyGaps(root, out, ov, seats)
 				if not mainSize or #members > mainSize then mainSize = #members; mainRoot = r end
 			end
 			if ncomp > 1 then
-				local best
-				for i = 1, k do
-					for j = i + 1, k do
-						if find(i) ~= find(j) then
-							local A, B = AB[i], AB[j]
-							local dx = math.max(0, math.abs(A.c.X - B.c.X) - (A.h.X + B.h.X))
-							local dy = math.max(0, math.abs(A.c.Y - B.c.Y) - (A.h.Y + B.h.Y))
-							local dz = math.max(0, math.abs(A.c.Z - B.c.Z) - (A.h.Z + B.h.Z))
-							local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-							if not best or d < best then best = d end
-						end
+				gapTotal += 1
+				-- Find the nearest component bounding boxes directly.  This keeps the
+				-- nearest-gap path O(number of components), rather than expanding a
+				-- 64-stud broadphase over every part in a large leaf model.
+				local componentBounds, roots = {}, {}
+				for r, members in pairs(comp) do
+					local minX, minY, minZ = math.huge, math.huge, math.huge
+					local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+					for _, index in ipairs(members) do
+						local A = AB[index]
+						minX = math.min(minX, A.c.X - A.h.X); minY = math.min(minY, A.c.Y - A.h.Y); minZ = math.min(minZ, A.c.Z - A.h.Z)
+						maxX = math.max(maxX, A.c.X + A.h.X); maxY = math.max(maxY, A.c.Y + A.h.Y); maxZ = math.max(maxZ, A.c.Z + A.h.Z)
+					end
+					componentBounds[r] = { min = Vector3.new(minX, minY, minZ), max = Vector3.new(maxX, maxY, maxZ) }
+					roots[#roots + 1] = r
+				end
+				table.sort(roots, function(a, b) return componentBounds[a].min.X < componentBounds[b].min.X end)
+				local best = math.huge
+				for ai = 1, #roots do
+					local A = componentBounds[roots[ai]]
+					for bi = ai + 1, #roots do
+						local B = componentBounds[roots[bi]]
+						if B.min.X - A.max.X > best then break end
+						local dx = math.max(0, math.max(A.min.X, B.min.X) - math.min(A.max.X, B.max.X))
+						local dy = math.max(0, math.max(A.min.Y, B.min.Y) - math.min(A.max.Y, B.max.Y))
+						local dz = math.max(0, math.max(A.min.Z, B.min.Z) - math.min(A.max.Z, B.max.Z))
+						local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+						if d < best then best = d end
 					end
 				end
 				if #out < 25 then
@@ -3559,22 +3881,123 @@ local function assemblyGaps(root, out, ov, seats)
 									local d = (fc - AB[mi].c).Magnitude
 									if not nd or d < nd then nd = d; nearest = ps[mi] end
 								end
-								-- near-miss only: a large move means the part is meant to sit apart, not seat
+								-- Only generated parts with an explicit support/joint relation may be
+								-- moved. Existing arbitrary geometry remains lint-only. A correction is
+								-- deterministic and small: one axis, <=0.6 studs, and one support.
 								local mv = nearest and seatMove(F, nearest)
-								if mv and mv.Magnitude <= 0.6 then table.insert(seats, { part = F, move = mv }) end
+								local axisCount = 0
+								if mv and math.abs(mv.X) > 0.001 then axisCount += 1 end
+								if mv and math.abs(mv.Y) > 0.001 then axisCount += 1 end
+								if mv and math.abs(mv.Z) > 0.001 then axisCount += 1 end
+								if mv and isGeneratedPart(F) and nearest and isSupportSurface(nearest) and explicitlyRelated(F, nearest) and mv.Magnitude <= 0.6 and axisCount <= 1 then
+									table.insert(seats, { part = F, move = mv, support = nearest })
+								elseif isGeneratedPart(F) and nearest and explicitlyRelated(F, nearest) then
+									if seatErrors and #seatErrors < 25 then
+										table.insert(seatErrors, string.format("%s has a declared support relation to %s but needs a %.2f-stud/multi-axis correction; manual placement required", F:GetFullName(), nearest:GetFullName(), mv and mv.Magnitude or math.huge))
+								end
+								end
 							end
+						end
+					end
+				end
+			end
+			-- Declared generated butt joints may receive a tiny deterministic trim. The
+			-- actual operation is queued for the undoable fix pass; untagged geometry is
+			-- deliberately never changed.
+			if jointTrims then
+				for _, pair in ipairs(candidates) do
+					local A, B = ps[pair.a], ps[pair.b]
+					if (ov[A] and ov[A][B]) and isDeclaredButtJoint(A, B) then
+						local aa, ah = AB[pair.a].c, AB[pair.a].h
+						local ba, bh = AB[pair.b].c, AB[pair.b].h
+						local ox = math.min(aa.X + ah.X, ba.X + bh.X) - math.max(aa.X - ah.X, ba.X - bh.X)
+						local oy = math.min(aa.Y + ah.Y, ba.Y + bh.Y) - math.max(aa.Y - ah.Y, ba.Y - bh.Y)
+						local oz = math.min(aa.Z + ah.Z, ba.Z + bh.Z) - math.max(aa.Z - ah.Z, ba.Z - bh.Z)
+						local overlap = math.min(ox, oy, oz)
+						if overlap > 0 and overlap <= 0.25 then
+							local axis = (ox <= oy and ox <= oz) and "X" or ((oy <= oz) and "Y" or "Z")
+							local mover = (A.Size.Magnitude <= B.Size.Magnitude) and A or B
+							local direction = (mover.Position[axis] >= ((mover == A) and B.Position[axis] or A.Position[axis])) and 1 or -1
+							jointTrims[#jointTrims + 1] = { part = mover, axis = axis, amount = math.min(overlap, 0.25), direction = direction }
 						end
 					end
 				end
 			end
 		end
 	end
+	return gapTotal
+end
+
+local function scanGlazing(parts)
+	local samples, total = {}, 0
+	for _, p in ipairs(parts) do
+		if p.Material == Enum.Material.Glass and p:GetAttribute("BuildKitGlazing") ~= true then
+			total += 1
+			if #samples < 25 then samples[#samples + 1] = p:GetFullName() .. " uses Material.Glass without a declared glazing role" end
+		end
+	end
+	return samples, total
+end
+
+local function isProtectedCirculationNode(node)
+	if not node then return false end
+	local role = tostring(node:GetAttribute("BuildKitRole") or ""):lower()
+	local name = tostring(node.Name):lower()
+	return node:GetAttribute("BuildKitProtectedCirculation") == true
+		or node:GetAttribute("BuildKitCirculationVolume") == true
+		or node:GetAttribute("BuildKitCirculationRoute") ~= nil
+		or role == "circulation" or role == "route" or role == "walkway"
+		or name:find("circulation", 1, true) ~= nil or name:find("walkway", 1, true) ~= nil
+		or name:find("corridor", 1, true) ~= nil or name:find("protectedroute", 1, true) ~= nil
+end
+
+local function protectedOwner(part)
+	local node = part
+	while node and node ~= workspace do
+		if isProtectedCirculationNode(node) then return node end
+		node = node.Parent
+	end
+	return nil
+end
+
+local function fixturePart(part)
+	if not part or protectedOwner(part) then return false end
+	local node = part
+	while node and node ~= workspace do
+		if node:GetAttribute("BuildKitFixture") == true then return true end
+		node = node.Parent
+	end
+	local role = tostring(part:GetAttribute("BuildKitRole") or ""):lower()
+	return part:GetAttribute("BuildKitFixture") == true or role == "fixture" or role == "arcade"
+end
+
+local function axisComponent(v, axis)
+	if axis == "X" then return v.X elseif axis == "Y" then return v.Y else return v.Z end
+end
+
+local function declaredButtTrim(a, b, A, B)
+	if not isDeclaredButtJoint(a, b) then return nil end
+	local ox = math.min(A.c.X + A.h.X, B.c.X + B.h.X) - math.max(A.c.X - A.h.X, B.c.X - B.h.X)
+	local oy = math.min(A.c.Y + A.h.Y, B.c.Y + B.h.Y) - math.max(A.c.Y - A.h.Y, B.c.Y - B.h.Y)
+	local oz = math.min(A.c.Z + A.h.Z, B.c.Z + B.h.Z) - math.max(A.c.Z - A.h.Z, B.c.Z - B.h.Z)
+	local overlap = math.min(ox, oy, oz)
+	if overlap <= 0 or overlap > 0.25 then return nil end
+	local axis = (ox <= oy and ox <= oz) and "X" or ((oy <= oz) and "Y" or "Z")
+	local mover = (a.Size.Magnitude <= b.Size.Magnitude) and a or b
+	local other = mover == a and b or a
+	local direction = (axisComponent(mover.Position, axis) >= axisComponent(other.Position, axis)) and 1 or -1
+	return { part = mover, axis = axis, amount = math.min(overlap, 0.25), direction = direction }
 end
 
 -- Core QA scan over an instance (shared by handlers.qa and the build handler's auto-QA).
 -- Deliberately NOT a global: this file otherwise keeps every helper local, and a leaked
 -- global here could collide with another plugin's `qaScan`.
-local qaScan = function(inst, doFix)
+local qaScan
+local qaScanLegacy = function(inst, doFix)
+	return qaScan({ target = inst.Name, fix = doFix })
+end
+--[[ Legacy QA implementation retained below only as migration text. The live
+qaScan above/below is the sole dispatcher and uses spatialBroadPhase.
 	local args = { fix = doFix }
 	local parts = partsOf(inst)
 	local n = #parts
@@ -3590,7 +4013,9 @@ local qaScan = function(inst, doFix)
 	for _, p in ipairs(parts) do
 		if not p.Anchored then unanchoredCount += 1 end
 	end
-	local CAP = 1200
+	-- Retained only in the legacy implementation below for migration safety; the
+	-- live qaScan uses spatialBroadPhase and has no part-count cutoff.
+	local LEGACY_CAP = math.huge
 	local duplicates, deepOverlaps, nearGaps, zFights, fitGaps = {}, {}, {}, {}, {}
 	local zfFix = {} -- {part, axis, dir} pairs to nudge apart when args.fix
 	local seats = {} -- {part, move} floating pieces to auto-seat when args.fix
@@ -3613,7 +4038,7 @@ local qaScan = function(inst, doFix)
 		end
 		return nil
 	end
-	if n <= CAP then
+	if false then -- legacy all-pairs path is permanently disabled
 		ov = realOverlaps(parts) -- rotation-correct real-overlap set; gates the AABB magnitude math
 		local AB = {}
 		for i = 1, n do
@@ -3623,7 +4048,7 @@ local qaScan = function(inst, doFix)
 		for i = 1, n do
 			local a = parts[i]
 			local A = AB[i]
-			for j = i + 1, n do
+			for j = 1, n do -- legacy path is commented out; live QA uses spatial buckets
 				local b = parts[j]
 				local B = AB[j]
 				if args.fit and assemblyId(a) ~= assemblyId(b) then
@@ -3734,9 +4159,7 @@ local qaScan = function(inst, doFix)
 	end
 	local center, size = bboxOf(inst)
 	local warnings = {}
-	if n > CAP then
-		table.insert(warnings, string.format("overlap scan skipped: %d parts over %d cap", n, CAP))
-	end
+	-- Legacy path is not dispatched; never report a skipped overlap category.
 	if n > 1000 then
 		table.insert(warnings, string.format("high part count: %d", n))
 	end
@@ -3780,12 +4203,14 @@ local qaScan = function(inst, doFix)
 	}
 end
 
+]]
 function handlers.qa(args)
 	local inst = findInst(args.target)
 	if not inst then
 		error("target not found: " .. tostring(args.target))
 	end
-	return qaScan(inst, args.fix)
+	-- Preserve the full payload: qaScan consumes args.fit as well as args.fix.
+	return qaScan(args)
 end
 
 -- insert a generated Open Cloud asset (from the local-gen pipeline) into the workspace,
@@ -5022,6 +5447,7 @@ function handlers.building_scan(args)
 		root = workspace
 	end
 	local partLimit = args.partLimit or 5000
+	local CollectionService = game:GetService("CollectionService")
 	local allParts = partsOf(root)
 	local sampled = #allParts > partLimit
 	local stride = sampled and math.max(1, math.ceil(#allParts / partLimit)) or 1
@@ -5112,10 +5538,33 @@ function handlers.building_scan(args)
 			localRotation = { styleRound(math.deg(rx), 1), styleRound(math.deg(ry), 1), styleRound(math.deg(rz), 1) },
 			anchored = part.Anchored,
 			canCollide = part.CanCollide,
+			canQuery = part.CanQuery,
+			canTouch = part.CanTouch,
+			tags = CollectionService:GetTags(part),
+			attributes = simpleAttributes(part),
 		}
-	end
+		end
 	local warnings = {}
 	if sampled then warnings[#warnings + 1] = "part recipes sampled every " .. stride .. " parts; extract narrower targets for complete assembly recipes" end
+	local authoredManifest
+	local manifestValue = root:GetAttribute("BuildKitSemanticManifest") or root:GetAttribute("SemanticManifest")
+	if type(manifestValue) == "string" and manifestValue ~= "" then
+		local okManifest, decoded = pcall(function() return HttpService:JSONDecode(manifestValue) end)
+		if okManifest and type(decoded) == "table" then authoredManifest = decoded end
+	elseif type(manifestValue) == "table" then
+		authoredManifest = manifestValue
+	end
+	local rootAttrs = root:GetAttributes()
+	local constructionDefaults
+	if tonumber(rootAttrs.BuildKitWallThickness) or tonumber(rootAttrs.BuildKitFloorHeight) or typeof(rootAttrs.BuildKitRoomSize) == "Vector3" then
+		constructionDefaults = {}
+		if tonumber(rootAttrs.BuildKitWallThickness) then constructionDefaults.wallThickness = tonumber(rootAttrs.BuildKitWallThickness) end
+		if tonumber(rootAttrs.BuildKitFloorHeight) then constructionDefaults.floorHeight = tonumber(rootAttrs.BuildKitFloorHeight) end
+		if typeof(rootAttrs.BuildKitRoomSize) == "Vector3" then
+			local v = rootAttrs.BuildKitRoomSize
+			constructionDefaults.roomSize = { v.X, v.Y, v.Z }
+		end
+	end
 	return {
 		place = game.Name,
 		target = root:GetFullName(),
@@ -5124,6 +5573,8 @@ function handlers.building_scan(args)
 		stride = sampled and stride or nil,
 		assemblies = assemblies,
 		parts = samples,
+		semanticManifest = authoredManifest,
+		constructionDefaults = constructionDefaults,
 		warnings = #warnings > 0 and warnings or nil,
 	}
 end
@@ -5749,6 +6200,10 @@ function handlers.build(spec)
 			model = buildBathtub(spec)
 		elseif spec.kind == "prop" then
 			model = buildProp(spec)
+		elseif spec.kind == "glazing" then
+			model = buildGlazing(spec)
+		elseif spec.kind == "arcade" then
+			model = buildArcade(spec)
 		else
 			error("unknown build kind: " .. tostring(spec.kind))
 		end
@@ -5776,8 +6231,12 @@ function handlers.build(spec)
 						zfights = #r.zFights,
 						fixed = r.fixed,
 						seated = r.seated,
+						jointTrimmed = r.jointTrimmed,
 						unjoined = #r.nearGaps,
 						overlaps = #r.deepOverlaps,
+						totals = r.totals,
+						coverage = r.coverage,
+						verificationBlocked = r.verificationBlocked,
 						warnings = r.warnings,
 					}
 				end
@@ -6392,6 +6851,300 @@ workspace.DescendantAdded:Connect(function(d)
 		end)
 	end
 end)
+qaScan = function(input, doFix)
+	-- Handlers pass the complete args table so fit=true is consumed here. The
+	-- second form is kept for the build handler's legacy auto-QA call.
+	local args = type(input) == "table" and input or { fix = doFix }
+	if args.fix == nil then args.fix = doFix == true end
+	args.fit = args.fit == true
+	local target = type(input) == "table" and findInst(input.target) or input
+	local parts = partsOf(target)
+	local n = #parts
+	local unanchored, unanchoredCount = {}, 0
+	for _, p in ipairs(parts) do
+		if not p.Anchored then
+			unanchoredCount += 1
+			if #unanchored < 25 then unanchored[#unanchored + 1] = p:GetFullName() end
+		end
+	end
+
+	-- Samples stay bounded for bridge payloads; totals below are never capped.
+	local SAMPLE_CAP = 25
+	local duplicates, deepOverlaps, nearGaps, zFights, fitGaps = {}, {}, {}, {}, {}
+	local glazingWarnings, clearanceIntersections, seatErrors = {}, {}, {}
+	local zfFix, seats, jointTrims = {}, {}, {}
+	local duplicateTotal, deepOverlapTotal, zFightTotal, fitGapTotal = 0, 0, 0, 0
+	local AB = {}
+	for i = 1, n do
+		local c, h = worldAABB(parts[i])
+		AB[i] = { c = c, h = h, vol = 8 * h.X * h.Y * h.Z }
+	end
+	-- Conservative AABB buckets are complete for ordinary overlap QA and expand
+	-- only when fit=true. There is intentionally no 1,200-part cutoff.
+	local candidates = spatialBroadPhase(parts, AB, args.fit and 0.6 or 0)
+	local ov, overlapFailures, overlapFailureTotal = realOverlaps(parts, candidates)
+	local exactChecks = #candidates
+	local skipped = {}
+
+	local function assemblyId(p)
+		local a = p.Parent
+		while a and a ~= workspace do
+			if a:IsA("Model") then return a end
+			a = a.Parent
+		end
+		return p
+	end
+	local function slidingModel(p)
+		local a = p.Parent
+		while a and a ~= workspace do
+			if a:IsA("Model") then
+				local k = a:GetAttribute("Kind")
+				if k == "drawer" or k == "door" then return a end
+			end
+			a = a.Parent
+		end
+		return nil
+	end
+
+	for _, pair in ipairs(candidates) do
+		local a, b = parts[pair.a], parts[pair.b]
+		local A, B = AB[pair.a], AB[pair.b]
+		local gx = math.min(A.c.X + A.h.X, B.c.X + B.h.X) - math.max(A.c.X - A.h.X, B.c.X - B.h.X)
+		local gy = math.min(A.c.Y + A.h.Y, B.c.Y + B.h.Y) - math.max(A.c.Y - A.h.Y, B.c.Y - B.h.Y)
+		local gz = math.min(A.c.Z + A.h.Z, B.c.Z + B.h.Z) - math.max(A.c.Z - A.h.Z, B.c.Z - B.h.Z)
+
+		if (a.Position - b.Position).Magnitude < 0.05 and (a.Size - b.Size).Magnitude < 0.05 then
+			duplicateTotal += 1
+			if #duplicates < SAMPLE_CAP then duplicates[#duplicates + 1] = a:GetFullName() .. " == " .. b:GetFullName() end
+		end
+
+		-- fit=true changes behavior by expanding the broad phase to report near
+		-- cross-assembly face gaps; false performs ordinary overlap lint only.
+		if args.fit and assemblyId(a) ~= assemblyId(b) then
+			local sa, sb = slidingModel(a), slidingModel(b)
+			local intended = (sa and not b:IsDescendantOf(sa)) or (sb and not a:IsDescendantOf(sb))
+			if not intended then
+				local GMIN, GMAX, FACE = 0.03, 0.6, 0.5
+				local axis, gap
+				if gx < -GMIN and gx >= -GMAX and gy > FACE and gz > FACE then axis, gap = "X", -gx
+				elseif gy < -GMIN and gy >= -GMAX and gx > FACE and gz > FACE then axis, gap = "Y", -gy
+				elseif gz < -GMIN and gz >= -GMAX and gx > FACE and gy > FACE then axis, gap = "Z", -gz end
+				if axis then
+					fitGapTotal += 1
+					if #fitGaps < SAMPLE_CAP then
+						fitGaps[#fitGaps + 1] = string.format("%s | %s — %.2f gap on %s (faces nearly meet but don't touch; butt them or close the gap)", a:GetFullName(), b:GetFullName(), gap, axis)
+					end
+				end
+			end
+		end
+
+		if ov[a] and ov[a][b] then
+			local ox, oy, oz = gx, gy, gz
+			if ox > 0 and oy > 0 and oz > 0 then
+				local ovol = ox * oy * oz
+				local minvol = math.min(A.vol, B.vol)
+				if minvol > 0 and ovol > 0.25 * minvol then
+					deepOverlapTotal += 1
+					if #deepOverlaps < SAMPLE_CAP then
+						deepOverlaps[#deepOverlaps + 1] = string.format("%s overlaps %s (%d%%)", a:GetFullName(), b:GetFullName(), math.floor(100 * ovol / minvol))
+					end
+				end
+				local EPS = 0.05
+				local zf
+				if (math.abs((A.c.X + A.h.X) - (B.c.X + B.h.X)) < EPS or math.abs((A.c.X - A.h.X) - (B.c.X - B.h.X)) < EPS) and oy > 0.15 and oz > 0.15 then zf = "X"
+				elseif (math.abs((A.c.Y + A.h.Y) - (B.c.Y + B.h.Y)) < EPS or math.abs((A.c.Y - A.h.Y) - (B.c.Y - B.h.Y)) < EPS) and ox > 0.15 and oz > 0.15 then zf = "Y"
+				elseif (math.abs((A.c.Z + A.h.Z) - (B.c.Z + B.h.Z)) < EPS or math.abs((A.c.Z - A.h.Z) - (B.c.Z - B.h.Z)) < EPS) and ox > 0.15 and oy > 0.15 then zf = "Z" end
+				if zf then
+					zFightTotal += 1
+					if #zFights < SAMPLE_CAP then
+						zFights[#zFights + 1] = string.format("%s vs %s — coplanar faces on %s (z-fight/flicker; inset ~0.05 or separate)", a:GetFullName(), b:GetFullName(), zf)
+					end
+					-- Existing arbitrary geometry is lint-only. Only generated-owned
+					-- parts can enter an undoable correction queue.
+					if args.fix and isGeneratedPart(a) and isGeneratedPart(b) then
+						local function plane(h)
+							if zf == "X" then return (2 * h.Y) * (2 * h.Z)
+							elseif zf == "Y" then return (2 * h.X) * (2 * h.Z)
+							else return (2 * h.X) * (2 * h.Y) end
+						end
+						local pa, pb = plane(A.h), plane(B.h)
+						local ratio = (math.max(pa, pb) > 0) and (math.min(pa, pb) / math.max(pa, pb)) or 1
+						if ratio >= 0.5 then
+							local mover = (pb <= pa) and b or a
+							local oh = (mover == b) and A or B
+							local mc = axisComponent(mover.Position, zf)
+							local oc = axisComponent(oh.c, zf)
+							zfFix[#zfFix + 1] = { p = mover, axis = zf, dir = (mc >= oc) and 1 or -1 }
+						end
+					end
+				end
+				if args.fix and isGeneratedPart(a) and isGeneratedPart(b) then
+					local trim = declaredButtTrim(a, b, A, B)
+					if trim then jointTrims[#jointTrims + 1] = trim end
+				end
+			end
+		end
+	end
+
+	local gapTotal = assemblyGaps(target, nearGaps, ov, args.fix and seats or nil, seatErrors, jointTrims)
+	local glazingSample, glazingTotal = scanGlazing(parts)
+	for _, warning in ipairs(glazingSample) do glazingWarnings[#glazingWarnings + 1] = warning end
+
+	-- Protected circulation volumes/routes are represented by model attributes and
+	-- checked against tagged/generated fixture geometry. Any exact intersection is
+	-- a staged-verification blocker, not a cosmetic warning.
+	local protectedParts, protectedOwners = {}, {}
+	for _, p in ipairs(parts) do
+		local owner = protectedOwner(p)
+		if owner then
+			protectedParts[#protectedParts + 1] = p
+			protectedOwners[owner] = true
+		end
+	end
+	local clearanceTotal, clearanceFailureTotal, clearanceFailures = 0, 0, {}
+	if #protectedParts > 0 then
+		local protectedSet = {}
+		for _, p in ipairs(protectedParts) do protectedSet[p] = true end
+		for _, pair in ipairs(candidates) do
+			local a, b = parts[pair.a], parts[pair.b]
+			local aProtected, bProtected = protectedSet[a] == true, protectedSet[b] == true
+			local fixture = (aProtected and fixturePart(b) and b) or (bProtected and fixturePart(a) and a)
+			local volume = aProtected and a or (bProtected and b or nil)
+			if volume and fixture then
+				local status, intersects, err = exactOverlapPair(volume, fixture)
+				if status == "failed" then
+					clearanceFailureTotal += 1
+					if #clearanceFailures < SAMPLE_CAP then
+						clearanceFailures[#clearanceFailures + 1] = { volume = volume:GetFullName(), fixture = fixture:GetFullName(), error = err }
+					end
+				elseif intersects then
+					clearanceTotal += 1
+					if #clearanceIntersections < SAMPLE_CAP then
+						clearanceIntersections[#clearanceIntersections + 1] = string.format("%s intersects protected circulation %s", fixture:GetFullName(), volume:GetFullName())
+					end
+				end
+			end
+		end
+	end
+
+	local zFixed, zFixSkipped = 0, false
+	if args.fix and #zfFix > 0 and #zfFix <= 12 then
+		recorded("BuildKit qa fix generated z-fights", function()
+			local done = {}
+			for _, f in ipairs(zfFix) do
+				if f.p and f.p.Parent and not done[f.p] then
+					done[f.p] = true
+					local off = 0.06 * f.dir
+					f.p.CFrame = f.p.CFrame + Vector3.new(f.axis == "X" and off or 0, f.axis == "Y" and off or 0, f.axis == "Z" and off or 0)
+					zFixed += 1
+				end
+			end
+		end)
+	elseif args.fix and #zfFix > 12 then
+		zFixSkipped = true
+	end
+	local seated = 0
+	if args.fix and #seats > 0 then
+		recorded("BuildKit qa seat generated parts", function()
+			for _, s in ipairs(seats) do
+				if s.part and s.part.Parent and s.move.Magnitude > 0.001 then
+					s.part.CFrame = s.part.CFrame + s.move
+					seated += 1
+				end
+			end
+		end)
+	end
+	local jointTrimmed = 0
+	if args.fix and #jointTrims > 0 then
+		recorded("BuildKit qa trim generated butt joints", function()
+			local done = {}
+			for _, trim in ipairs(jointTrims) do
+				local p = trim.part
+				if p and p.Parent and not done[p] then
+					done[p] = true
+					local off = trim.amount * trim.direction
+					p.CFrame = p.CFrame + Vector3.new(trim.axis == "X" and off or 0, trim.axis == "Y" and off or 0, trim.axis == "Z" and off or 0)
+					jointTrimmed += 1
+				end
+			end
+		end)
+	end
+
+	local center, size = bboxOf(target)
+	local clearanceBlocked = clearanceTotal > 0
+	local overlapIncomplete = overlapFailureTotal > 0
+	if overlapIncomplete then
+		local reason = "GetPartsInPart failed for " .. tostring(overlapFailureTotal) .. " candidate pair(s)"
+		for _, category in ipairs({ "deepOverlaps", "zFights", "nearGaps" }) do
+			skipped[#skipped + 1] = { category = category, count = overlapFailureTotal, reason = reason }
+		end
+	end
+	if clearanceFailureTotal > 0 then
+		skipped[#skipped + 1] = { category = "clearance", count = clearanceFailureTotal, reason = "GetPartsInPart failed while checking protected circulation intersections" }
+	end
+	local coverage = {
+		complete = #skipped == 0,
+		scannedParts = n,
+		broadPhase = "conservative-aabb-buckets",
+		candidatePairs = #candidates,
+		exactCandidateChecks = exactChecks,
+		sampleCap = SAMPLE_CAP,
+		categories = {
+			unanchored = { complete = true, total = unanchoredCount },
+			duplicates = { complete = true, total = duplicateTotal },
+			deepOverlaps = { complete = not overlapIncomplete, total = deepOverlapTotal, failures = overlapFailureTotal, skipped = overlapFailureTotal },
+			nearGaps = { complete = not overlapIncomplete, total = gapTotal, failures = overlapFailureTotal, skipped = overlapFailureTotal },
+			zFights = { complete = not overlapIncomplete, total = zFightTotal, failures = overlapFailureTotal, skipped = overlapFailureTotal },
+			fitGaps = { enabled = args.fit, complete = true, total = fitGapTotal },
+			glazing = { complete = true, total = glazingTotal },
+			clearance = { complete = clearanceFailureTotal == 0, total = clearanceTotal, failures = clearanceFailureTotal, skipped = clearanceFailureTotal },
+		},
+		exactGeometry = { complete = overlapFailureTotal == 0 and clearanceFailureTotal == 0, failures = overlapFailureTotal + clearanceFailureTotal },
+		skipped = skipped,
+	}
+	local totals = {
+		unanchored = unanchoredCount, duplicates = duplicateTotal, deepOverlaps = deepOverlapTotal,
+		nearGaps = gapTotal, zFights = zFightTotal, fitGaps = fitGapTotal,
+		glazingWarnings = glazingTotal, clearanceIntersections = clearanceTotal,
+		seatErrors = #seatErrors, jointTrims = #jointTrims,
+		exactFailures = overlapFailureTotal + clearanceFailureTotal,
+	}
+	local warnings = {}
+	if n > 1000 then warnings[#warnings + 1] = string.format("high part count: %d (complete spatial QA scan)", n) end
+	if unanchoredCount > 0 then warnings[#warnings + 1] = string.format("%d unanchored part(s)", unanchoredCount) end
+	if duplicateTotal > 0 then warnings[#warnings + 1] = string.format("%d duplicate-placement pair(s)", duplicateTotal) end
+	if deepOverlapTotal > 0 then warnings[#warnings + 1] = string.format("%d deep-overlap pair(s)", deepOverlapTotal) end
+	if gapTotal > 0 then warnings[#warnings + 1] = string.format("%d assembly(ies) with unjoined pieces (gap inside a model)", gapTotal) end
+	if zFightTotal > 0 then warnings[#warnings + 1] = string.format("%d coplanar/overlapping surface pair(s) — z-fight FLICKER risk", zFightTotal) end
+	if fitGapTotal > 0 then warnings[#warnings + 1] = string.format("%d fit-gap(s) — cross-assembly faces nearly meet but leave a slot", fitGapTotal) end
+	if glazingTotal > 0 then warnings[#warnings + 1] = string.format("%d untagged Material.Glass part(s) — declare role='glazing'; collision/query/touch policy unchanged", glazingTotal) end
+	if #seatErrors > 0 then warnings[#warnings + 1] = string.format("%d declared seating correction(s) exceed the safe threshold; manual placement required", #seatErrors) end
+	if jointTrimmed > 0 then warnings[#warnings + 1] = string.format("fix: trimmed/separated %d generated butt-joint(s)", jointTrimmed) end
+	if zFixed > 0 then warnings[#warnings + 1] = string.format("fix: nudged %d generated z-fighting part(s) 0.06 apart (re-run rbx_qa to confirm)", zFixed) end
+	if seated > 0 then warnings[#warnings + 1] = string.format("fix: seated %d generated part(s) (re-run rbx_qa to confirm)", seated) end
+	if zFixSkipped then warnings[#warnings + 1] = string.format("fix skipped: %d generated z-fight correction(s) exceeded the undoable batch cap of 12", #zfFix) end
+	if overlapFailureTotal > 0 then warnings[#warnings + 1] = string.format("QA incomplete: %d exact overlap query(ies) failed", overlapFailureTotal) end
+	if clearanceFailureTotal > 0 then warnings[#warnings + 1] = string.format("QA incomplete: %d protected-circulation exact query(ies) failed", clearanceFailureTotal) end
+	if clearanceBlocked then warnings[#warnings + 1] = string.format("staged verification blocked: %d tagged/generated fixture intersection(s) in protected circulation", clearanceTotal) end
+	if not coverage.complete then warnings[#warnings + 1] = "QA incomplete: one or more categories were skipped" end
+
+	local issueTotal = unanchoredCount + duplicateTotal + deepOverlapTotal + gapTotal + zFightTotal + fitGapTotal + glazingTotal + #seatErrors + clearanceTotal
+	return {
+		target = target.Name, parts = n,
+		bbox = { center = { center.X, center.Y, center.Z }, size = { size.X, size.Y, size.Z } },
+		unanchored = { count = unanchoredCount, sample = unanchored },
+		duplicates = duplicates, deepOverlaps = deepOverlaps, nearGaps = nearGaps, zFights = zFights, fitGaps = fitGaps,
+		glazingWarnings = glazingWarnings, clearanceIntersections = clearanceIntersections,
+		overlapFailures = overlapFailures, clearanceFailures = clearanceFailures,
+		seatingErrors = seatErrors, jointTrims = jointTrims,
+		fixes = { zFights = { requested = #zfFix, applied = zFixed, skipped = zFixSkipped, cap = 12 } },
+		totals = totals, coverage = coverage, completeness = coverage.complete,
+		verificationBlocked = clearanceBlocked, verificationBlockers = clearanceIntersections,
+		fixed = zFixed, seated = seated, jointTrimmed = jointTrimmed,
+		clean = issueTotal == 0 and coverage.complete,
+		warnings = warnings,
+	}
+end
 ]]></ProtectedString>
 		</Properties>
 	</Item>

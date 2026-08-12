@@ -42,8 +42,17 @@ describe("styles store", () => {
     const pack = await styles.loadPack("Noir City");
     expect(pack.name).toBe("noir-city");
     expect(pack.profile).toEqual(profile);
-    expect(pack.profile!.schema).toBe(1);
+    expect(pack.profile!.schema).toBe(2);
     expect(pack.dir).toBe(dir);
+  });
+
+  it("migrates a V1 profile on read and writes V2 only", async () => {
+    const profile = buildProfile(fixture as unknown as Parameters<typeof buildProfile>[0], { name: "legacy" });
+    const legacy = { ...profile, schema: 1 } as any;
+    const dir = await styles.savePack("legacy", { profile: legacy });
+    const loaded = await styles.loadPack("legacy");
+    expect(loaded.profile?.schema).toBe(2);
+    expect(JSON.parse(await readFile(path.join(dir, "profile.json"), "utf8")).schema).toBe(2);
   });
 
   it("loads a shots-only pack with profile: null (valid, useful — 0.7)", async () => {
@@ -139,13 +148,11 @@ describe("styles store", () => {
 
   it("loadPack fails loudly on a foreign schema version", async () => {
     const profile = buildProfile(fixture as unknown as Parameters<typeof buildProfile>[0], { name: "bad" }) as Profile;
-    await styles.savePack("bad-schema", { profile: { ...profile, schema: 99 } });
-    await expect(styles.loadPack("bad-schema")).rejects.toThrow(/schema v99/);
+    await expect(styles.savePack("bad-schema", { profile: { ...profile, schema: 99 } })).rejects.toThrow(/schema v99/);
   });
 
   it("loadPack rejects malformed nested current-schema profile data", async () => {
     const profile = buildProfile(fixture as unknown as Parameters<typeof buildProfile>[0], { name: "bad-nested" });
-    await styles.savePack("bad-nested", { profile: { ...profile, geometry: {} } as any });
-    await expect(styles.loadPack("bad-nested")).rejects.toThrow(/style profile: malformed \(geometry\./);
+    await expect(styles.savePack("bad-nested", { profile: { ...profile, geometry: {} } as any })).rejects.toThrow(/style profile: malformed \(geometry\./);
   });
 });

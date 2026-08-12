@@ -103,4 +103,106 @@ describe("Studio plugin contracts used by sheets and map reconciliation", () => 
     expect(source).toContain("GUI theme override must be a table");
     expect(source).toContain("GUI theme group '");
   });
+
+  it("consumes fit in the plugin QA handler and keeps cross-assembly fit opt-in", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain("return qaScan(args)");
+    expect(source).toContain("args.fit = args.fit == true");
+    expect(source).toContain("if args.fit and assemblyId(a) ~= assemblyId(b) then");
+    expect(source).toContain("fitGaps = fitGaps");
+  });
+
+  it("uses a rotation-aware spatial broad phase with exact checks and no 1200-part skip", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain("local function spatialBroadPhase(parts, bounds, margin)");
+    expect(source).toContain("local function exactOverlapPair(a, b)");
+    expect(source).toContain("local candidates = spatialBroadPhase(parts, AB, args.fit and 0.6 or 0)");
+    expect(source).toContain("exactChecks = #candidates");
+    expect(source).toContain("sampleCap = SAMPLE_CAP");
+    expect(source).toContain("scannedParts = n");
+    expect(source).toContain("completeness = coverage.complete");
+    expect(source).not.toContain("overlap scan skipped");
+    expect(source).not.toContain("local CAP = 1200");
+  });
+
+  it("preserves generated glazing defaults and explicit physics precedence", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain("local declaredGlazing = ps.glazing == true");
+    expect(source).toContain('if ps.transparency == nil then p.Transparency = 0.35 end');
+    expect(source).toContain('if ps.canCollide == nil then p.CanCollide = false end');
+    expect(source.match(/if ps\.canQuery == nil then p\.CanQuery = false end/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(source).toContain('if ps.canTouch == nil then p.CanTouch = false end');
+    expect(source).toContain('if ps.canCollide ~= nil then p.CanCollide = ps.canCollide end');
+    expect(source).toContain('if ps.canQuery ~= nil then p.CanQuery = ps.canQuery end');
+    expect(source).toContain('if ps.canTouch ~= nil then p.CanTouch = ps.canTouch end');
+    expect(source).toContain('p.Material == Enum.Material.Glass and p:GetAttribute("BuildKitGlazing") ~= true');
+  });
+
+  it("tags every generated model before the parametric-kind guard", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    const start = source.indexOf("local function tagBuildKit(model, spec)");
+    const end = source.indexOf("local function watchBuildKit", start);
+    const tag = source.slice(start, end);
+    const guard = tag.indexOf("if not PARAMETRIC_KINDS[spec.kind] then return end");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(guard).toBeGreaterThan(0);
+    expect(tag.indexOf("BuildKitPlanId")).toBeLessThan(guard);
+    expect(tag.indexOf("BuildKitRole")).toBeLessThan(guard);
+    expect(tag.indexOf("BuildKitProtectedCirculation")).toBeLessThan(guard);
+    expect(tag.indexOf("markGeneratedChildren(model)")).toBeLessThan(guard);
+    expect(tag.indexOf("BuildKitKind", guard)).toBeGreaterThan(guard);
+  });
+
+  it("requires pairwise relation declarations for seating and butt-joint fixes", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain("attrRefMatches(a, b) and attrRefMatches(b, a)");
+    expect(source).toContain("sharedPairOrGroupId");
+    expect(source).toContain('{ "BuildKitPairId", "BuildKitGroupId" }');
+    const relationStart = source.indexOf("local function explicitlyRelated");
+    const relationEnd = source.indexOf("local function isSupportSurface", relationStart);
+    const relation = source.slice(relationStart, relationEnd);
+    expect(relation).not.toContain("or ar ==");
+    expect(relation).not.toContain("BuildKitTrimJoint");
+    const buttStart = source.indexOf("local function isDeclaredButtJoint");
+    const buttEnd = source.indexOf("-- Geometric lint", buttStart);
+    expect(source.slice(buttStart, buttEnd)).toContain("if not explicitlyRelated(a, b) then return false end");
+  });
+
+  it("plumbs exact-query failures into coverage and reports capped fix batches", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain('if not ok then return "failed", false');
+    expect(source).toContain("overlapFailureTotal");
+    expect(source).toContain("clearanceFailureTotal");
+    expect(source).toContain("complete = not overlapIncomplete");
+    expect(source).toContain('category = "clearance"');
+    expect(source).toContain("zFixSkipped");
+    expect(source).toContain("fix skipped:");
+  });
+
+  it("bounds nearest-gap broadphase work and preserves scan attributes", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain("local bucketSize = math.max(8, expansion * 2 + 1)");
+    expect(source).toContain("local row = seen[i]");
+    expect(source).not.toContain("spatialBroadPhase(ps, AB, 64)");
+    expect(source).toContain("local componentBounds, roots = {}, {}");
+    expect(source).toContain("attributes = simpleAttributes(part)");
+  });
+
+  it("uses Roblox typeof for Vector3 construction defaults", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain('typeof(rootAttrs.BuildKitRoomSize) == "Vector3"');
+    expect(source).not.toContain('type(rootAttrs.BuildKitRoomSize) == "Vector3"');
+  });
+
+  it("restricts generated seating/joint corrections and protects circulation volumes", async () => {
+    const source = await readFile(path.resolve("plugin", "BuildKitPlugin.luau"), "utf8");
+    expect(source).toContain("isGeneratedPart");
+    expect(source).toContain("safe threshold");
+    expect(source).toContain("BuildKitSupportSurface");
+    expect(source).toContain("BuildKitJointWith");
+    expect(source).toContain("BuildKitProtectedCirculation");
+    expect(source).toContain("clearanceIntersections");
+    expect(source).toContain("verificationBlocked = clearanceBlocked");
+    expect(source).toContain('recorded("BuildKit qa trim generated butt joints"');
+  });
 });

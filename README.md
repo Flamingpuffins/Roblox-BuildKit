@@ -66,6 +66,26 @@ Agent ──stdio──► MCP server ──HTTP long-poll──► BuildKitPlug
 | `rbx_undo` | Undo/redo BuildKit mutations (also Ctrl+Z). |
 | `rbx_gen_mesh` | Text prompt or image → local AI mesh → MeshPart inserted into Studio. **Optional** — see [Local mesh generation](#local-mesh-generation-optional). |
 
+### V2 authority and evidence
+
+Style packs are visual authority only: they may fill omitted palette/material fields, never wall
+thickness, room size, floor height, or other construction dimensions. Select a V2 building sheet
+with `rbx_build` (`spec.buildingSheet`), `rbx_batch` (`buildingSheet` or per-op), or a map
+structure/operation to fill only high-confidence construction defaults; explicit values always win,
+and missing explicit/sheet dimensions fail clearly. `glazing` and `arcade` are public build kinds,
+and build parts/models accept generic semantic role/id, capacity, support, joint, circulation, and
+fixture metadata.
+
+Building sheets can persist authored manifests/defaults with `rbx_building_sheet(mode:'save_manifest')`.
+Declared required semantic rules block candidate checks; absent manifests and missing reference metrics
+warn only. Reference/performance budget drift is advisory and never blocks a build.
+
+Map verification accepts typed V2 evidence records only (`id`, plan digest, stage, target, timestamp,
+pass state, kind, metrics). Stale, wrong-stage, failed, missing-target, and missing records are
+rejected. A migrated V1 verified stage remains auditable as legacy evidence; pending stages require
+current evidence. QA/fit, navigation, performance, raycast visibility, protected clearance, and
+capture tools can emit these records when given plan/stage identity.
+
 ### Studio & play mode
 
 | Tool | What it does |

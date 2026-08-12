@@ -1,14 +1,76 @@
 // Tests for schema, batch-validation, and map evidence behavior.
 import { describe, it, expect } from "vitest";
+import { buildBuildingSheet, type BuildingScanResult } from "../src/building.js";
+import { BUILD_SPEC as INDEX_BUILD_SPEC, evidenceIdentity, makeEvidence, prepareBuildSpecFromSheet, validateBatchOps } from "../src/index.js";
+import { createEvidenceRecord } from "../src/map-plan.js";
 import { BUILD_SPEC } from "../src/schemas.js";
-import { satisfiesEvidence, validateBatchOps } from "../src/index.js";
+
+function authorityScan(): BuildingScanResult {
+  return {
+    place: "ReferencePlace",
+    target: "ReferenceBuilding",
+    partCount: 1,
+    sampled: false,
+    constructionDefaults: { wallThickness: 0.5, roomSize: [24, 14, 24], confidence: { wallThickness: "high", floorHeight: "high", roomSize: "high" } },
+    assemblies: [{ path: "ReferenceBuilding", name: "Building", depth: 0, bbox: [24, 14, 24], partCount: 1, childAssemblies: [] }],
+    parts: [{ path: "ReferenceBuilding.Floor", name: "Floor", assembly: "ReferenceBuilding", className: "Part", shape: "Block", size: [24, 1, 24], localPosition: [0, 0, 0], localRotation: [0, 0, 0], anchored: true, canCollide: true }],
+  };
+}
 
 describe("map verification evidence", () => {
-  it("requires an affirmative result instead of accepting a matching failure substring", () => {
-    expect(satisfiesEvidence("qa", "rbx_qa clean")).toBe(true);
-    expect(satisfiesEvidence("navcheck", "navcheck reachable")).toBe(true);
-    expect(satisfiesEvidence("qa", "qa failed with overlaps")).toBe(false);
-    expect(satisfiesEvidence("capture", "capture missing")).toBe(false);
+  it("uses typed records instead of affirmative free-text", () => {
+    const evidence = createEvidenceRecord({
+      planDigest: "digest",
+      stageId: "shell",
+      target: "shell",
+      timestamp: "2026-08-11T00:00:00.000Z",
+      passed: true,
+      kind: "qa",
+      metrics: { clean: true },
+    });
+    expect(evidence).toMatchObject({ planDigest: "digest", stageId: "shell", target: "shell", passed: true, kind: "qa" });
+    expect(typeof evidence).toBe("object");
+  });
+
+  it("requires a complete plan/stage/target identity and emits typed evidence", () => {
+    expect(() => evidenceIdentity({ planDigest: "digest" })).toThrow(/both planDigest and stageId/);
+    expect(() => evidenceIdentity({ planDigest: "digest", stageId: "shell" })).toThrow(/target\/evidenceTarget/);
+    const identity = evidenceIdentity({ planDigest: "digest", stageId: "shell", evidenceTarget: "shell-qa" });
+    expect(identity).toEqual({ planDigest: "digest", stageId: "shell", target: "shell-qa" });
+    const evidence = makeEvidence(identity!, "qa", true, { clean: true, completeness: true });
+    expect(evidence).toMatchObject({ id: expect.stringMatching(/^ev-[a-f0-9]{32}$/), planDigest: "digest", stageId: "shell", target: "shell-qa", kind: "qa", passed: true });
+  });
+});
+
+describe("index build authority and public kinds", () => {
+  it("accepts glazing/arcade metadata in the public schema", () => {
+    for (const kind of ["glazing", "arcade"] as const) {
+      expect(INDEX_BUILD_SPEC.safeParse({ kind, center: [0, 0, 0], size: [2, 2, 0.2], semanticId: "feature", role: "fixture", capacity: 2, support: "floor", joint: "trim", circulation: true }).success).toBe(true);
+    }
+  });
+
+  it("fills omitted construction dimensions from the selected sheet, preserves explicit values, and fails clearly without defaults", () => {
+    const sheet = buildBuildingSheet([{ scan: authorityScan() }], "authority");
+    const batchSeed = validateBatchOps([{ action: "build", args: { kind: "room", center: [0, 0, 0] } }], null, "authority");
+    expect(batchSeed[0].args).toMatchObject({ kind: "room", buildingSheet: "authority" });
+    const filled = prepareBuildSpecFromSheet({ kind: "room", center: [0, 0, 0] }, null, "index test", sheet, "authority");
+    expect(filled.spec).toMatchObject({ size: [24, 14, 24], thickness: 0.5 });
+    expect(filled.spec).not.toHaveProperty("buildingSheet");
+
+    const explicit = prepareBuildSpecFromSheet({ kind: "room", center: [0, 0, 0], size: [10, 11, 12], thickness: 0.25 }, null, "index test", sheet, "authority");
+    expect(explicit.spec).toMatchObject({ size: [10, 11, 12], thickness: 0.25 });
+    expect(explicit.fills).toEqual([]);
+
+    const noDefaults = { ...sheet, constructionDefaults: {} };
+    expect(() => prepareBuildSpecFromSheet({ kind: "room", center: [0, 0, 0] }, null, "index test", noDefaults, "empty")).toThrow(/size, thickness/);
+  });
+
+  it("does not require thickness for a slab when size is explicit", () => {
+    const sheet = buildBuildingSheet([{ scan: authorityScan() }], "authority");
+    const noDefaults = { ...sheet, constructionDefaults: {} };
+    const prepared = prepareBuildSpecFromSheet({ kind: "slab", center: [0, 0, 0], size: [20, 1, 20] }, null, "slab test", noDefaults, "empty");
+    expect(prepared.spec).toMatchObject({ kind: "slab", size: [20, 1, 20] });
+    expect(prepared.spec).not.toHaveProperty("thickness");
   });
 });
 

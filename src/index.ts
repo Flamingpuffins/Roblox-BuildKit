@@ -40,9 +40,14 @@ import {
 import {
   buildBuildingSheet,
   checkBuildingSheet,
+  checkBuildingSheetBudgets,
   compileBuildingTemplate,
+  extractSemanticManifest,
+  fillSpecFromBuildingSheet,
+  parseSemanticManifest,
   type BuildingScanResult,
   type BuildingSheet,
+  type BuildingConstructionDefaults,
 } from "./building.js";
 import {
   listBuildingSheets,
@@ -54,6 +59,9 @@ import {
   mapPlanDigest,
   normalizeMapPlan,
   plannedStructureAabb,
+  createEvidenceRecord,
+  type VerificationEvidence,
+  type EvidenceMetrics,
   validateMapPlan,
   type MapPlan,
   type SheetReference,
@@ -63,6 +71,7 @@ import {
   loadMapPlan,
   saveMapPlan,
   saveMapState,
+  verifyMapStage,
 } from "./maps.js";
 import { rgb255, cap } from "./schemas.js";
 
@@ -151,6 +160,10 @@ server.registerTool(
       isolate: z.boolean().optional().describe("Hide everything except the target for this one shot (needs target)."),
       annotate: z.boolean().optional().describe("Overlay a bbox outline + W×H×D dimension label on the target (needs target)."),
       contrast: z.boolean().optional().describe("Recolor the target high-contrast so seams/gaps pop (gap-inspection; pair with isolate)."),
+      planDigest: z.string().min(1).optional().describe("Optional V2 plan digest; with stageId emits typed visibility/capture evidence."),
+      stageId: z.string().min(1).optional().describe("Optional V2 stage identity for typed evidence."),
+      evidenceTarget: z.string().min(1).optional().describe("Stable target id for typed evidence (defaults to target)."),
+      captureRef: z.string().min(1).optional().describe("Capture reference recorded in typed evidence metrics."),
     },
   },
   async (a) => {
@@ -184,7 +197,13 @@ server.registerTool(
       const framed = await bridge.sendCommand("frame", { target: a.target, view: a.view ?? "iso", zoom: a.zoom ?? 1.1 });
       const b64 = await shot(saved?.viewport);
       const tags = `${a.isolate ? " [isolated]" : ""}${a.annotate ? " [annotated]" : ""}${a.contrast ? " [contrast]" : ""}`;
-      return imageResult(b64, `framed ${a.target ?? "workspace"} view=${a.view ?? "iso"} size=${JSON.stringify(framed?.size)}${tags}`);
+      const identity = evidenceIdentity({ ...a, target: a.evidenceTarget ?? a.target ?? "workspace" });
+      const captureRef = a.captureRef ?? a.evidenceTarget ?? a.target;
+      // A frame is capture evidence only.  It does not perform a raycast and
+      // therefore must never claim destination visibility; captureRefs keep it
+      // useful for explicit capture requirements.
+      const evidence = identity ? makeEvidence(identity, "visibility", true, { captured: true, captureOnly: true, captureRefs: captureRef ? [captureRef] : [] }) : undefined;
+      return imageResult(b64, JSON.stringify({ framed: a.target ?? "workspace", view: a.view ?? "iso", size: framed?.size, tags, evidence }));
     } catch (e) {
       return errResult(e);
     } finally {
@@ -358,7 +377,7 @@ export const BUILD_SPEC = z
     kind: z.enum([
       "slab", "room", "stairs", "cabinet", "table", "shelf", "bed",
       "chair", "sofa", "armchair", "desk", "nightstand", "dresser", "wardrobe",
-      "fridge", "stove", "toilet", "bathtub", "prop",
+      "fridge", "stove", "toilet", "bathtub", "glazing", "arcade", "prop",
     ]),
     parts: z
       .array(
@@ -373,6 +392,25 @@ export const BUILD_SPEC = z
             transparency: FINITE.min(0).max(1).optional(),
             neon: z.boolean().optional().describe("Material=Neon (glows)."),
             canCollide: z.boolean().optional(),
+            canQuery: z.boolean().optional(),
+            canTouch: z.boolean().optional(),
+            role: z.string().min(1).optional().describe("Generic construction role (for example glazing, wall, or detail)."),
+            semanticRole: z.string().min(1).optional(),
+            constructionRole: z.string().min(1).optional(),
+            semanticId: z.string().min(1).optional(),
+            capacity: NONNEGATIVE.optional(),
+            support: z.union([z.boolean(), z.string()]).optional(),
+            supportSurface: z.boolean().optional(),
+            supports: z.union([z.boolean(), z.string()]).optional(),
+            relation: z.string().min(1).optional(),
+            joint: z.string().min(1).optional(),
+            jointWith: z.string().min(1).optional(),
+            trimJoint: z.union([z.boolean(), z.string()]).optional(),
+            fixture: z.boolean().optional(),
+            glazing: z.boolean().optional(),
+            circulation: z.boolean().optional(),
+            protectedCirculation: z.boolean().optional(),
+            circulationRoute: z.string().min(1).optional(),
             negate: z.boolean().optional().describe("with spec.csg: SUBTRACT this part from the union (hollow out mugs/cups/bowls)."),
             name: z.string().optional(),
             light: z
@@ -430,12 +468,31 @@ export const BUILD_SPEC = z
     panelColor: RGB.optional().describe("cabinet shaker: [r,g,b] door panel color."),
     mattressColor: RGB.optional().describe("bed: [r,g,b] mattress color."),
     name: z.string().optional(),
+    semanticId: z.string().min(1).optional(),
+    role: z.string().min(1).optional().describe("Generic semantic/construction role for the built model."),
+    semanticRole: z.string().min(1).optional(),
+    constructionRole: z.string().min(1).optional(),
+    capacity: NONNEGATIVE.optional(),
+    support: z.union([z.boolean(), z.string()]).optional(),
+    supportSurface: z.boolean().optional(),
+    supports: z.union([z.boolean(), z.string()]).optional(),
+    relation: z.string().min(1).optional(),
+    joint: z.string().min(1).optional(),
+    jointWith: z.string().min(1).optional(),
+    trimJoint: z.union([z.boolean(), z.string()]).optional(),
+    fixture: z.boolean().optional(),
+    glazing: z.boolean().optional(),
+    circulation: z.boolean().optional(),
+    protectedCirculation: z.boolean().optional(),
+    circulationRoute: z.string().min(1).optional(),
+    buildingSheet: z.string().min(1).optional().describe("Construction authority for omitted required dimensions."),
+    buildingSheetName: z.string().min(1).optional().describe("Alias for buildingSheet."),
     center: VEC3.describe("[x,y,z] center of the volume (prop: the origin parts offset from)."),
     size: z
       .tuple([POSITIVE, POSITIVE, POSITIVE])
       .optional()
-      .describe("[width,height,depth]. Required for kinds without a default size (room/slab/stairs); furniture auto-sizes to real proportions when omitted, and an active style pack fills room height/thickness."),
-    thickness: POSITIVE.optional().describe("Wall/slab thickness (cabinet: carcass panel thickness, default 0.4)."),
+      .describe("[width,height,depth]. Required for kinds without a default size (room/slab/stairs); furniture auto-sizes to real proportions when omitted. Construction dimensions come only from explicit values or a selected building sheet."),
+    thickness: POSITIVE.optional().describe("Construction thickness. Explicit values win; otherwise a selected building sheet may supply a high-confidence default."),
     material: z.string().optional().describe("Roblox Material enum name, e.g. Brick, Concrete, WoodPlanks."),
     color: RGB.optional().describe("[r,g,b] 0-255."),
     parent: z.string().optional().describe("Name of an existing model to parent into; else a new model in workspace."),
@@ -507,6 +564,137 @@ let activeStyle: { name: string; profile: Profile } | null = null;
 // Kinds with no default size in the plugin (prepSpec DEFAULT_SIZE) — a size-less
 // spec of these kinds is a hard error unless the style filled one.
 const REQUIRES_SIZE = new Set(["room", "slab", "stairs"]);
+const CONSTRUCTION_KINDS = new Set(["room", "slab", "stairs"]);
+
+function selectedBuildingSheet(spec: Record<string, unknown>, fallback?: string): string | undefined {
+  const value = spec.buildingSheet ?? spec.buildingSheetName ?? fallback;
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+type EvidenceKind = Exclude<VerificationEvidence["kind"], "legacy">;
+export type EvidenceIdentity = { planDigest: string; stageId: string; target: string };
+
+export function evidenceIdentity(args: { planDigest?: string; stageId?: string; evidenceTarget?: string; target?: string }): EvidenceIdentity | null {
+  if (!args.planDigest && !args.stageId) return null;
+  if (!args.planDigest || !args.stageId) throw new Error("structured evidence requires both planDigest and stageId");
+  const target = args.evidenceTarget ?? args.target;
+  if (!target?.trim()) throw new Error("structured evidence requires a non-empty target/evidenceTarget");
+  return { planDigest: args.planDigest, stageId: args.stageId, target };
+}
+
+export function makeEvidence(identity: EvidenceIdentity, kind: EvidenceKind, passed: boolean, metrics: EvidenceMetrics): VerificationEvidence {
+  return createEvidenceRecord({
+    kind,
+    planDigest: identity.planDigest,
+    stageId: identity.stageId,
+    target: identity.target,
+    timestamp: new Date().toISOString(),
+    passed,
+    metrics,
+  }) as VerificationEvidence;
+}
+
+function resultRecord(value: unknown): Record<string, any> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : { value };
+}
+
+function performanceEvidence(result: Record<string, any>): { passed: boolean; metrics: EvidenceMetrics } {
+  const amount = [result.parts, result.partCount, result.totalParts, result.durationMs, result.memoryMb]
+    .find((value) => typeof value === "number" && Number.isFinite(value)) as number | undefined;
+  const budget = [result.budget, result.maxParts, result.budgetParts, result.budgetMs, result.maxDurationMs, result.maxMemoryMb]
+    .find((value) => typeof value === "number" && Number.isFinite(value)) as number | undefined;
+  const explicitWithinBudget = typeof result.withinBudget === "boolean" ? result.withinBudget : undefined;
+  const hasBlockingBudget = explicitWithinBudget !== undefined || (amount !== undefined && budget !== undefined);
+  const withinBudget = explicitWithinBudget ?? (hasBlockingBudget && amount !== undefined && budget !== undefined ? amount <= budget : undefined);
+  const passed = hasBlockingBudget && withinBudget === true;
+  return {
+    passed,
+    metrics: {
+      parts: result.totalParts ?? result.parts ?? null,
+      partCount: result.totalParts ?? result.partCount ?? null,
+      meshParts: result.meshParts ?? null,
+      unanchored: result.unanchored ?? null,
+      preciseMeshes: result.preciseMeshes ?? null,
+      streamingEnabled: result.streamingEnabled ?? null,
+      budget: budget ?? null,
+      withinBudget,
+      warnings: result.warnings ?? [],
+      advisory: !hasBlockingBudget,
+      nonBlocking: !hasBlockingBudget,
+    },
+  };
+}
+
+function missingExplicitConstructionDimensions(spec: Record<string, unknown>): string[] {
+  const kind = String(spec.kind ?? "").toLowerCase();
+  if (!CONSTRUCTION_KINDS.has(kind)) return [];
+  const missing: string[] = [];
+  if (spec.size === undefined) missing.push("size");
+  // Rooms need wall thickness; slabs are fully described by their explicit
+  // size and never require a separate thickness authority.
+  if (kind === "room" && spec.thickness === undefined) missing.push("thickness");
+  return missing;
+}
+
+export interface PreparedBuildSpec {
+  spec: Record<string, unknown>;
+  fills: string[];
+  buildingSheet?: string;
+}
+
+function finishBuildSpecFromSheet(
+  styled: Record<string, unknown>,
+  fills: string[],
+  ctx: string,
+  sheet: BuildingSheet,
+  sheetName: string,
+): PreparedBuildSpec {
+  const resolved = fillSpecFromBuildingSheet(styled, sheet);
+  if (!resolved.complete) {
+    throw new Error(`${ctx}: building sheet "${sheetName}" could not supply required construction dimensions: ${resolved.missing.join(", ")}; provide explicit values or extract higher-confidence sheet defaults`);
+  }
+  const out = { ...resolved.spec };
+  delete out.buildingSheet;
+  delete out.buildingSheetName;
+  return { spec: out, fills: [...fills, ...resolved.fills], buildingSheet: sheetName };
+}
+
+/**
+ * Apply a selected construction sheet after the visual style pass.  This pure
+ * boundary is shared by the async persisted-sheet path and lets contract tests
+ * prove that explicit geometry wins over authored defaults.
+ */
+export function prepareBuildSpecFromSheet(
+  raw: Record<string, unknown>,
+  style: { name: string; profile: Profile } | null,
+  ctx: string,
+  sheet: BuildingSheet,
+  sheetName = "selected",
+): PreparedBuildSpec {
+  const seeded = selectedBuildingSheet(raw) ? raw : { ...raw, buildingSheet: sheetName };
+  const { spec: styled, fills } = buildSpecWithStyle(seeded, style, ctx);
+  return finishBuildSpecFromSheet(styled, fills, ctx, sheet, sheetName);
+}
+
+/** Resolve visual style first, then construction authority. Styles never fill
+ * required geometry; only an explicitly selected BuildingSheet may do so. */
+async function prepareBuildSpec(
+  raw: Record<string, unknown>,
+  style: { name: string; profile: Profile } | null,
+  ctx: string,
+  buildingSheetFallback?: string,
+): Promise<PreparedBuildSpec> {
+  const seeded = buildingSheetFallback && !selectedBuildingSheet(raw) ? { ...raw, buildingSheet: buildingSheetFallback } : raw;
+  const { spec: styled, fills } = buildSpecWithStyle(seeded, style, ctx);
+  const sheetName = selectedBuildingSheet(styled, buildingSheetFallback);
+  if (!sheetName) {
+    const missing = missingExplicitConstructionDimensions(styled);
+    if (missing.length) throw new Error(`${ctx}: missing construction dimensions: ${missing.join(", ")}; provide explicit values or select a high-confidence building sheet`);
+    return { spec: styled, fills };
+  }
+  const stored = await loadBuildingSheet(sheetName);
+  return finishBuildSpecFromSheet(styled, fills, ctx, stored.sheet, stored.name);
+}
 
 // Resolve the style for a build: explicit `style` arg (pack name) wins over the
 // session default. Returns null when no usable profile.
@@ -529,7 +717,7 @@ function buildSpecWithStyle(
 ): { spec: Record<string, unknown>; fills: string[] } {
   const { spec: filled, fills } = style ? fillSpecFromProfile(spec, style.profile) : { spec, fills: [] };
   const kind = String(spec.kind ?? "");
-  if (REQUIRES_SIZE.has(kind) && !filled.size) {
+  if (REQUIRES_SIZE.has(kind) && !filled.size && !selectedBuildingSheet(filled)) {
     const why = style ? `(the style "${style.name}" couldn't fill it — no high-confidence floor-to-floor)` : "(no active style)";
     throw new Error(`${ctx}: kind "${kind}" needs size: [w,h,d] ${why}`);
   }
@@ -543,14 +731,14 @@ server.registerTool(
     description:
       "Create a parametric build — prefer this over hand-writing geometry: every piece is z-fight- and gap-free by construction, with textured-material defaults. " +
       "Structure: 'slab' (one box), 'room' (walls+floor+ceiling, with door/window openings), 'stairs'. " +
-      "Furniture: 'cabinet', 'table', 'shelf', 'bed', 'chair', 'sofa'/'armchair', 'desk', 'nightstand', 'dresser', 'wardrobe', 'fridge', 'stove', 'toilet', 'bathtub'. " +
+      "Furniture: 'cabinet', 'table', 'shelf', 'bed', 'chair', 'sofa'/'armchair', 'desk', 'nightstand', 'dresser', 'wardrobe', 'fridge', 'stove', 'toilet', 'bathtub'. Construction/semantic helpers: 'glazing', 'arcade'. " +
       "Props: kind='prop' with either a `prop` preset or a custom `parts` list. " +
       "\n\nConventions that apply throughout: everything faces +Z. Furniture auto-sizes to real proportions when `size` is omitted, and is PARAMETRIC — each piece carries " +
       "Width/Height/Depth/Color attributes, and editing those in the Properties panel regenerates it in place. Storage pieces (cabinet/desk/nightstand/dresser/wardrobe/fridge/stove) " +
       "get real pull-out drawers and swing-out doors driven by a ProximityPrompt controller Script; chair/sofa/armchair get a sit-on Seat. " +
       "`csg:true` unions the static shell into one smooth solid (moving parts stay separate), and inside a prop any part marked `negate:true` is SUBTRACTED first — that's how you get " +
       "genuinely hollow mugs/bowls. CSG output is a final bake, no longer parametric. " +
-      "With an active style pack (`rbx_style use <name>`), OMITTED fields are filled from the pack's palette/materials/proportions — explicit values always win, and each fill is reported back. " +
+      "With an active style pack (`rbx_style use <name>`), OMITTED visual fields are filled from the pack's palette/materials — explicit values always win, and construction dimensions are never taken from style geometry. Select `spec.buildingSheet` to fill only omitted high-confidence construction dimensions. " +
       "\n\nReturns the model name and part count. Verify with rbx_qa, then capture (rbx_frame + the official screen_capture). Per-kind options are documented on the fields below.",
     inputSchema: {
       spec: BUILD_SPEC,
@@ -562,9 +750,9 @@ server.registerTool(
       // a.spec is validated against BUILD_SPEC by the MCP SDK before we get here, so
       // kind is guaranteed present — no need for the old kindless-spec check.
       const style = await styleForBuild(a.style);
-      const { spec, fills } = buildSpecWithStyle(a.spec as unknown as Record<string, unknown>, style, "rbx_build");
-      const res = await bridge.sendCommand("build", spec, 60_000);
-      return textResult({ ...res, styleFills: fills.length ? fills : undefined });
+      const prepared = await prepareBuildSpec(a.spec as unknown as Record<string, unknown>, style, "rbx_build");
+      const res = await bridge.sendCommand("build", prepared.spec, 60_000);
+      return textResult({ ...res, styleFills: prepared.fills.length ? prepared.fills : undefined, buildingSheet: prepared.buildingSheet });
     } catch (e) {
       return errResult(e);
     }
@@ -748,9 +936,35 @@ server.registerTool(
       target: z.string().describe("Instance name to lint (searched recursively)."),
       fix: z.boolean().optional().describe("Auto-resolve z-fights by nudging coplanar parts 0.06 apart (one undo step)."),
       fit: z.boolean().optional().describe("Also report cross-assembly fit-gaps: different sub-models whose faces nearly meet but don't touch (a piece that should sit snug but leaves a slot). Opt-in; verify vs a capture."),
+      planDigest: z.string().min(1).optional().describe("Optional V2 plan digest; with stageId emits typed QA/fit evidence."),
+      stageId: z.string().min(1).optional().describe("Optional V2 stage identity for typed evidence."),
+      evidenceTarget: z.string().min(1).optional().describe("Stable target id for typed evidence (defaults to target)."),
     },
   },
-  async (a) => run("qa", { target: a.target, fix: a.fix ?? false, fit: a.fit ?? false }, 60_000)
+  async (a) => {
+    try {
+      const result = resultRecord(await bridge.sendCommand("qa", { target: a.target, fix: a.fix ?? false, fit: a.fit ?? false }, 60_000));
+      const identity = evidenceIdentity(a);
+      if (identity) {
+        const totals = result.totals ?? {};
+        const complete = result.completeness ?? result.coverage?.complete ?? false;
+        const qaPassed = result.clean === true && complete === true && result.verificationBlocked !== true;
+        const evidence = [makeEvidence(identity, "qa", qaPassed, {
+          clean: result.clean === true, completeness: complete, totals, warnings: result.warnings ?? [],
+        })];
+        if (a.fit) {
+          const fitTotal = Number(totals.fitGaps ?? result.fitGaps?.length ?? 0);
+          evidence.push(makeEvidence(identity, "fit", fitTotal === 0, {
+            fit: fitTotal === 0, fitGaps: fitTotal, completeness: result.coverage?.categories?.fitGaps?.complete ?? complete,
+          }));
+        }
+        result.evidence = evidence;
+      }
+      return textResult(result);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
 
 );
 
@@ -777,7 +991,8 @@ server.registerTool(
 // plugin's clamped-size fallback). Exported for the test suite.
 export function validateBatchOps(
   ops: { action: "build" | "edit"; args: Record<string, unknown> }[],
-  style?: { name: string; profile: Profile } | null
+  style?: { name: string; profile: Profile } | null,
+  buildingSheet?: string,
 ): { action: "build" | "edit"; args: unknown }[] {
   return ops.map((op, i) => {
     if (op.action === "build") {
@@ -791,7 +1006,9 @@ export function validateBatchOps(
       }
       // Style fill happens HERE (not in the handler) so a batch gets the same
       // defaults as a single build — otherwise batch output drifts from rbx_build.
-      const { spec: filled } = buildSpecWithStyle(spec.data as unknown as Record<string, unknown>, style ?? null, `rbx_batch op ${i + 1} (build)`);
+      const raw = spec.data as unknown as Record<string, unknown>;
+      const seeded = buildingSheet && !selectedBuildingSheet(raw) ? { ...raw, buildingSheet } : raw;
+      const { spec: filled } = buildSpecWithStyle(seeded, style ?? null, `rbx_batch op ${i + 1} (build)`);
       return { action: "build" as const, args: filled };
     }
     return op;
@@ -816,13 +1033,27 @@ server.registerTool(
         )
         .describe("Ordered ops, run in one ChangeHistory recording."),
       style: z.string().optional().describe("Pack name to fill omitted build fields from ('active' = the session default). Explicit fields always win."),
+      buildingSheet: z.string().min(1).optional().describe("Default construction sheet for build ops that do not specify one."),
     },
   },
   async (a) => {
     try {
       const style = await styleForBuild(a.style);
-      const validated = validateBatchOps(a.ops, style);
-      return textResult(await bridge.sendCommand("batch", { ops: validated }, 120_000));
+      const validated = validateBatchOps(a.ops, style, a.buildingSheet);
+      const prepared = [];
+      const constructionSheets: string[] = [];
+      for (let index = 0; index < validated.length; index++) {
+        const op = validated[index];
+        if (op.action !== "build") {
+          prepared.push(op);
+          continue;
+        }
+        const built = await prepareBuildSpec(op.args as Record<string, unknown>, style, `rbx_batch op ${index + 1} (build)`, a.buildingSheet);
+        if (built.buildingSheet) constructionSheets.push(built.buildingSheet);
+        prepared.push({ action: "build" as const, args: built.spec });
+      }
+      const result = await bridge.sendCommand("batch", { ops: prepared }, 120_000);
+      return textResult({ ...result, buildingSheets: [...new Set(constructionSheets)] });
     } catch (e) {
       return errResult(e);
     }
@@ -929,9 +1160,33 @@ server.registerTool(
       radius: z.number().optional().describe("sphere: radius."),
       ignore: z.array(z.string()).optional().describe("Instance names to exclude from the cast/overlap."),
       limit: cap(500).optional().describe("box/sphere: max parts (default 50, cap 500)."),
+      planDigest: z.string().min(1).optional().describe("Optional V2 plan digest; with stageId emits typed visibility/clearance evidence."),
+      stageId: z.string().min(1).optional().describe("Optional V2 stage identity for typed evidence."),
+      evidenceTarget: z.string().min(1).optional().describe("Stable target id for typed evidence (defaults to cast mode)."),
     },
   },
-  async (a) => run("cast", a, 15_000)
+  async (a) => {
+    try {
+      const result = resultRecord(await bridge.sendCommand("cast", a, 15_000));
+      if (a.planDigest || a.stageId) {
+        const identity = evidenceIdentity({ ...a, target: a.evidenceTarget ?? `cast:${a.mode}` });
+        if (a.mode === "ray") {
+          const hit = result.hit === true;
+          result.evidence = [makeEvidence(identity!, "visibility", hit, {
+            visible: hit, raycastHit: hit, part: result.part ?? null, raycastDistance: result.distance ?? null,
+          })];
+        } else {
+          const count = Number(result.count ?? result.parts?.length ?? 0);
+          result.evidence = [makeEvidence(identity!, "clearance", count === 0, {
+            clear: count === 0, intersects: count > 0, intersections: count, parts: result.parts ?? [],
+          })];
+        }
+      }
+      return textResult(result);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
 
 );
 
@@ -1184,7 +1439,7 @@ server.registerTool(
       "  extract: scan `target` (omit = whole workspace), or blend `sources:[{target,label,weight}]`; each source is normalized before weighting. Build a profile, save it as pack `name`, and shoot every source. REQUIRES STUDIO FOREGROUNDED for the sweep (OS window grab); pass shots:false for a headless scan. Then WRITE THE BRIEF via save_brief — a pack with an empty brief drifts.\n" +
       "  shots: import your own PNG/JPG screenshots into a pack (mode:'shots-only') — for reference maps you can't open in Studio. Valid and useful with no profile.\n" +
       "  list: one line per pack. load: profile + brief + up to 8 shots in one response — the payload that survives a session boundary.\n" +
-      "  use: make the pack the server-side build-defaults style for rbx_build/rbx_batch (fills only OMITTED color/material/thickness/room-height).\n" +
+      "  use: make the pack the server-side visual defaults for rbx_build/rbx_batch (fills only OMITTED color/material; construction dimensions come from explicit values or a selected building sheet).\n" +
       "  save_brief: write brief.md (silhouette, surface story, repetition, density gradient, light, and the three things that would instantly read as wrong).\n" +
       "  apply: push profile.environment onto the current place VERBATIM (what:['env']), and/or activate build defaults (what:['defaults']). One undo step.\n" +
       "  check: scan `target` and diff against the pack — drift report with actionable instance paths (off-palette offenders, density drift, foreign/missing materials, wall thickness, env drift).\n" +
@@ -1371,7 +1626,7 @@ server.registerTool(
         const pack = await loadPack(a.name);
         if (!pack.profile) return errResult(`pack "${pack.name}" is shots-only — no numeric profile to drive build defaults (use it for reference, not defaults)`);
         activeStyle = { name: pack.name, profile: pack.profile };
-        return textResult({ activeStyle: pack.name, note: "rbx_build/rbx_batch now fill ONLY omitted color/material/thickness/room-height from this pack; explicit values always win" });
+        return textResult({ activeStyle: pack.name, note: "rbx_build/rbx_batch now fill ONLY omitted visual color/material from this pack; explicit values always win, and construction dimensions require explicit values or a selected building sheet" });
       }
 
       // --- save_brief: the authoring step that makes shots pay off -----------
@@ -1432,9 +1687,9 @@ server.registerTool(
     title: "Building sheets (construction grammar)",
     description:
       "Extract HOW reference models are assembled, independent of visual style. A building sheet records hierarchy, normalized part recipes, joins, repeated modules, construction categories, and variation ranges. " +
-      "Use multiple `sources` to form a broader grammar. Workflow: extract -> inspect/write brief -> combine with one or more style sheets in rbx_map -> check after each stage. Modes: extract/list/load/save_brief/check.",
+      "Use multiple `sources` to form a broader grammar. Workflow: extract -> inspect/write brief -> author optional manifest/defaults with save_manifest -> combine with one or more style sheets in rbx_map -> check after each stage. Modes: extract/list/load/save_brief/save_manifest/check.",
     inputSchema: {
-      mode: z.enum(["extract", "list", "load", "save_brief", "check"]),
+      mode: z.enum(["extract", "list", "load", "save_brief", "save_manifest", "check"]),
       name: z.string().optional().describe("Building-sheet name."),
       target: z.string().optional().describe("Single extract/check target. Omit for workspace."),
       sources: z.array(z.object({
@@ -1444,6 +1699,13 @@ server.registerTool(
       })).optional().describe("extract: multiple model references, normalized then weighted."),
       partLimit: z.number().int().positive().optional().describe("Maximum local part recipes per source; default 5000."),
       brief: z.string().optional().describe("Human/agent judgment: assembly order, structural logic, variation rules, and instant failure modes."),
+      manifest: z.unknown().optional().describe("save_manifest: authored optional semantic manifest; omit to retain, null to clear."),
+      constructionDefaults: z.object({
+        wallThickness: z.number().positive().optional(), floorHeight: z.number().positive().optional(),
+        roomSize: z.array(z.number()).length(3).optional(),
+        confidence: z.object({ wallThickness: z.enum(["high", "low", "none"]), floorHeight: z.enum(["high", "low", "none"]), roomSize: z.enum(["high", "low", "none"]) }).optional(),
+      }).optional().describe("save_manifest: authored high-confidence construction defaults; style profiles never populate these."),
+      metrics: z.record(z.number()).optional().describe("save_manifest: authored reference performance metrics; advisory only."),
     },
   },
   async (a) => {
@@ -1465,6 +1727,9 @@ server.registerTool(
           templates: sheet.templates.length,
           standards: sheet.standards,
           warnings: sheet.warnings,
+          semantic: extractSemanticManifest(scans[0].scan, sheet.semanticManifest),
+          constructionDefaults: sheet.constructionDefaults,
+          metrics: sheet.metrics,
           next: "Inspect the templates and save a short brief naming construction order, invariant joins, allowed variation, and what would instantly read as structurally wrong.",
         });
       }
@@ -1483,12 +1748,33 @@ server.registerTool(
         const file = await saveBuildingBrief(a.name, a.brief);
         return textResult({ sheet: slugify(a.name), brief: file, chars: a.brief.length });
       }
+      if (a.mode === "save_manifest") {
+        if (!a.name) return errResult("save_manifest needs a building sheet name");
+        const stored = await loadBuildingSheet(a.name);
+        let semanticManifest = stored.sheet.semanticManifest;
+        if (a.manifest !== undefined) semanticManifest = a.manifest === null ? undefined : parseSemanticManifest(a.manifest);
+        const updated: BuildingSheet = {
+          ...stored.sheet,
+          semanticManifest,
+          constructionDefaults: { ...stored.sheet.constructionDefaults, ...(a.constructionDefaults as Partial<BuildingConstructionDefaults> | undefined) },
+          metrics: { ...stored.sheet.metrics, ...(a.metrics ?? {}) },
+        };
+        const dir = await saveBuildingSheet(a.name, updated, stored.brief ?? undefined);
+        let semantic;
+        if (a.target) {
+          const scan = await bridge.sendCommand("building_scan", { target: a.target, partLimit: a.partLimit }, 120_000) as BuildingScanResult;
+          semantic = extractSemanticManifest(scan, semanticManifest);
+        }
+        return textResult({ sheet: slugify(a.name), dir, semanticManifest, constructionDefaults: updated.constructionDefaults, metrics: updated.metrics, semantic });
+      }
       if (a.mode === "check") {
         if (!a.name) return errResult("check needs a building sheet name");
         const stored = await loadBuildingSheet(a.name);
         const scan = (await bridge.sendCommand("building_scan", { target: a.target, partLimit: a.partLimit }, 120_000)) as BuildingScanResult;
         const findings = checkBuildingSheet(scan, stored.sheet);
-        return textResult({ sheet: stored.name, target: scan.target, findings, passed: !findings.some((finding) => finding.severity === "high") });
+        const semantic = extractSemanticManifest(scan, stored.sheet.semanticManifest);
+        const budget = checkBuildingSheetBudgets(scan, stored.sheet);
+        return textResult({ sheet: stored.name, target: scan.target, findings, semantic, budget, advisoryBudget: budget, passed: !findings.some((finding) => finding.severity === "high") });
       }
       return errResult(`unknown building-sheet mode: ${String(a.mode)}`);
     } catch (e) {
@@ -1499,6 +1785,24 @@ server.registerTool(
 
 const SHEET_REF_SCHEMA = z.object({ name: z.string(), weight: z.number().positive().optional() });
 const MAP_VEC3_SCHEMA = z.array(z.number()).length(3);
+const MAP_EVIDENCE_REQUIREMENT_SCHEMA = z.union([
+  z.string().min(1),
+  z.object({
+    kind: z.enum(["qa", "fit", "performance", "route", "clearance", "visibility", "legacy", "capture", "navigation"]),
+    target: z.string().min(1).optional(),
+    min: z.number().int().positive().optional(),
+  }).strict(),
+]);
+const MAP_EVIDENCE_SCHEMA = z.object({
+  id: z.string().min(1),
+  planDigest: z.string().min(1),
+  stageId: z.string().min(1),
+  target: z.string().min(1),
+  timestamp: z.string().min(1),
+  passed: z.boolean(),
+  kind: z.enum(["qa", "fit", "performance", "route", "clearance", "visibility", "legacy"]),
+  metrics: z.record(z.unknown()),
+}).strict();
 const MAP_OPERATION_SCHEMA = z.object({
   id: z.string(),
   action: z.enum(["build", "edit", "template"]),
@@ -1506,7 +1810,7 @@ const MAP_OPERATION_SCHEMA = z.object({
   structure: z.string().optional(),
   styleSheets: z.array(SHEET_REF_SCHEMA).optional(),
 });
-const MAP_PLAN_INPUT = z.object({
+export const MAP_PLAN_INPUT = z.object({
   name: z.string(),
   intent: z.string(),
   site: z.object({ center: MAP_VEC3_SCHEMA, size: MAP_VEC3_SCHEMA }),
@@ -1520,18 +1824,24 @@ const MAP_PLAN_INPUT = z.object({
   structures: z.array(z.object({
     id: z.string(), role: z.string(), zone: z.string(), center: MAP_VEC3_SCHEMA, size: MAP_VEC3_SCHEMA,
     rotation: MAP_VEC3_SCHEMA.optional(), buildingSheet: z.string().optional(), template: z.string().optional(),
-    landmark: z.boolean().optional(), allowOverlap: z.boolean().optional(), notes: z.string().optional(),
+    landmark: z.boolean().optional(), allowOverlap: z.boolean().optional(), capacity: z.number().nonnegative().optional(), destination: z.boolean().optional(), notes: z.string().optional(),
   })),
   stages: z.array(z.object({
     id: z.string(), kind: z.enum(["site", "shell", "detail", "circulation", "interior", "dressing", "qa"]),
-    description: z.string(), dependsOn: z.array(z.string()).optional(), operations: z.array(MAP_OPERATION_SCHEMA), requiredEvidence: z.array(z.string()).optional(),
+    description: z.string(), dependsOn: z.array(z.string()).optional(), operations: z.array(MAP_OPERATION_SCHEMA), requiredEvidence: z.array(MAP_EVIDENCE_REQUIREMENT_SCHEMA).optional(),
   })),
+  manifest: z.unknown().optional(),
+  semanticManifest: z.unknown().optional(),
+  protectedCirculation: z.unknown().optional(),
   constraints: z.object({
     maxParts: z.number().int().positive().optional(),
     maxOperationsPerStage: z.number().int().positive().optional(),
     minBuildingSpacing: z.number().nonnegative().optional(),
     requireStageVerification: z.boolean().optional(),
     requireConnectedZones: z.boolean().optional(),
+    requireZeroJump: z.boolean().optional(),
+    maxRouteJumps: z.number().int().nonnegative().optional(),
+    requiredCaptureRefs: z.array(z.string()).optional(),
   }).optional(),
 }).passthrough();
 
@@ -1570,11 +1880,13 @@ async function validatePersistedPlan(plan: MapPlan) {
   }
   const availableBuildingSheets = new Map<string, Set<string>>();
   const buildingTemplateParts = new Map<string, Map<string, number>>();
+  const buildingSheetData = new Map<string, BuildingSheet>();
   for (const ref of plan.buildingSheets) {
     try {
       const stored = await loadBuildingSheet(ref.name);
       availableBuildingSheets.set(ref.name, new Set(stored.sheet.templates.map((template) => template.id)));
       buildingTemplateParts.set(ref.name, new Map(stored.sheet.templates.map((template) => [template.id, template.recipe.length])));
+      buildingSheetData.set(stored.name, stored.sheet);
     } catch {
       // The validator reports the missing reference.
     }
@@ -1610,21 +1922,26 @@ async function validatePersistedPlan(plan: MapPlan) {
         const refs = operation.styleSheets?.length ? operation.styleSheets : plan.styleSheets;
         const style = styleForRefs(refs, `${plan.name}-${operation.id}-style`);
         if (!style) return `operation style references are missing or unusable: ${refs.map((ref) => ref.name).join(", ")}`;
-        buildSpecWithStyle(parsed.data as unknown as Record<string, unknown>, style, "map plan");
+        const rawSpec = parsed.data as unknown as Record<string, unknown>;
+        const structure = operation.structure ? plan.structures.find((candidate) => candidate.id === operation.structure) : undefined;
+        const sheetName = selectedBuildingSheet(rawSpec, structure?.buildingSheet);
+        const seeded = sheetName && !selectedBuildingSheet(rawSpec) ? { ...rawSpec, buildingSheet: sheetName } : rawSpec;
+        const styled = buildSpecWithStyle(seeded, style, "map plan").spec;
+        if (sheetName) {
+          const sheet = buildingSheetData.get(slugify(sheetName));
+          if (!sheet) return `construction building sheet "${sheetName}" is missing or not listed in the plan`;
+          const resolved = fillSpecFromBuildingSheet(styled, sheet);
+          if (!resolved.complete) return `map plan: construction dimensions missing for operation "${operation.id}": ${resolved.missing.join(", ")}`;
+        } else {
+          const missing = missingExplicitConstructionDimensions(styled);
+          if (missing.length) return `map plan: construction dimensions missing for operation "${operation.id}": ${missing.join(", ")}`;
+        }
         return null;
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
       }
     },
   });
-}
-
-export function satisfiesEvidence(required: string, item: string): boolean {
-  const value = item.toLowerCase();
-  if (!value.includes(required.toLowerCase())) return false;
-  if (/\b(fail|failed|failing|dirty|blocked|missing|unreachable|broken)\b/.test(value)) return false;
-  return /\b(pass|passed|clean|checked|approved|reachable|clear|complete|completed|healthy|ok)\b/.test(value)
-    || /within budget|under budget/.test(value);
 }
 
 export function canRecoverMapStageFromBuildMarkers(
@@ -1664,8 +1981,7 @@ server.registerTool(
       name: z.string().optional().describe("Map-plan name for every mode except save (where plan.name is used)."),
       plan: MAP_PLAN_INPUT.optional().describe("save: complete macro layout plus staged build/edit operations."),
       stage: z.string().optional().describe("verify: stage id; defaults to the currently built stage."),
-      passed: z.boolean().optional().describe("verify: true only after the required QA evidence was actually checked."),
-      evidence: z.array(z.string()).optional().describe("verify: concise evidence such as 'rbx_qa clean', 'floor-plan capture checked', 'navcheck reachable'."),
+      evidence: z.array(MAP_EVIDENCE_SCHEMA).optional().describe("verify: typed evidence records. Each must carry id, planDigest, stageId, target, timestamp, passed, kind, and metrics."),
     },
   },
   async (a) => {
@@ -1794,7 +2110,9 @@ server.registerTool(
           const parsed = BUILD_SPEC.parse(rawSpec);
           const refs = operation.styleSheets?.length ? operation.styleSheets : stored.plan.styleSheets;
           const style = await styleFromRefs(refs, `${stored.name}-${next.id}-${operation.id}`);
-          const { spec } = buildSpecWithStyle(parsed as unknown as Record<string, unknown>, style, `map operation ${operation.id}`);
+          const structureForBuild = operation.structure ? stored.plan.structures.find((candidate) => candidate.id === operation.structure) : undefined;
+          const prepared = await prepareBuildSpec(parsed as unknown as Record<string, unknown>, style, `map operation ${operation.id}`, structureForBuild?.buildingSheet);
+          const { spec } = prepared;
           compiled.push({
             action: "build",
             args: {
@@ -1831,15 +2149,14 @@ server.registerTool(
         if (!(await bridge.acquireLease(leaseKey, MAP_LEASE_TTL_MS))) return errResult(`map plan "${stored.name}" is busy; another map operation holds its lease`);
         try {
         stored = await loadMapPlan(a.name);
-        if (a.passed !== true) return errResult("verification only advances when passed:true after real checks; fix defects and rerun evidence first");
         const stage = a.stage
           ? stored.plan.stages.find((candidate) => candidate.id === a.stage)
           : stored.plan.stages.find((candidate) => stored.state.stages[candidate.id]?.status === "built");
         if (!stage) return errResult("no built stage is waiting for verification");
         if (stored.state.stages[stage.id]?.status !== "built") return errResult(`stage "${stage.id}" is not awaiting verification`);
-        const evidence = a.evidence ?? [];
-        const missingEvidence = (stage.requiredEvidence ?? []).filter((required) => !evidence.some((item) => satisfiesEvidence(required, item)));
-        if (missingEvidence.length) return errResult(`verification evidence missing: ${missingEvidence.join(", ")}`);
+        const evidence = (a.evidence ?? []) as VerificationEvidence[];
+        const verification = verifyMapStage(stored.plan, stored.state, stage.id, evidence);
+        if (!verification.valid) return errResult({ message: `stage "${stage.id}" evidence rejected`, issues: verification.issues });
         const live = await bridge.sendCommand("plan_scan", { planId: stored.name }, 30_000) as { models?: { opId?: string; stageId?: string; planDigest?: string; center?: number[]; size?: number[]; structureRotation?: number[] }[] };
         const expectedOps = stage.operations.filter((operation) => operation.action === "build" || operation.action === "template").map((operation) => operation.id);
         const liveModels = (live.models ?? []).filter((model) => model.stageId === stage.id && model.planDigest === stored.state.planDigest);
@@ -1860,9 +2177,8 @@ server.registerTool(
             return errResult(`template operation "${operation.id}" does not carry the planned structure rotation`);
           }
         }
-        stored.state.stages[stage.id] = { ...stored.state.stages[stage.id], status: "verified", verifiedAt: new Date().toISOString(), evidence };
-        await saveMapState(stored.name, stored.state);
-        return textResult({ plan: stored.name, stage: stage.id, status: "verified", evidence, next: "The next dependency-ready stage may now start." });
+        await saveMapState(stored.name, verification.state);
+        return textResult({ plan: stored.name, stage: stage.id, status: "verified", evidence: verification.state.stages[stage.id]?.evidence, next: "The next dependency-ready stage may now start." });
         } finally {
           await releaseMapLease(leaseKey);
         }
@@ -1925,9 +2241,30 @@ server.registerTool(
       agentCanJump: z.boolean().optional().describe("Allow jump links (default true)."),
       waypointSpacing: z.number().optional().describe("Waypoint spacing in studs (default 4)."),
       visualize: z.boolean().optional().describe("Draw the path under workspace.BuildKitNavPath (delete the folder to clear). Default false."),
+      planDigest: z.string().min(1).optional().describe("Optional V2 plan digest; with stageId emits typed route evidence."),
+      stageId: z.string().min(1).optional().describe("Optional V2 stage identity for typed evidence."),
+      evidenceTarget: z.string().min(1).optional().describe("Stable route id for typed evidence (defaults to from->to)."),
+      captureRef: z.string().min(1).optional().describe("Optional capture reference included in route evidence."),
     },
   },
-  async (a) => run("navcheck", a, 30_000)
+  async (a) => {
+    try {
+      const result = resultRecord(await bridge.sendCommand("navcheck", a, 30_000));
+      if (a.planDigest || a.stageId) {
+        const routeTarget = a.evidenceTarget ?? `${typeof a.from === "string" ? a.from : JSON.stringify(a.from)}->${typeof a.to === "string" ? a.to : JSON.stringify(a.to)}`;
+        const identity = evidenceIdentity({ ...a, target: routeTarget });
+        const jumps = Number(result.jumps ?? result.jumpCount ?? 0);
+        result.evidence = [makeEvidence(identity!, "route", result.reachable === true, {
+          reachable: result.reachable === true, status: result.status ?? null, pathLength: result.pathLength ?? null,
+          waypointCount: result.waypointCount ?? null, jumpCount: jumps, jumps, zeroJump: jumps === 0,
+          captureRefs: a.captureRef ? [a.captureRef] : [],
+        })];
+      }
+      return textResult(result);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
 
 );
 
@@ -1995,9 +2332,24 @@ server.registerTool(
     inputSchema: {
       target: z.string().optional().describe("Instance name (recursive). Omit = whole workspace."),
       fix: z.boolean().optional().describe("Lower Precise MeshPart CollisionFidelity to Box (one undo step). Default false."),
+      planDigest: z.string().min(1).optional().describe("Optional V2 plan digest; with stageId emits typed performance evidence."),
+      stageId: z.string().min(1).optional().describe("Optional V2 stage identity for typed evidence."),
+      evidenceTarget: z.string().min(1).optional().describe("Stable target id for typed evidence (defaults to target or workspace)."),
     },
   },
-  async (a) => run("optimize", a, 60_000)
+  async (a) => {
+    try {
+      const result = resultRecord(await bridge.sendCommand("optimize", a, 60_000));
+      if (a.planDigest || a.stageId) {
+        const identity = evidenceIdentity({ ...a, target: a.evidenceTarget ?? a.target ?? "workspace" });
+        const performance = performanceEvidence(result);
+        result.evidence = [makeEvidence(identity!, "performance", performance.passed, performance.metrics)];
+      }
+      return textResult(result);
+    } catch (e) {
+      return errResult(e);
+    }
+  }
 
 );
 

@@ -23,6 +23,16 @@ const NONNEGATIVE_INT = z.number().int().nonnegative();
 const VEC3 = z.tuple([FINITE, FINITE, FINITE]);
 const POSITIVE_VEC3 = z.tuple([POSITIVE, POSITIVE, POSITIVE]);
 
+// Construction roles are intentionally generic.  In particular, glazing is a
+// material/assembly role rather than a retail-only name so the same defaults can
+// be used by homes, offices, stations, and generated props.
+export const CONSTRUCTION_ROLE = z.enum([
+  "site", "foundation", "floor", "wall", "partition", "roof", "opening",
+  "glazing", "door", "window", "circulation", "room", "fixture", "detail", "prop", "generic",
+]);
+export const STYLE_PROFILE_SCHEMA_VERSION = 2 as const;
+export const BUILDING_SHEET_SCHEMA_VERSION = 2 as const;
+
 // --- build: parametric primitives --------------------------------------------
 // The build spec schema, shared by rbx_build (wrapped under `spec`) and rbx_batch
 // (build op args are the spec fields DIRECTLY). One source of truth so the batch
@@ -32,7 +42,7 @@ export const BUILD_SPEC = z
     kind: z.enum([
       "slab", "room", "stairs", "cabinet", "table", "shelf", "bed",
       "chair", "sofa", "armchair", "desk", "nightstand", "dresser", "wardrobe",
-      "fridge", "stove", "toilet", "bathtub", "prop",
+      "fridge", "stove", "toilet", "bathtub", "glazing", "arcade", "prop",
     ]),
     parts: z
       .array(
@@ -44,9 +54,28 @@ export const BUILD_SPEC = z
             rot: VEC3.optional().describe("[rx,ry,rz] degrees."),
             color: rgb255.optional(),
             material: z.string().optional(),
-            transparency: FINITE.min(0).max(1).optional(),
+            transparency: FINITE.min(0).max(1).optional().describe("Omit for declared glazing to use the canonical 0.35 default; explicit values win."),
             neon: z.boolean().optional().describe("Material=Neon (glows)."),
-            canCollide: z.boolean().optional(),
+            canCollide: z.boolean().optional().describe("Omit for declared glazing to use false; explicit values win."),
+            canQuery: z.boolean().optional().describe("Omit for declared glazing to use false so visibility rays pass through; explicit values win."),
+            canTouch: z.boolean().optional().describe("Omit for declared glazing to use false; explicit values win."),
+            role: z.string().min(1).optional().describe("Generic construction role (for example glazing, wall, or detail)."),
+            semanticRole: z.string().min(1).optional(),
+            constructionRole: z.string().min(1).optional(),
+            semanticId: z.string().min(1).optional(),
+            capacity: NONNEGATIVE.optional(),
+            support: z.union([z.boolean(), z.string()]).optional(),
+            supportSurface: z.boolean().optional(),
+            supports: z.union([z.boolean(), z.string()]).optional(),
+            relation: z.string().min(1).optional(),
+            joint: z.string().min(1).optional(),
+            jointWith: z.string().min(1).optional(),
+            trimJoint: z.union([z.boolean(), z.string()]).optional(),
+            fixture: z.boolean().optional(),
+            glazing: z.boolean().optional(),
+            circulation: z.boolean().optional(),
+            protectedCirculation: z.boolean().optional(),
+            circulationRoute: z.string().min(1).optional(),
             negate: z.boolean().optional().describe("with spec.csg: SUBTRACT this part from the union (hollow out mugs/cups/bowls)."),
             name: z.string().optional(),
             light: z
@@ -104,9 +133,28 @@ export const BUILD_SPEC = z
     panelColor: rgb255.optional().describe("cabinet shaker: [r,g,b] door panel color."),
     mattressColor: rgb255.optional().describe("bed: [r,g,b] mattress color."),
     name: z.string().optional(),
+    semanticId: z.string().min(1).optional(),
+    role: z.string().min(1).optional(),
+    semanticRole: z.string().min(1).optional(),
+    constructionRole: z.string().min(1).optional(),
+    capacity: NONNEGATIVE.optional(),
+    support: z.union([z.boolean(), z.string()]).optional(),
+    supportSurface: z.boolean().optional(),
+    supports: z.union([z.boolean(), z.string()]).optional(),
+    relation: z.string().min(1).optional(),
+    joint: z.string().min(1).optional(),
+    jointWith: z.string().min(1).optional(),
+    trimJoint: z.union([z.boolean(), z.string()]).optional(),
+    fixture: z.boolean().optional(),
+    glazing: z.boolean().optional(),
+    circulation: z.boolean().optional(),
+    protectedCirculation: z.boolean().optional(),
+    circulationRoute: z.string().min(1).optional(),
+    buildingSheet: z.string().min(1).optional(),
+    buildingSheetName: z.string().min(1).optional(),
     center: VEC3.describe("[x,y,z] center of the volume (prop: the origin parts offset from)."),
     size: POSITIVE_VEC3.optional().describe("[width,height,depth]. Required for kinds without a default size; furniture auto-sizes when omitted."),
-    thickness: POSITIVE.optional().describe("Wall/slab thickness (cabinet: carcass panel thickness, default 0.4)."),
+    thickness: POSITIVE.optional().describe("Room/stair construction thickness; explicit values win, otherwise a building sheet may supply a high-confidence value. Slabs require size only."),
     material: z.string().optional().describe("Roblox Material enum name, e.g. Brick, Concrete, WoodPlanks."),
     color: rgb255.optional().describe("[r,g,b] 0-255."),
     parent: z.string().optional().describe("Name of an existing model to parent into; else a new model in workspace."),

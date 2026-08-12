@@ -78,11 +78,15 @@ export async function loadPack(name: string): Promise<Pack> {
   return pack;
 }
 
-export async function savePack(name: string, data: { profile?: Profile; brief?: string }): Promise<string> {
+export async function savePack(name: string, data: { profile?: Profile | unknown; brief?: string }): Promise<string> {
   const dir = packDir(name);
   await mkdir(dir, { recursive: true });
   if (data.profile) {
-    await atomicWriteFile(path.join(dir, "profile.json"), JSON.stringify(data.profile, null, 2));
+    // Parse before writing so legacy v1 profiles are migrated in memory and all
+    // newly persisted artifacts are canonical V2.  This also prevents a corrupt
+    // profile from being made durable by a convenience store API.
+    const profile = parseProfile(data.profile);
+    await atomicWriteFile(path.join(dir, "profile.json"), JSON.stringify(profile, null, 2));
   }
   if (data.brief !== undefined) {
     await atomicWriteFile(path.join(dir, "brief.md"), data.brief);

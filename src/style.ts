@@ -7,7 +7,14 @@
 // BuildKit must fail loudly, not silently mis-apply.
 import { z } from "zod";
 
-export const PROFILE_SCHEMA_VERSION = 1 as const;
+/**
+ * Version 2 is the first schema that makes the visual/construction boundary
+ * explicit.  Geometry observations are retained as diagnostics, but they are
+ * never an authority for required construction dimensions.  Readers still
+ * accept the original v1 profile and migrate it in memory.
+ */
+export const PROFILE_SCHEMA_VERSION = 2 as const;
+export const PROFILE_V1_SCHEMA_VERSION = 1 as const;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -153,7 +160,7 @@ export interface Tolerance {
 }
 
 export interface Profile {
-  schema: 1;
+  schema: 2;
   name: string;
   created: string;
   source: {
@@ -910,7 +917,7 @@ function uniquePairs(values: [number, number][]): [number, number][] {
 }
 
 // ---------------------------------------------------------------------------
-// buildProfile — compose everything into the v1 schema (§2)
+// buildProfile — compose everything into the v2 visual schema (§2)
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_TOLERANCE: Tolerance = {
@@ -965,8 +972,10 @@ export function buildProfile(scan: ScanResult, opts: BuildProfileOptions): Profi
 }
 
 // ---------------------------------------------------------------------------
-// Schema guard — a pack from an older BuildKit must fail loudly, not silently
-// mis-apply (a schema bump is a breaking change and readers must say so).
+// Schema guards and migration.  V1 is intentionally parsed with a separate
+// schema so a malformed legacy artifact still fails at the persistence
+// boundary.  The migrated value is always V2 and therefore every save path can
+// write one canonical representation.
 // ---------------------------------------------------------------------------
 
 const persistenceFinite = z.number().finite();
@@ -1025,11 +1034,38 @@ export const PROFILE_PERSISTENCE_SCHEMA = z.object({
   }).strict(),
 }).strict();
 
+// V1 had the same durable fields as V2, but construction geometry was often
+// consumed as if it were a build default.  Keep a strict legacy validator for
+// reads; `parseProfile` below strips no evidence, it simply upgrades the
+// version marker and the public contract takes care of the authority split.
+const PROFILE_V1_PERSISTENCE_SCHEMA = PROFILE_PERSISTENCE_SCHEMA.extend({
+  schema: z.literal(PROFILE_V1_SCHEMA_VERSION),
+});
+
+function profileMigrationError(version: unknown, details: string): Error {
+  return new Error(`style profile v${String(version)}: malformed (${details})`);
+}
+
+/** Convert a validated v1 profile to the canonical v2 in-memory form. */
+export function migrateProfileV1(value: unknown): Profile {
+  const parsed = PROFILE_V1_PERSISTENCE_SCHEMA.safeParse(value);
+  if (!parsed.success) {
+    const details = parsed.error.issues.slice(0, 4)
+      .map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`)
+      .join("; ");
+    throw profileMigrationError(PROFILE_V1_SCHEMA_VERSION, details);
+  }
+  return { ...parsed.data, schema: PROFILE_SCHEMA_VERSION } as Profile;
+}
+
+export const migrateStyleProfile = migrateProfileV1;
+
 export function parseProfile(json: unknown): Profile {
   if (!json || typeof json !== "object") throw new Error("style profile: not an object");
   const p = json as Record<string, unknown>;
+  if (p.schema === PROFILE_V1_SCHEMA_VERSION) return migrateProfileV1(json);
   if (p.schema !== PROFILE_SCHEMA_VERSION) {
-    throw new Error(`style profile schema v${String(p.schema)} is not supported (this BuildKit reads v${PROFILE_SCHEMA_VERSION}); re-extract the pack`);
+    throw new Error(`style profile schema v${String(p.schema)} is not supported (this BuildKit reads v${PROFILE_SCHEMA_VERSION}; v1 is migrated on read); re-extract the pack`);
   }
   const parsed = PROFILE_PERSISTENCE_SCHEMA.safeParse(json);
   if (!parsed.success) {
@@ -1040,9 +1076,11 @@ export function parseProfile(json: unknown): Profile {
 }
 
 // ---------------------------------------------------------------------------
-// C.2 — build defaults: fill ONLY omitted fields from an active style profile.
+// Visual defaults: fill ONLY visual fields from an active style profile.
 // Explicit user values always win; the style fills blanks and never overrides.
-// Every substitution is reported so the agent can see what the style did.
+// Geometry observations below remain useful diagnostics, but V2 deliberately
+// does not turn them into wall thickness, room size, floor height, or any other
+// required construction dimension.  Those values belong to a BuildingSheet.
 // ---------------------------------------------------------------------------
 
 // Material classes: a kind gets the highest-area profile material whose CLASS fits —
@@ -1101,9 +1139,6 @@ export function bestMaterialFor(profile: Profile, kind: string): string | undefi
   return profile.materials.find((m) => m.areaPct > 0 && allowed.has(m.name))?.name;
 }
 
-// Default width/depth (studs) for a size-less room whose height comes from the style.
-const ROOM_FILL_FOOTPRINT = 24;
-
 export interface SpecFill {
   spec: Record<string, unknown>;
   fills: string[];
@@ -1131,25 +1166,11 @@ export function fillSpecFromProfile(spec: Record<string, unknown>, profile: Prof
       fills.push(`material ${m}`);
     }
   }
-  if (spec.thickness === undefined && (kind === "room" || kind === "slab")) {
-    const wt = profile.geometry.wallThickness;
-    if (wt.confidence === "high" && wt.modes[0] !== undefined) {
-      out.thickness = wt.modes[0];
-      fills.push(`wall thickness ${wt.modes[0]} studs (high confidence)`);
-    }
-  }
-  if (spec.size === undefined && kind === "room") {
-    const f2f = profile.geometry.floorToFloor;
-    // mode, NOT values[0]: values are per-storey in Y order, so values[0] is the
-    // MINIMUM storey — building every room at the least common height at "high
-    // confidence" was the bug this mode field exists to prevent.
-    if (f2f.confidence === "high" && f2f.mode !== null && f2f.mode !== undefined) {
-      out.size = [ROOM_FILL_FOOTPRINT, f2f.mode, ROOM_FILL_FOOTPRINT];
-      fills.push(`room height ${f2f.mode} studs (floor-to-floor, high confidence)`);
-    }
-  }
   return { spec: out, fills };
 }
+
+/** Explicit name for callers that want to make the authority boundary clear. */
+export const fillVisualSpecFromProfile = fillSpecFromProfile;
 
 // ---------------------------------------------------------------------------
 // checkProfile — diff a candidate build against a reference pack (mode:'check')
