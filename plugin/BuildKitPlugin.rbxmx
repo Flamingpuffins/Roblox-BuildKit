@@ -3655,17 +3655,38 @@ local function addStroke(inst, color, thickness, transparency)
 	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	s.Parent = inst
 end
+
+local function textAlign(value)
+	return (value == "center" and Enum.TextXAlignment.Center)
+		or (value == "right" and Enum.TextXAlignment.Right)
+		or Enum.TextXAlignment.Left
+end
+
 local function addPadding(inst, p)
 	local u = Instance.new("UIPadding")
 	local d = UDim.new(0, p)
 	u.PaddingTop, u.PaddingBottom, u.PaddingLeft, u.PaddingRight = d, d, d, d
 	u.Parent = inst
 end
-local function addGradient(inst, intensity, rotation)
-	if not intensity or intensity <= 0 then
+local function addGradient(inst, spec, rotation)
+	if type(spec) == "table" then
+		local colors = spec.colors
+		if type(colors) ~= "table" or not colors[1] or not colors[2] then
+			return
+		end
+		local g = Instance.new("UIGradient")
+		g.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, col(colors[1], Color3.new(1, 1, 1))),
+			ColorSequenceKeypoint.new(1, col(colors[2], Color3.new(0, 0, 0))),
+		})
+		g.Rotation = spec.rotation or rotation or 90
+		g.Parent = inst
 		return
 	end
-	local lo = 1 - intensity
+	if type(spec) ~= "number" or spec <= 0 then
+		return
+	end
+	local lo = 1 - spec
 	local g = Instance.new("UIGradient")
 	g.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
@@ -3673,6 +3694,52 @@ local function addGradient(inst, intensity, rotation)
 	})
 	g.Rotation = rotation or 90
 	g.Parent = inst
+end
+
+local function addButtonTextOverlay(inst)
+	if not inst:IsA("TextButton") then
+		return
+	end
+	local overlay = Instance.new("TextLabel")
+	overlay.Name = "BuildKitUiButtonText"
+	overlay.BackgroundTransparency = 1
+	overlay.BorderSizePixel = 0
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.Position = UDim2.fromScale(0, 0)
+	overlay.Active = false
+	overlay.ZIndex = inst.ZIndex
+	overlay.Font = inst.Font
+	overlay.TextSize = inst.TextSize
+	overlay.TextColor3 = inst.TextColor3
+	overlay.TextXAlignment = inst.TextXAlignment
+	overlay.TextYAlignment = inst.TextYAlignment
+	overlay.TextWrapped = inst.TextWrapped
+	overlay.TextScaled = inst.TextScaled
+	overlay.RichText = inst.RichText
+	overlay.TextStrokeColor3 = inst.TextStrokeColor3
+	overlay.TextStrokeTransparency = inst.TextStrokeTransparency
+	overlay.Text = inst.Text
+	overlay.Parent = inst
+	inst.TextTransparency = 1
+	inst:GetPropertyChangedSignal("Text"):Connect(function()
+		if overlay.Parent == inst then
+			overlay.Text = inst.Text
+		end
+	end)
+end
+
+local function applyNodeGradient(inst, node, theme, inheritTheme)
+	if node.gradient == false then
+		return
+	end
+	if type(node.gradient) == "table" then
+		addGradient(inst, node.gradient)
+	elseif inheritTheme then
+		addGradient(inst, theme.effects.gradient, theme.effects.gradientRotation)
+	end
+	if inst:FindFirstChildOfClass("UIGradient") then
+		addButtonTextOverlay(inst)
+	end
 end
 local function addList(container, dir, gap, align)
 	local l = Instance.new("UIListLayout")
@@ -3754,9 +3821,13 @@ end
 
 local buildNode
 
-local function applyChildren(container, node, theme)
+local function applyChildren(container, node, theme, cleanupOwner)
+	local manualLayout = node.manualLayout == true
 	local layoutDir = node.fill
-	if node.title and not layoutDir then
+	if manualLayout then
+		layoutDir = nil
+	end
+	if node.title and not layoutDir and not manualLayout then
 		layoutDir = "vertical"
 	end
 	if layoutDir then
@@ -3767,18 +3838,23 @@ local function applyChildren(container, node, theme)
 		t.Name = "Title"
 		t.BackgroundTransparency = 1
 		t.Size = UDim2.new(1, 0, 0, theme.font.headingSize + 6)
-		t.Font = fontOf(theme.font.heading)
+		t.Font = fontOf(node.font or theme.font.heading)
 		t.TextSize = theme.font.headingSize
 		t.TextColor3 = pcol(theme, "text")
 		t.Text = node.title
 		t.TextXAlignment = Enum.TextXAlignment.Left
+		if manualLayout then
+			local padding = node.padding or theme.shape.padding
+			t.Position = UDim2.fromOffset(padding, padding)
+			t.Size = UDim2.new(1, -padding * 2, 0, theme.font.headingSize + 6)
+		end
 		t.LayoutOrder = -1
 		t.Parent = container
 	end
 	if node.children then
 		local order = 0
 		for _, child in ipairs(node.children) do
-			local inst = buildNode(child, theme, layoutDir)
+			local inst = buildNode(child, theme, layoutDir, cleanupOwner)
 			if inst then
 				order += 1
 				inst.LayoutOrder = order
@@ -3788,29 +3864,32 @@ local function applyChildren(container, node, theme)
 	end
 end
 
-function buildNode(node, theme, layoutDir)
+local function ownBuildInstance(inst, cleanupOwner)
+	cleanupOwner[#cleanupOwner + 1] = inst
+	return inst
+end
+
+local function buildNodeImpl(node, theme, layoutDir, cleanupOwner)
 	local inLayout = (layoutDir ~= nil and layoutDir ~= false)
 	local t = node.type
 	local inst
 
 	if t == "label" then
-		inst = Instance.new("TextLabel")
+		inst = ownBuildInstance(Instance.new("TextLabel"), cleanupOwner)
 		inst.BackgroundTransparency = 1
 		local variant = node.variant or "body"
 		local fsize = node.textSize or theme.font[variant .. "Size"] or theme.font.bodySize
-		inst.Font = fontOf(theme.font[variant] or theme.font.body)
+		inst.Font = fontOf(node.font or theme.font[variant] or theme.font.body)
 		inst.TextSize = fsize
 		inst.TextWrapped = true
 		inst.RichText = true
 		inst.Text = node.text or ""
 		inst.TextColor3 = col(node.color, (variant == "caption") and pcol(theme, "textMuted") or pcol(theme, "text"))
-		inst.TextXAlignment = (node.align == "center" and Enum.TextXAlignment.Center)
-			or (node.align == "right" and Enum.TextXAlignment.Right)
-			or Enum.TextXAlignment.Left
+		inst.TextXAlignment = textAlign(node.align)
 		inst.AutomaticSize = Enum.AutomaticSize.Y
 		inst.Size = UDim2.new(1, 0, 0, fsize + 4)
 	elseif t == "button" then
-		inst = Instance.new("TextButton")
+		inst = ownBuildInstance(Instance.new("TextButton"), cleanupOwner)
 		inst.AutoButtonColor = true
 		local variant = node.variant or "primary"
 		local bg, txt, strokeC
@@ -3827,18 +3906,18 @@ function buildNode(node, theme, layoutDir)
 			inst.BackgroundTransparency = 1
 		else
 			inst.BackgroundColor3 = col(node.bg, bg)
-			addGradient(inst, theme.effects.gradient, theme.effects.gradientRotation)
 		end
 		inst.Text = node.text or "Button"
-		inst.Font = fontOf(theme.font.heading)
+		inst.Font = fontOf(node.font or theme.font.heading)
 		inst.TextSize = node.textSize or theme.font.bodySize
 		inst.TextColor3 = col(node.color, txt)
+		inst.TextXAlignment = textAlign(node.align)
 		addCorner(inst, node.cornerRadius or theme.shape.corner)
 		addStroke(inst, col(node.strokeColor, strokeC), node.strokeThickness or theme.shape.stroke, theme.shape.strokeTransparency)
 		addPadding(inst, math.floor((node.padding or theme.shape.padding) * 0.5))
 		inst.Size = UDim2.new(1, 0, 0, 40)
 	elseif t == "bar" then
-		inst = Instance.new("Frame")
+		inst = ownBuildInstance(Instance.new("Frame"), cleanupOwner)
 		inst.BackgroundColor3 = col(node.bg, pcol(theme, "surfaceAlt"))
 		inst.ClipsDescendants = true
 		addCorner(inst, node.cornerRadius or theme.shape.corner)
@@ -3855,9 +3934,10 @@ function buildNode(node, theme, layoutDir)
 		fillF.Parent = inst
 		if node.label or node.showValue then
 			local lab = Instance.new("TextLabel")
+			lab.Name = "BarLabel"
 			lab.BackgroundTransparency = 1
 			lab.Size = UDim2.new(1, 0, 1, 0)
-			lab.Font = fontOf(theme.font.caption)
+			lab.Font = fontOf(node.font or theme.font.caption)
 			lab.TextSize = theme.font.captionSize
 			lab.TextColor3 = pcol(theme, "text")
 			local txt = node.label or ""
@@ -3868,8 +3948,14 @@ function buildNode(node, theme, layoutDir)
 			lab.ZIndex = 2
 			lab.Parent = inst
 		end
+		if node.label then
+			inst:SetAttribute("BuildKitUiBarLabel", node.label)
+		end
+		if node.showValue then
+			inst:SetAttribute("BuildKitUiBarShowValue", true)
+		end
 	elseif t == "icon" then
-		inst = Instance.new(node.button and "ImageButton" or "ImageLabel")
+		inst = ownBuildInstance(Instance.new(node.button and "ImageButton" or "ImageLabel"), cleanupOwner)
 		if node.bg then
 			inst.BackgroundColor3 = col(node.bg, pcol(theme, "surface"))
 			addCorner(inst, node.cornerRadius or theme.shape.corner)
@@ -3883,33 +3969,46 @@ function buildNode(node, theme, layoutDir)
 		inst.Image = img
 		inst.Size = UDim2.new(0, 48, 0, 48)
 	elseif t == "input" then
-		inst = Instance.new("TextBox")
+		inst = ownBuildInstance(Instance.new("TextBox"), cleanupOwner)
 		inst.BackgroundColor3 = col(node.bg, pcol(theme, "surfaceAlt"))
 		inst.Text = node.text or ""
 		inst.PlaceholderText = node.placeholder or ""
 		inst.PlaceholderColor3 = pcol(theme, "textMuted")
-		inst.Font = fontOf(theme.font.body)
+		inst.Font = fontOf(node.font or theme.font.body)
 		inst.TextSize = node.textSize or theme.font.bodySize
 		inst.TextColor3 = col(node.color, pcol(theme, "text"))
-		inst.TextXAlignment = Enum.TextXAlignment.Left
+		inst.TextXAlignment = textAlign(node.align)
 		inst.ClearTextOnFocus = false
 		addCorner(inst, node.cornerRadius or theme.shape.corner)
 		addStroke(inst, col(node.strokeColor, pcol(theme, "stroke")), node.strokeThickness or theme.shape.stroke, theme.shape.strokeTransparency)
 		addPadding(inst, math.floor((node.padding or theme.shape.padding) * 0.6))
 		inst.Size = UDim2.new(1, 0, 0, 40)
 	elseif t == "divider" then
-		inst = Instance.new("Frame")
+		inst = ownBuildInstance(Instance.new("Frame"), cleanupOwner)
 		inst.BackgroundColor3 = col(node.color, pcol(theme, "stroke"))
 		inst.BackgroundTransparency = node.transparency or 0.3
 		inst.BorderSizePixel = 0
 		inst.Size = UDim2.new(1, 0, 0, node.strokeThickness or 1)
 	elseif t == "spacer" then
-		inst = Instance.new("Frame")
+		inst = ownBuildInstance(Instance.new("Frame"), cleanupOwner)
 		inst.BackgroundTransparency = 1
 		inst.Size = UDim2.new(1, 0, 0, node.gap or theme.shape.gap)
 	else
 		-- container: panel / list / grid
-		inst = Instance.new("Frame")
+		local scroll = node.scroll == true and (t == "panel" or t == "list" or t == "grid")
+		local manualLayout = node.manualLayout == true
+		inst = ownBuildInstance(Instance.new(scroll and "ScrollingFrame" or "Frame"), cleanupOwner)
+		if scroll then
+			inst.ScrollBarThickness = 6
+			inst.CanvasSize = UDim2.new(0, 0, 0, 0)
+			local scrollAxis = (t == "grid" and "xy") or (node.fill == "horizontal" and "x") or "y"
+			inst.AutomaticCanvasSize = (scrollAxis == "xy" and Enum.AutomaticSize.XY)
+				or (scrollAxis == "x" and Enum.AutomaticSize.X)
+				or Enum.AutomaticSize.Y
+			inst.ScrollingDirection = (scrollAxis == "xy" and Enum.ScrollingDirection.XY)
+				or (scrollAxis == "x" and Enum.ScrollingDirection.X)
+				or Enum.ScrollingDirection.Y
+		end
 		if t == "list" then
 			if node.bg then
 				inst.BackgroundColor3 = col(node.bg, pcol(theme, "surface"))
@@ -3920,11 +4019,14 @@ function buildNode(node, theme, layoutDir)
 			inst.BackgroundColor3 = col(node.bg, pcol(theme, "surface"))
 			addCorner(inst, node.cornerRadius or theme.shape.corner)
 			addStroke(inst, col(node.strokeColor, pcol(theme, "stroke")), node.strokeThickness or theme.shape.stroke, theme.shape.strokeTransparency)
-			addGradient(inst, theme.effects.gradient, theme.effects.gradientRotation)
 		end
-		addPadding(inst, node.padding or theme.shape.padding)
+		-- Manual children use authored coordinates relative to the outer bounds;
+		-- the viewer encodes the padding clamp in those coordinates.
+		if not manualLayout then
+			addPadding(inst, node.padding or theme.shape.padding)
+		end
 		inst.Size = UDim2.new(0, 300, 0, 200)
-		if t == "grid" then
+		if t == "grid" and not manualLayout then
 			local cell = UDim2.fromOffset(100, 100)
 			local cw, ch = xy(node.cellSize)
 			if cw then
@@ -3938,7 +4040,7 @@ function buildNode(node, theme, layoutDir)
 			if node.children then
 				local order = 0
 				for _, child in ipairs(node.children) do
-					local ci = buildNode(child, theme, "grid")
+					local ci = buildNode(child, theme, "grid", cleanupOwner)
 					if ci then
 						order += 1
 						ci.LayoutOrder = order
@@ -3947,12 +4049,15 @@ function buildNode(node, theme, layoutDir)
 				end
 			end
 		else
-			applyChildren(inst, node, theme)
+			applyChildren(inst, node, theme, cleanupOwner)
 		end
 	end
 
 	-- common props
 	inst.Name = node.name or (t:sub(1, 1):upper() .. t:sub(2))
+	if node.id ~= nil then
+		inst:SetAttribute("BuildKitUiNodeId", tostring(node.id))
+	end
 	if inst:IsA("GuiObject") then
 		inst.BorderSizePixel = 0
 	end
@@ -3975,12 +4080,49 @@ function buildNode(node, theme, layoutDir)
 	if node.visible == false then
 		inst.Visible = false
 	end
+	if t == "label" then
+		if node.gradient ~= nil then
+			applyNodeGradient(inst, node, theme, false)
+		end
+	elseif t == "button" then
+		-- Ghost buttons historically had no theme gradient. Explicit node
+		-- gradients remain available, but omission keeps that legacy behavior.
+		applyNodeGradient(inst, node, theme, node.variant ~= "ghost")
+	elseif t == "panel" or t == "grid" then
+		if node.scroll ~= true then
+			applyNodeGradient(inst, node, theme, true)
+		end
+	elseif t == "list" and node.gradient ~= nil then
+		applyNodeGradient(inst, node, theme, false)
+	end
 	-- vertical layout: default cross-axis width to fill unless sized explicitly
 	if layoutDir == "vertical" and not node.size then
 		inst.Size = UDim2.new(1, 0, inst.Size.Y.Scale, inst.Size.Y.Offset)
 	end
 	applyPlacement(inst, node, inLayout)
 	return inst
+end
+
+local function cleanupBuildOwner(cleanupOwner)
+	for index = #cleanupOwner, 1, -1 do
+		pcall(function()
+			cleanupOwner[index]:Destroy()
+		end)
+	end
+end
+
+function buildNode(node, theme, layoutDir, cleanupOwner)
+	local owner = cleanupOwner or {}
+	local ok, result = pcall(function()
+		return buildNodeImpl(node, theme, layoutDir, owner)
+	end)
+	if not ok then
+		if not cleanupOwner then
+			cleanupBuildOwner(owner)
+		end
+		error(result, 0)
+	end
+	return result
 end
 
 --#region exports (generated — do not hand-edit)
@@ -4037,6 +4179,7 @@ local BRIDGE_TOKEN = require(script.Parent.Core).BRIDGE_TOKEN
 local Lighting = require(script.Parent.Core).Lighting
 local ChangeHistoryService = require(script.Parent.Core).ChangeHistoryService
 local RUNTIME_SOURCE = require(script.Parent.Core).RUNTIME_SOURCE
+local HttpService = require(script.Parent.Core).HttpService
 local StageCommit = require(script.Parent.StageCommit)
 local FxParts = require(script.Parent.FxParts)
 --#endregion
@@ -7417,6 +7560,1023 @@ end
 -- Build a styled ScreenGui: real copy into StarterGui (shows at gameplay), an
 -- edit-time preview clone into CoreGui (renders in the edit viewport). Same name
 -- replaces both. CoreGui previews are tagged with a BuildKitPreview attribute.
+local UI_LIMITS = {
+	depth = 32,
+	nodes = 512,
+	interactions = 512,
+	actions = 2048,
+	actionsPerInteraction = 32,
+	bindings = 512,
+	state = 256,
+	documentId = 96,
+	name = 160,
+	nodeId = 128,
+	nodeString = 2048,
+	stateKey = 128,
+	stateString = 4096,
+	themeEntries = 128,
+	themeString = 128,
+	runtimeJson = 2 * 1024 * 1024,
+}
+
+local UI_NODE_TYPES = {
+	panel = true, label = true, button = true, bar = true, list = true,
+	grid = true, icon = true, input = true, divider = true, spacer = true,
+}
+
+local UI_SCROLL_TYPES = { panel = true, list = true, grid = true }
+
+local UI_FONT_NAMES = {
+	Arial = true, ArialBold = true, SourceSans = true, SourceSansBold = true,
+	Gotham = true, GothamBold = true, GothamBlack = true, Oswald = true,
+	Roboto = true, RobotoCondensed = true, RobotoMono = true, Ubuntu = true, Nunito = true,
+	BuilderSans = true, BuilderSansBold = true, BuilderSansExtraBold = true, Code = true,
+	Bodoni = true, Garamond = true, Merriweather = true, Cartoon = true, Fantasy = true,
+	SciFi = true, Creepster = true,
+}
+
+local UI_NODE_KEYS = {
+	id = true, type = true, name = true, text = true, title = true, variant = true, font = true, size = true,
+	anchor = true, position = true, offset = true, fill = true, align = true, padding = true, gradient = true, manualLayout = true,
+	gap = true, value = true, label = true, showValue = true, image = true, placeholder = true,
+	cellSize = true, bg = true, color = true, strokeColor = true, cornerRadius = true,
+	strokeThickness = true, transparency = true, textSize = true, zindex = true, visible = true,
+	shadow = true, ignoreInset = true, button = true, scroll = true, children = true,
+}
+
+-- This is deliberately fixed source. User data only enters through the JSON
+-- StringValue below, so publish_ui never turns a document field into Luau code.
+local UI_RUNTIME_SOURCE = [==[
+-- BuildKitUiRuntime: client-only state simulation; no commerce or datastore calls.
+local HttpService = game:GetService("HttpService")
+local gui = script.Parent
+local payload = gui:FindFirstChild("BuildKitUiData")
+if not payload or not payload:IsA("StringValue") then
+	warn("[BuildKitUiRuntime] missing JSON data; simulation disabled")
+	return
+end
+
+local okDecode, data = pcall(function()
+	return HttpService:JSONDecode(payload.Value)
+end)
+if not okDecode or type(data) ~= "table" then
+	warn("[BuildKitUiRuntime] invalid JSON data; simulation disabled")
+	return
+end
+
+local state = {}
+for key, value in pairs(data.initialState or {}) do
+	state[key] = value
+end
+local nodes = {}
+for _, item in ipairs(gui:GetDescendants()) do
+	local id = item:GetAttribute("BuildKitUiNodeId")
+	if type(id) == "string" then
+		nodes[id] = item
+	end
+end
+
+local applying = false
+local MAX_RUNTIME_STRING_LENGTH = 4096
+local function isFiniteNumber(value)
+	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local function displayValue(value)
+	if value == nil then
+		return ""
+	end
+	return tostring(value)
+end
+
+local function isTextNode(item)
+	return item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox")
+end
+
+local function applyBinding(binding)
+	local item = nodes[binding.nodeId]
+	if not item then
+		return
+	end
+	local value = state[binding.key]
+	if binding.property == "visible" and item:IsA("GuiObject") then
+		item.Visible = value == true
+	elseif binding.property == "text" and isTextNode(item) then
+		item.Text = displayValue(value)
+		local overlay = item:FindFirstChild("BuildKitUiButtonText")
+		if overlay and overlay:IsA("TextLabel") then
+			overlay.Text = item.Text
+		end
+	elseif binding.property == "value" then
+		if item:IsA("TextBox") then
+			item.Text = displayValue(value)
+		elseif item:IsA("Frame") then
+			if not isFiniteNumber(value) then
+				return
+			end
+			local n = math.clamp(value, 0, 1)
+			local fill = item:FindFirstChild("Fill")
+			if fill and fill:IsA("GuiObject") then
+				fill.Size = UDim2.new(n, 0, 1, 0)
+			end
+			local barLabel = item:FindFirstChild("BarLabel")
+			if barLabel and barLabel:IsA("TextLabel") then
+				local label = item:GetAttribute("BuildKitUiBarLabel")
+				if type(label) ~= "string" then
+					label = ""
+				end
+				if item:GetAttribute("BuildKitUiBarShowValue") == true then
+					barLabel.Text = (label ~= "" and (label .. "  ") or "") .. tostring(math.floor(n * 100)) .. "%"
+				else
+					barLabel.Text = label
+				end
+			end
+		end
+	end
+end
+
+local function applyBindings(bindings)
+	for _, binding in ipairs(bindings or {}) do
+		applyBinding(binding)
+	end
+end
+
+local function actionValue(action, input)
+	if action.value == "$input" then
+		return input
+	end
+	return action.value
+end
+
+local function copyState(source)
+	local copy = {}
+	for key, value in pairs(source) do
+		copy[key] = value
+	end
+	return copy
+end
+
+local function applyAction(nextState, action, input)
+	if type(action) ~= "table" or type(action.key) ~= "string" then
+		return false
+	end
+	local key = action.key
+	local current = nextState[key]
+	if current == nil then
+		return false
+	end
+	if action.type == "set" then
+		local value = actionValue(action, input)
+		if type(value) ~= type(current) then
+			return false
+		end
+		if type(value) == "string" and #value > MAX_RUNTIME_STRING_LENGTH then
+			return false
+		end
+		if type(value) == "number" and not isFiniteNumber(value) then
+			return false
+		end
+		nextState[key] = value
+		return true
+	elseif action.type == "increment" then
+		if type(current) ~= "number" or not isFiniteNumber(current) then
+			return false
+		end
+		local delta = action.value
+		if delta == nil then
+			delta = 1
+		end
+		if type(delta) ~= "number" or not isFiniteNumber(delta) then
+			return false
+		end
+		local updated = current + delta
+		if not isFiniteNumber(updated) then
+			return false
+		end
+		nextState[key] = updated
+		return true
+	elseif action.type == "toggle" then
+		if type(current) ~= "boolean" or action.value ~= nil then
+			return false
+		end
+		nextState[key] = not current
+		return true
+	end
+	return false
+end
+
+local function isEffectivelyVisible(item)
+	if gui:IsA("ScreenGui") and not gui.Enabled then
+		return false
+	end
+	local current = item
+	while current and current ~= gui do
+		if current:IsA("GuiObject") and not current.Visible then
+			return false
+		end
+		current = current.Parent
+	end
+	return current == gui
+end
+
+local function dispatch(actions, input)
+	if applying then
+		return
+	end
+	local nextState = copyState(state)
+	for _, action in ipairs(actions or {}) do
+		if not applyAction(nextState, action, input) then
+			return
+		end
+	end
+	applying = true
+	local okApply, applyError = pcall(function()
+		state = nextState
+		applyBindings(data.bindings)
+	end)
+	applying = false
+	if not okApply then
+		warn("[BuildKitUiRuntime] binding update failed: " .. tostring(applyError))
+	end
+end
+
+for _, interaction in ipairs(data.interactions or {}) do
+	local item = nodes[interaction.nodeId]
+	if item then
+		if interaction.event == "click" and item:IsA("GuiButton") then
+			item.Activated:Connect(function()
+				if isEffectivelyVisible(item) then
+					dispatch(interaction.actions, nil)
+				end
+			end)
+		elseif interaction.event == "input" and item:IsA("TextBox") then
+			item:GetPropertyChangedSignal("Text"):Connect(function()
+				if #item.Text <= MAX_RUNTIME_STRING_LENGTH and isEffectivelyVisible(item) then
+					dispatch(interaction.actions, item.Text)
+				end
+			end)
+		end
+	end
+end
+
+applying = true
+local okInitial, initialError = pcall(function()
+	applyBindings(data.bindings)
+end)
+applying = false
+if not okInitial then
+	warn("[BuildKitUiRuntime] initial binding update failed: " .. tostring(initialError))
+end
+gui:SetAttribute("BuildKitUiRuntimeActive", true)
+gui:SetAttribute("BuildKitUiRuntimeMode", "simulation")
+]==]
+
+local function uiError(message)
+	error("publish_ui: " .. message, 0)
+end
+
+local function uiString(value, label, allowEmpty, maxLength, allowControls)
+	maxLength = maxLength or UI_LIMITS.nodeString
+	if type(value) ~= "string" or (not allowEmpty and #value == 0) or #value > maxLength then
+		uiError(label .. " must be a non-empty string up to " .. tostring(maxLength) .. " characters")
+	end
+	if not allowControls and string.match(value, "[%c]") then
+		uiError(label .. " contains control characters")
+	end
+	return value
+end
+
+local function uiFont(value, label)
+	local name = uiString(value, label, false, UI_LIMITS.nodeString)
+	if not UI_FONT_NAMES[name] then
+		uiError(label .. " must be a supported Roblox Enum.Font name")
+	end
+	return name
+end
+
+local function uiNumber(value, label)
+	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+		uiError(label .. " must be a finite bounded number")
+	end
+	return value
+end
+
+local function uiScalar(value, label)
+	local kind = type(value)
+	if kind == "string" then
+		if #value > UI_LIMITS.stateString then
+			uiError(label .. " is too long")
+		end
+		return true
+	elseif kind == "number" then
+		uiNumber(value, label)
+		return true
+	elseif kind == "boolean" then
+		return true
+	end
+	uiError(label .. " must be a string, number, or boolean")
+	return false
+end
+
+local function uiArrayLength(value, label, limit)
+	if type(value) ~= "table" then
+		uiError(label .. " must be an array")
+	end
+	local count = 0
+	for key in pairs(value) do
+		if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+			uiError(label .. " must have contiguous numeric indexes")
+		end
+		if key > count then
+			count = key
+		end
+	end
+	for index = 1, count do
+		if value[index] == nil then
+			uiError(label .. " must have contiguous numeric indexes")
+		end
+	end
+	if count > limit then
+		uiError(label .. " exceeds the limit of " .. tostring(limit))
+	end
+	return count
+end
+
+local function uiAssetId(value, label)
+	if type(value) == "number" then
+		if value > 0 and value % 1 == 0 then
+			local id = tostring(value)
+			if string.match(id, "^%d+$") and #id <= 20 then
+				return id
+			end
+		end
+	elseif type(value) == "string" then
+		local id = string.match(value, "^rbxassetid://(%d+)$") or string.match(value, "^(%d+)$")
+		if id and #id <= 20 and tonumber(id) > 0 then
+			return id
+		end
+	end
+	uiError(label .. " must be a positive Roblox asset id")
+	return nil
+end
+
+local function validateUiGradient(node)
+	local nodeType = node.type
+	local supported = nodeType == "label" or nodeType == "button"
+		or ((nodeType == "panel" or nodeType == "list" or nodeType == "grid") and node.scroll ~= true)
+	if not supported then
+		uiError("node.gradient is supported only on label, button, and non-scroll panel/list/grid nodes")
+	end
+	if node.gradient == false then
+		return
+	end
+	if type(node.gradient) ~= "table" then
+		uiError("node.gradient must be false or a record")
+	end
+	for key in pairs(node.gradient) do
+		if key ~= "colors" and key ~= "rotation" then
+			uiError("node.gradient has unknown field '" .. tostring(key) .. "'")
+		end
+	end
+	local colors = node.gradient.colors
+	local colorCount = uiArrayLength(colors, "node.gradient.colors", 2)
+	if colorCount ~= 2 then
+		uiError("node.gradient.colors must contain exactly two RGB triplets")
+	end
+	for colorIndex = 1, 2 do
+		local color = colors[colorIndex]
+		local channelCount = uiArrayLength(color, "node.gradient.colors[" .. tostring(colorIndex) .. "]", 3)
+		if channelCount ~= 3 then
+			uiError("node.gradient.colors[" .. tostring(colorIndex) .. "] must be an RGB triplet")
+		end
+		for channelIndex = 1, 3 do
+			local channel = color[channelIndex]
+			uiNumber(channel, "node.gradient.colors[" .. tostring(colorIndex) .. "][" .. tostring(channelIndex) .. "]")
+			if channel ~= math.floor(channel) or channel < 0 or channel > 255 then
+				uiError("node.gradient.colors[" .. tostring(colorIndex) .. "][" .. tostring(channelIndex) .. "] must be an integer from 0 to 255")
+			end
+		end
+	end
+	uiNumber(node.gradient.rotation, "node.gradient.rotation")
+	if node.gradient.rotation < 0 or node.gradient.rotation > 360 then
+		uiError("node.gradient.rotation must be between 0 and 360")
+	end
+end
+
+local function validateUiNode(node, depth, seen, nodeTypes, clickable, visible, parents, parentId)
+	if type(node) ~= "table" then
+		uiError("root and children must be node records")
+	end
+	if depth > UI_LIMITS.depth then
+		uiError("node depth exceeds " .. tostring(UI_LIMITS.depth))
+	end
+	for key in pairs(node) do
+		if not UI_NODE_KEYS[key] then
+			uiError("node has unknown field '" .. tostring(key) .. "'")
+		end
+	end
+	local nodeType = uiString(node.type, "node.type", false, UI_LIMITS.nodeString)
+	if not UI_NODE_TYPES[nodeType] then
+		uiError("unsupported node.type '" .. nodeType .. "'")
+	end
+	local id = uiString(node.id, "node.id", false, UI_LIMITS.nodeId)
+	if not string.match(id, "^[A-Za-z0-9][A-Za-z0-9._:-]*$") then
+		uiError("node.id must be a safe identifier")
+	end
+	if seen[id] then
+		uiError("duplicate node.id '" .. id .. "'")
+	end
+	seen[id] = true
+	nodeTypes[id] = nodeType
+	clickable[id] = nodeType == "button" or (nodeType == "icon" and node.button == true)
+	visible[id] = node.visible ~= false
+	parents[id] = parentId
+
+	if node.scroll ~= nil then
+		if type(node.scroll) ~= "boolean" then
+			uiError("node.scroll must be boolean")
+		end
+		if not UI_SCROLL_TYPES[nodeType] then
+			uiError("node.scroll is only allowed on panel, list, or grid nodes")
+		end
+	end
+	if node.manualLayout ~= nil then
+		if type(node.manualLayout) ~= "boolean" then
+			uiError("node.manualLayout must be boolean")
+		end
+		if nodeType ~= "panel" and nodeType ~= "list" and nodeType ~= "grid" then
+			uiError("node.manualLayout is only allowed on panel, list, or grid nodes")
+		end
+	end
+	if node.fill ~= nil and node.fill ~= "vertical" and node.fill ~= "horizontal" then
+		uiError("node.fill must be vertical or horizontal")
+	end
+	if node.ignoreInset ~= nil and depth ~= 0 then
+		uiError("node.ignoreInset is only valid on the root node")
+	end
+	for _, field in ipairs({
+		"name", "text", "title", "variant", "size", "anchor", "position", "offset",
+		"align", "label", "image", "placeholder", "cellSize",
+	}) do
+		if node[field] ~= nil then
+			-- Keep node strings verbatim, including multiline text, like the core parser.
+			uiString(node[field], "node." .. field, true, UI_LIMITS.nodeString, true)
+		end
+	end
+	if node.font ~= nil then
+		uiFont(node.font, "node.font")
+	end
+	for _, field in ipairs({
+		"padding", "gap", "value", "cornerRadius", "strokeThickness", "transparency", "textSize", "zindex",
+	}) do
+		if node[field] ~= nil then
+			local value = uiNumber(node[field], "node." .. field)
+			if (field == "padding" or field == "gap") and (value < 0 or value > 1000) then
+				uiError("node." .. field .. " must be between 0 and 1000")
+			end
+		end
+	end
+	if node.align ~= nil and node.align ~= "left" and node.align ~= "center" and node.align ~= "right" then
+		uiError("node.align must be left, center, or right")
+	end
+	for _, field in ipairs({ "bg", "color", "strokeColor" }) do
+		if node[field] ~= nil then
+			if type(node[field]) ~= "table" or #node[field] ~= 3 then
+				uiError("node." .. field .. " must be an RGB triplet")
+			end
+			for index = 1, 3 do
+				uiNumber(node[field][index], "node." .. field .. "[" .. tostring(index) .. "]")
+			end
+		end
+	end
+	if node.gradient ~= nil then
+		validateUiGradient(node)
+	end
+	for _, field in ipairs({ "showValue", "visible", "shadow", "ignoreInset", "button" }) do
+		if node[field] ~= nil and type(node[field]) ~= "boolean" then
+			uiError("node." .. field .. " must be boolean")
+		end
+	end
+	if node.image ~= nil then
+		uiAssetId(node.image, "node.image")
+	end
+
+	local count = 1
+	if node.children ~= nil then
+		local childCount = uiArrayLength(node.children, "node.children", UI_LIMITS.nodes)
+		for index = 1, childCount do
+			count += validateUiNode(node.children[index], depth + 1, seen, nodeTypes, clickable, visible, parents, id)
+			if count > UI_LIMITS.nodes then
+				uiError("document exceeds " .. tostring(UI_LIMITS.nodes) .. " nodes")
+			end
+		end
+	end
+	return count
+end
+
+local function isUiNodeStaticallyVisible(nodeId, visible, parents, visibleBindings)
+	local current = nodeId
+	while current do
+		if visible[current] == false and not visibleBindings[current] then
+			return false
+		end
+		current = parents[current]
+	end
+	return true
+end
+
+local function validateUiDocument(spec)
+	if type(spec) ~= "table" then
+		uiError("spec must be a table")
+	end
+	if spec.version ~= nil and spec.version ~= 1 then
+		uiError("version must be 1")
+	end
+	if spec.documentId ~= nil then
+		uiString(spec.documentId, "documentId", false, UI_LIMITS.documentId)
+	end
+	if spec.id ~= nil then
+		uiString(spec.id, "id", false, UI_LIMITS.documentId)
+	end
+	local documentId = spec.documentId or spec.id
+	uiString(documentId, "documentId", false, UI_LIMITS.documentId)
+	if not string.match(documentId, "^[a-z0-9][a-z0-9_-]*$") then
+		uiError("documentId must be a lowercase filename slug")
+	end
+	if spec.documentId ~= nil and spec.id ~= nil and spec.documentId ~= spec.id then
+		uiError("documentId and id must match")
+	end
+	uiString(spec.name, "name", false, UI_LIMITS.name)
+	if spec.enabled ~= nil and type(spec.enabled) ~= "boolean" then
+		uiError("enabled must be boolean")
+	end
+	if spec.theme ~= nil and type(spec.theme) ~= "string" and type(spec.theme) ~= "table" then
+		uiError("theme must be a string or record")
+	end
+	if type(spec.root) ~= "table" then
+		uiError("root is required")
+	end
+	if type(spec.initialState) ~= "table" then
+		uiError("initialState is required and must be a record")
+	end
+	local stateCount = 0
+	local cleanState = {}
+	local initialTypes = {}
+	for key, value in pairs(spec.initialState) do
+		if type(key) ~= "string" then
+			uiError("initialState keys must be strings")
+		end
+		uiString(key, "initialState key", false, UI_LIMITS.stateKey)
+		stateCount += 1
+		if stateCount > UI_LIMITS.state then
+			uiError("initialState exceeds " .. tostring(UI_LIMITS.state) .. " keys")
+		end
+		uiScalar(value, "initialState." .. key)
+		cleanState[key] = value
+		initialTypes[key] = type(value)
+	end
+
+	if spec.images ~= nil then
+		uiError("images and base64 are not accepted; resolve image references before publish_ui")
+	end
+
+	local seen = {}
+	local nodeTypes = {}
+	local clickable = {}
+	local visible = {}
+	local parents = {}
+	local nodeCount = validateUiNode(spec.root, 0, seen, nodeTypes, clickable, visible, parents, nil)
+	if nodeCount > UI_LIMITS.nodes then
+		uiError("document exceeds " .. tostring(UI_LIMITS.nodes) .. " nodes")
+	end
+
+	local interactionCount = uiArrayLength(spec.interactions, "interactions", UI_LIMITS.interactions)
+	local cleanInteractions = {}
+	local interactionIds = {}
+	local totalActions = 0
+	for index = 1, interactionCount do
+		local interaction = spec.interactions[index]
+		if type(interaction) ~= "table" then
+			uiError("interactions entries must be records")
+		end
+		local nodeId = uiString(interaction.nodeId, "interactions[" .. tostring(index) .. "].nodeId", false, UI_LIMITS.nodeId)
+		local event = uiString(interaction.event, "interactions[" .. tostring(index) .. "].event", false, UI_LIMITS.nodeString)
+		if event ~= "click" and event ~= "input" then
+			uiError("interactions[" .. tostring(index) .. "].event must be click or input")
+		end
+		if not nodeTypes[nodeId] then
+			uiError("interaction references unknown node '" .. nodeId .. "'")
+		end
+		if event == "click" and not clickable[nodeId] then
+			uiError("click interaction requires a button or clickable icon node")
+		end
+		if event == "input" and nodeTypes[nodeId] ~= "input" then
+			uiError("input interaction requires an input node")
+		end
+		local interactionKey = nodeId .. "\0" .. event
+		if interactionIds[interactionKey] then
+			uiError("duplicate interaction for " .. nodeId .. "." .. event)
+		end
+		interactionIds[interactionKey] = true
+		local actionCount = uiArrayLength(interaction.actions, "interactions[" .. tostring(index) .. "].actions", UI_LIMITS.actionsPerInteraction)
+		local cleanActions = {}
+		for actionIndex = 1, actionCount do
+			local action = interaction.actions[actionIndex]
+			if type(action) ~= "table" then
+				uiError("interaction actions must be records")
+			end
+			local actionType = uiString(action.type, "action.type", false, UI_LIMITS.nodeString)
+			if actionType ~= "set" and actionType ~= "increment" and actionType ~= "toggle" then
+				uiError("action.type must be set, increment, or toggle")
+			end
+			local key = uiString(action.key, "action.key", false, UI_LIMITS.stateKey)
+			local initialType = initialTypes[key]
+			if not initialType then
+				uiError("action references unknown state key '" .. key .. "'")
+			end
+			if actionType == "set" and action.value == nil then
+				uiError("set action " .. key .. " requires value")
+			end
+			if actionType == "toggle" and action.value ~= nil then
+				uiError("toggle action " .. key .. " does not accept value")
+			end
+			if action.value ~= nil then
+				uiScalar(action.value, "action.value")
+				if actionType == "increment" and type(action.value) ~= "number" then
+					uiError("increment action " .. key .. " requires a numeric value; $input is not supported")
+				elseif actionType == "set" and action.value == "$input" then
+					if event ~= "input" or initialType ~= "string" then
+						uiError("$input set action " .. key .. " requires an input interaction and string state")
+					end
+				elseif actionType == "set" and type(action.value) ~= initialType then
+					uiError("set action " .. key .. " must preserve its initial state type")
+				end
+			end
+			if actionType == "increment" and initialType ~= "number" then
+				uiError("increment action " .. key .. " requires a numeric state")
+			elseif actionType == "toggle" and initialType ~= "boolean" then
+				uiError("toggle action " .. key .. " requires a boolean state")
+			end
+			local cleanAction = { type = actionType, key = key }
+			if action.value ~= nil then
+				cleanAction.value = action.value
+			end
+			cleanActions[actionIndex] = cleanAction
+			totalActions += 1
+			if totalActions > UI_LIMITS.actions then
+				uiError("interactions exceed " .. tostring(UI_LIMITS.actions) .. " actions")
+			end
+		end
+		cleanInteractions[index] = { nodeId = nodeId, event = event, actions = cleanActions }
+	end
+
+	local bindingCount = uiArrayLength(spec.bindings, "bindings", UI_LIMITS.bindings)
+	local cleanBindings = {}
+	local bindingIds = {}
+	local validatedVisibleBindings = {}
+	for index = 1, bindingCount do
+		local binding = spec.bindings[index]
+		if type(binding) ~= "table" then
+			uiError("bindings entries must be records")
+		end
+		local nodeId = uiString(binding.nodeId, "bindings[" .. tostring(index) .. "].nodeId", false, UI_LIMITS.nodeId)
+		local property = uiString(binding.property, "bindings[" .. tostring(index) .. "].property", false, UI_LIMITS.nodeString)
+		local key = uiString(binding.key, "bindings[" .. tostring(index) .. "].key", false, UI_LIMITS.stateKey)
+		local nodeType = nodeTypes[nodeId]
+		if not nodeType then
+			uiError("binding references unknown node '" .. nodeId .. "'")
+		end
+		if property ~= "text" and property ~= "visible" and property ~= "value" then
+			uiError("binding.property must be text, visible, or value")
+		end
+		if not initialTypes[key] then
+			uiError("binding references unknown state key '" .. key .. "'")
+		end
+		local bindingKey = nodeId .. "\0" .. property
+		if bindingIds[bindingKey] then
+			uiError("duplicate binding for " .. nodeId .. "." .. property)
+		end
+		bindingIds[bindingKey] = true
+		if property == "text" and nodeType ~= "label" and nodeType ~= "button" then
+			uiError("text binding requires a label or button node")
+		end
+		if property == "value" and nodeType ~= "bar" and nodeType ~= "input" then
+			uiError("value binding requires a bar or input node")
+		end
+		if property == "visible" and initialTypes[key] ~= "boolean" then
+			uiError("visible binding " .. key .. " must use a boolean state")
+		end
+		if property == "value" and nodeType == "bar" and initialTypes[key] ~= "number" then
+			uiError("bar value binding " .. key .. " must use a number state")
+		end
+		cleanBindings[index] = { nodeId = nodeId, property = property, key = key }
+		if property == "visible" then
+			validatedVisibleBindings[nodeId] = true
+		end
+	end
+	for index = 1, interactionCount do
+		local nodeId = cleanInteractions[index].nodeId
+		if not isUiNodeStaticallyVisible(nodeId, visible, parents, validatedVisibleBindings) then
+			uiError("interaction target is statically invisible: " .. nodeId)
+		end
+	end
+
+	if type(spec.theme) == "table" then
+		local okTheme, themeJson = pcall(function()
+			return HttpService:JSONEncode(spec.theme)
+		end)
+		if not okTheme or #themeJson > 65536 then
+			uiError("theme is not a bounded JSON record")
+		end
+	end
+	local runtimeData = {
+		initialState = cleanState,
+		interactions = cleanInteractions,
+		bindings = cleanBindings,
+	}
+	local okJson, runtimeJson = pcall(function()
+		return HttpService:JSONEncode(runtimeData)
+	end)
+	if not okJson or #runtimeJson > UI_LIMITS.runtimeJson then
+		uiError("runtime data is not bounded JSON")
+	end
+	return {
+		documentId = documentId,
+		name = spec.name,
+		root = spec.root,
+		theme = spec.theme,
+		enabled = spec.enabled ~= false,
+		initialState = cleanState,
+		bindings = cleanBindings,
+		runtimeJson = runtimeJson,
+	}
+end
+
+local function findManagedUiGui(starter, documentId, name)
+	local managed
+	local count = 0
+	for _, child in ipairs(starter:GetChildren()) do
+		if child:IsA("ScreenGui") and child:GetAttribute("BuildKitUiDocumentId") == documentId then
+			managed = child
+			count += 1
+		end
+	end
+	if count > 1 then
+		uiError("multiple managed ScreenGuis use documentId '" .. documentId .. "'")
+	end
+	local named = starter:FindFirstChild(name)
+	if named then
+		if not named:IsA("ScreenGui") or named:GetAttribute("BuildKitUiDocumentId") ~= documentId then
+			uiError("StarterGui name collision for '" .. name .. "'; only the matching managed document may be replaced")
+		end
+		if managed and managed ~= named then
+			uiError("documentId '" .. documentId .. "' is duplicated in StarterGui")
+		end
+		managed = named
+	end
+	return managed
+end
+
+local function findManagedUiPreview(coreGui, documentId)
+	local managed
+	local count = 0
+	for _, child in ipairs(coreGui:GetChildren()) do
+		if child:IsA("ScreenGui") and child:GetAttribute("BuildKitUiPreview") == true and
+			child:GetAttribute("BuildKitUiDocumentId") == documentId then
+			managed = child
+			count += 1
+		end
+	end
+	if count > 1 then
+		uiError("multiple managed CoreGui previews use documentId '" .. documentId .. "'")
+	end
+	return managed
+end
+
+local function parentUiOrError(inst, parent, label)
+	local ok, result = pcall(function()
+		inst.Parent = parent
+	end)
+	if not ok or inst.Parent ~= parent then
+		uiError(label .. " install failed: " .. tostring(result))
+	end
+end
+
+local function applyUiBarValue(item, value)
+	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+		return
+	end
+	local n = math.clamp(value, 0, 1)
+	local fill = item:FindFirstChild("Fill")
+	if fill and fill:IsA("GuiObject") then
+		fill.Size = UDim2.new(n, 0, 1, 0)
+	end
+	local barLabel = item:FindFirstChild("BarLabel")
+	if barLabel and barLabel:IsA("TextLabel") then
+		local label = item:GetAttribute("BuildKitUiBarLabel")
+		if type(label) ~= "string" then
+			label = ""
+		end
+		if item:GetAttribute("BuildKitUiBarShowValue") == true then
+			barLabel.Text = (label ~= "" and (label .. "  ") or "") .. tostring(math.floor(n * 100)) .. "%"
+		else
+			barLabel.Text = label
+		end
+	end
+end
+
+local function applyUiBindings(gui, bindings, initialState)
+	local nodes = {}
+	for _, item in ipairs(gui:GetDescendants()) do
+		local id = item:GetAttribute("BuildKitUiNodeId")
+		if type(id) == "string" then
+			nodes[id] = item
+		end
+	end
+	for _, binding in ipairs(bindings or {}) do
+		local item = nodes[binding.nodeId]
+		local value = initialState[binding.key]
+		if item then
+			if binding.property == "visible" and item:IsA("GuiObject") then
+				item.Visible = value == true
+			elseif binding.property == "text" and (item:IsA("TextLabel") or item:IsA("TextButton")) then
+				item.Text = tostring(value)
+				local overlay = item:FindFirstChild("BuildKitUiButtonText")
+				if overlay and overlay:IsA("TextLabel") then
+					overlay.Text = item.Text
+				end
+			elseif binding.property == "value" then
+				if item:IsA("TextBox") then
+					item.Text = tostring(value)
+				elseif item:IsA("Frame") then
+					applyUiBarValue(item, value)
+				end
+			end
+		end
+	end
+end
+
+local function rollbackUiInstall(gui, preview, root)
+	if preview then
+		pcall(function() preview:Destroy() end)
+	end
+	if root then
+		pcall(function() root:Destroy() end)
+	end
+	if gui then
+		pcall(function() gui:Destroy() end)
+	end
+end
+
+local function detachUiOrError(inst, label)
+	if not inst then
+		return nil
+	end
+	local parent = inst.Parent
+	local ok, result = pcall(function()
+		inst.Parent = nil
+	end)
+	if not ok or inst.Parent ~= nil then
+		uiError(label .. " detach failed: " .. tostring(result))
+	end
+	return parent
+end
+
+local function restoreUiParent(inst, parent)
+	if inst and parent then
+		pcall(function()
+			inst.Parent = parent
+		end)
+	end
+end
+
+local function destroyUiBestEffort(inst, label, warnings)
+	if not inst then
+		return
+	end
+	local ok, result = pcall(function()
+		inst:Destroy()
+	end)
+	if not ok then
+		warnings[#warnings + 1] = label .. " cleanup failed: " .. tostring(result)
+	end
+end
+
+local function installUiDocument(doc)
+	local starter = game:GetService("StarterGui")
+	local coreGui = game:GetService("CoreGui")
+	local oldGui = findManagedUiGui(starter, doc.documentId, doc.name)
+	local oldPreview = findManagedUiPreview(coreGui, doc.documentId)
+	local previewName = doc.name .. "__preview"
+	local namedPreview = coreGui:FindFirstChild(previewName)
+	if namedPreview and namedPreview ~= oldPreview then
+		uiError("CoreGui preview name collision for '" .. previewName .. "'")
+	end
+
+	local newGui
+	local newPreview
+	local newRoot
+	local ok, result = pcall(function()
+		newGui = Instance.new("ScreenGui")
+		newGui.Name = doc.name
+		newGui.ResetOnSpawn = false
+		newGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		newGui.Enabled = doc.enabled
+		newGui.IgnoreGuiInset = doc.root.ignoreInset == true
+		newGui:SetAttribute("BuildKitUiDocumentId", doc.documentId)
+		newGui:SetAttribute("BuildKitUiManaged", true)
+		newGui:SetAttribute("BuildKitUiRuntime", "simulation")
+		newGui:SetAttribute("BuildKitUiCommerce", "none")
+
+		local theme = type(doc.theme) == "table" and gmerge(GUI_DEFAULT_THEME, doc.theme) or GUI_DEFAULT_THEME
+		newRoot = buildNode(doc.root, theme, nil)
+		if not newRoot then
+			uiError("root node could not be built")
+		end
+		newRoot.Parent = newGui
+
+		local data = Instance.new("StringValue")
+		data.Name = "BuildKitUiData"
+		data.Value = doc.runtimeJson
+		data.Parent = newGui
+
+		local runtime = Instance.new("LocalScript")
+		runtime.Name = "BuildKitUiRuntime"
+		runtime.Source = UI_RUNTIME_SOURCE
+		runtime.Parent = newGui
+
+		applyUiBindings(newGui, doc.bindings, doc.initialState)
+		newPreview = newGui:Clone()
+		if not newPreview then
+			uiError("CoreGui preview clone failed")
+		end
+		newPreview.Name = previewName
+		newPreview.Enabled = true
+		newPreview:SetAttribute("BuildKitUiPreview", true)
+		newPreview:SetAttribute("BuildKitUiDocumentId", doc.documentId)
+		newPreview:SetAttribute("BuildKitPreview", "ui:" .. doc.documentId)
+
+		parentUiOrError(newGui, starter, "StarterGui")
+		parentUiOrError(newPreview, coreGui, "CoreGui preview")
+	end)
+	if not ok then
+		rollbackUiInstall(newGui, newPreview, newRoot)
+		error(result, 0)
+	end
+
+	-- Commit point: both new instances are installed. Detach the old pair as one
+	-- transaction so a partial replacement can restore the previous roots.
+	local oldGuiParent = oldGui and oldGui.Parent
+	local oldPreviewParent = oldPreview and oldPreview.Parent
+	local detachedGui = false
+	local detachedPreview = false
+	local detachOk, detachResult = pcall(function()
+		if oldPreview then
+			detachedPreview = true
+			detachUiOrError(oldPreview, "previous CoreGui preview")
+		end
+		if oldGui then
+			detachedGui = true
+			detachUiOrError(oldGui, "previous StarterGui ScreenGui")
+		end
+	end)
+	if not detachOk then
+		if detachedGui then
+			restoreUiParent(oldGui, oldGuiParent)
+		end
+		if detachedPreview then
+			restoreUiParent(oldPreview, oldPreviewParent)
+		end
+		rollbackUiInstall(newGui, newPreview, newRoot)
+		error(detachResult, 0)
+	end
+
+	local cleanupWarnings = {}
+	destroyUiBestEffort(oldPreview, "previous CoreGui preview", cleanupWarnings)
+	destroyUiBestEffort(oldGui, "previous StarterGui ScreenGui", cleanupWarnings)
+	if #cleanupWarnings > 0 then
+		warn("[BuildKitUi] " .. table.concat(cleanupWarnings, "; "))
+	end
+	return {
+		name = doc.name,
+		documentId = doc.documentId,
+		instances = #newGui:GetDescendants(),
+		runtime = "simulation",
+		runtimeExplanation = "Client-only mock state simulation; no server commerce or datastore calls.",
+		cleanupWarning = #cleanupWarnings > 0 and table.concat(cleanupWarnings, "; ") or nil,
+	}
+end
+
+function handlers.publish_ui(spec)
+	if game:GetService("RunService"):IsRunning() then
+		error("Stop Play before publishing UI")
+	end
+	local doc = validateUiDocument(spec)
+	return recorded("BuildKit UI " .. doc.documentId, function()
+		return installUiDocument(doc)
+	end)
+end
+
 local function clearPreview(coreGui, name)
 	local n = 0
 	for _, ch in ipairs(coreGui:GetChildren()) do

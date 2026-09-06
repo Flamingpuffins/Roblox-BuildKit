@@ -112,17 +112,6 @@
   .panel.dragging, .panel.resizing { user-select:none; }
   .panel.dragging { opacity:.9; outline:1px solid var(--select); box-shadow:var(--float); z-index:20; }
 
-  .dock-slots { position:fixed; inset:0; display:none; pointer-events:none; z-index:15; }
-  .dock-slots.active { display:block; }
-  .dock-slot { position:absolute; box-sizing:border-box; border:1px dashed transparent; border-radius:var(--r-md); background:transparent; transition:.1s; }
-  .dock-slot::after { content:attr(data-label); position:absolute; inset:0; display:grid; place-items:center; color:var(--select); background:var(--select-dim); background-image:var(--studs); border-radius:var(--r-md); opacity:0; font-size:11px; letter-spacing:.04em; text-transform:uppercase; }
-  .dock-slot.active { border-color:var(--select-edge); }
-  .dock-slot.active::after { opacity:1; }
-  #dock-left { left:0; top:0; bottom:0; width:25%; }
-  #dock-right { right:0; top:0; bottom:0; width:25%; }
-  #dock-top { left:25%; right:25%; top:0; height:28%; }
-  #dock-bottom { left:25%; right:25%; bottom:0; height:28%; }
-
   #explorer { top:52px; left:var(--s2); bottom:var(--s2); width:238px; }
   #properties { top:52px; right:var(--s2); bottom:var(--s2); width:286px; }
   #generations { top:52px; right:302px; width:380px; max-height:520px; padding:var(--s2); font-size:12px; }
@@ -263,53 +252,34 @@
   #options-mirror { min-width:0; overflow-wrap:anywhere; }
   #mirror-max-parts-value { font-family:var(--mono); font-variant-numeric:tabular-nums; }
 
-  .dock-stack { position:fixed; box-sizing:border-box; z-index:4; display:flex; flex-direction:column; gap:0; overflow:hidden; background:var(--chrome); border:1px solid var(--seam); border-radius:var(--r-md); }
-  .dock-stack[hidden] { display:none !important; }
-  .dock-tabs { display:flex; min-height:26px; overflow:auto; border-bottom:1px solid var(--seam-soft); }
-  .dock-tabs[hidden] { display:none !important; }
-  .dock-tab { border:0; border-radius:0; background:transparent; color:var(--ink-3); white-space:nowrap; font-size:11px; letter-spacing:.03em; border-bottom:2px solid transparent; }
-  .dock-tab:hover { background:var(--control-hi); color:var(--ink-2); }
-  .dock-tab.active { color:var(--ink); background:transparent; border-bottom-color:var(--select); }
-  .dock-stack .panel { position:relative; inset:auto!important; flex:1 1 auto; width:auto!important; height:auto!important; min-width:0; min-height:0; border:0; border-radius:0; display:none; }
-  .dock-stack .panel.active { display:flex; }
-
-  .panel-title { display:flex; align-items:center; gap:6px; }
-  .panel-title-text { flex:1; }
-  .panel-close { flex:0 0 auto; margin-left:auto; padding:0 var(--s1); border:0; background:transparent; color:var(--ink-4); }
-  .panel-close:hover { color:var(--ink); background:transparent; }
-
-  .panel-resize { position:absolute; z-index:2; width:12px; height:12px; touch-action:none; }
-  .panel-resize[data-edge="e"] { right:0; top:0; bottom:0; width:8px; height:auto; cursor:ew-resize; }
-  .panel-resize[data-edge="w"] { left:0; top:0; bottom:0; width:8px; height:auto; cursor:ew-resize; }
-  .panel-resize[data-edge="n"] { top:0; left:0; right:0; width:auto; height:8px; cursor:ns-resize; }
-  .panel-resize[data-edge="s"] { bottom:0; left:0; right:0; width:auto; height:8px; cursor:ns-resize; }
-  .panel-resize[data-edge="se"] { right:-14px; bottom:-14px; width:28px; height:28px; cursor:nwse-resize; }
-  .panel-resize::after { content:""; position:absolute; inset:0; border:0; background:transparent; opacity:0; transition:background .08s, box-shadow .08s; }
-  .panel-resize[data-edge="se"]::after { inset:3px; border-right:2px solid var(--ink-4); border-bottom:2px solid var(--ink-4); opacity:.9; }
-  .dock-stack .panel-resize[data-edge="e"], .dock-stack .panel-resize[data-edge="w"] { top:0; bottom:0; height:auto; transform:none; }
-  .dock-stack .panel-resize[data-edge="n"], .dock-stack .panel-resize[data-edge="s"] { left:0; right:0; width:auto; transform:none; }
-  .panel-resize:hover, .panel-resize[data-resizing="true"] { background:var(--select-dim); }
-  .panel-resize:hover::after, .panel-resize[data-resizing="true"]::after { background:var(--select); opacity:1; }
-  .panel[data-resizing-edge="e"] { box-shadow:inset -2px 0 0 var(--select); }
-  .panel[data-resizing-edge="w"] { box-shadow:inset 2px 0 0 var(--select); }
-  .panel[data-resizing-edge="n"] { box-shadow:inset 0 2px 0 var(--select); }
-  .panel[data-resizing-edge="s"] { box-shadow:inset 0 -2px 0 var(--select); }
-  .panel[data-resizing-edge="se"] { box-shadow:inset -2px 0 0 var(--select), inset 0 -2px 0 var(--select); }
-  .dock-stack .panel-resize[data-edge="se"] { display:none; }
-  .dock-stack .panel-resize[data-edge="e"], .dock-stack .panel-resize[data-edge="w"], .dock-stack .panel-resize[data-edge="n"], .dock-stack .panel-resize[data-edge="s"] { display:block; }
-  .dock-stack[data-slot="left"] .panel-resize[data-edge="n"], .dock-stack[data-slot="left"] .panel-resize[data-edge="s"], .dock-stack[data-slot="left"] .panel-resize[data-edge="w"], .dock-stack[data-slot="right"] .panel-resize[data-edge="n"], .dock-stack[data-slot="right"] .panel-resize[data-edge="s"], .dock-stack[data-slot="right"] .panel-resize[data-edge="e"], .dock-stack[data-slot="top"] .panel-resize[data-edge="e"], .dock-stack[data-slot="top"] .panel-resize[data-edge="w"], .dock-stack[data-slot="top"] .panel-resize[data-edge="n"], .dock-stack[data-slot="bottom"] .panel-resize[data-edge="e"], .dock-stack[data-slot="bottom"] .panel-resize[data-edge="w"], .dock-stack[data-slot="bottom"] .panel-resize[data-edge="s"] { display:none; }
-  .dock-slot { z-index:1; }
-
   ::-webkit-scrollbar { width:9px; height:9px; }
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:var(--seam); border-radius:5px; border:2px solid transparent; background-clip:content-box; }
   ::-webkit-scrollbar-thumb:hover { background:var(--seam-strong); background-clip:content-box; }
 </style>
+<link rel="stylesheet" href="./panel-layout.css" />
+<link rel="stylesheet" href="./toolbar.css" />
 </head>
 <body>
 <div id="toolbar" aria-label="Stage editor toolbar">
+  <div class="brand-lockup"><span class="eyebrow">BUILDKIT / LIVE STAGE</span><strong id="mode-current" class="toolbar-title">Stage</strong></div>
   <div id="hud"><span id="dot" class="dot"></span><span id="hudtext">connecting...</span><span id="sync-time" class="sync-time">Last sync: never</span></div>
-  <a id="mode-switch" class="mode-switch" href="./stage.html?mirror=1">Open mirror</a>
+  <nav class="mode-actions" aria-label="Workbench navigation">
+    <details id="builder-menu" class="toolbar-menu">
+      <summary class="mode-button">Builder</summary>
+      <div class="toolbar-menu-popover">
+        <a id="mode-stage" class="mode-button active" data-mode-link aria-current="page" href="./stage.html">Stage</a>
+        <a id="mode-mirror" class="mode-button" data-mode-link href="./stage.html?mirror=1">Mirror</a>
+      </div>
+    </details>
+    <details id="hud-menu" class="toolbar-menu">
+      <summary class="mode-button">HUD</summary>
+      <div class="toolbar-menu-popover">
+        <a id="mode-connections" class="mode-button" data-mode-link href="./ui.html?mode=connections">Connections</a>
+        <a id="mode-ui" class="mode-button" data-mode-link href="./ui.html">Positioning</a>
+      </div>
+    </details>
+  </nav>
   <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
   <button id="redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">Redo</button>
   <button id="delete" title="Delete selection">Delete</button>
@@ -389,7 +359,7 @@
   <div class="panel-title">Properties</div>
   <div id="property-content"><div class="empty">Select an op or part.</div></div>
 </aside>
-<aside id="generations" aria-label="Library">
+<aside id="generations" class="panel" aria-label="Library">
   <div id="generations-title">Library</div>
   <div id="library-tabs" class="library-tabs" role="tablist" aria-label="Library sections">
     <button type="button" role="tab" data-library-tab="user">My Library</button>
@@ -465,10 +435,13 @@ import { previewCameraFit, previewPlacementDelta } from "./library-preview.js";
 import { deletePatchesForSelection } from "./stage-delete.js";
 import { detachRequestForNames, generatorNamesForSelection } from "./stage-bulk-detach.js";
 import { lockPatchesForSelection } from "./stage-lock.js";
+import { setupPanelLayout } from "./panel-layout.js";
+import { applyWorkbenchNavigation } from "./workbench-nav.js";
 import { scanStageIssues } from './seam-qa.js';
 
 const searchParams = new URLSearchParams(location.search);
 const mirrorMode = searchParams.get("mirror") === "1";
+const captureMode = searchParams.get("capture") === "1";
 const stageSession = searchParams.get("session") || "default";
 function stageRequestUrl(path) {
   const url = new URL(path, location.href);
@@ -488,13 +461,13 @@ if (mirrorMode) {
   document.getElementById("options-mirror")?.removeAttribute("hidden");
   document.getElementById("options-ground")?.removeAttribute("hidden");
   document.getElementById("mirror-copy")?.removeAttribute("hidden");
-  const mirrorLink = document.getElementById("mode-switch");
-  if (mirrorLink) {
-    mirrorLink.href = `./stage.html?session=${encodeURIComponent(stageSession)}`;
-    mirrorLink.textContent = "Stage editor";
-  }
-} else {
-  document.getElementById("mode-switch").href = `./stage.html?mirror=1&session=${encodeURIComponent(stageSession)}`;
+  document.querySelector(".brand-lockup .eyebrow").textContent = "BUILDKIT / LIVE MIRROR";
+  document.getElementById("mode-current").textContent = "Mirror";
+}
+applyWorkbenchNavigation(document, { mirrorMode, stageSession });
+if (captureMode) {
+  document.documentElement.classList.add("capture-mode");
+  document.body.classList.add("capture-mode");
 }
 
 const hudtext = document.getElementById("hudtext");
@@ -660,212 +633,25 @@ const legacyLayoutKey = "buildkit-stage-layout";
 const layoutPanelIds = mirrorMode ? ["explorer"] : ["explorer", "properties", "generations", "history"];
 if (!mirrorMode) layoutPanelIds.push("issues");
 const layoutPanels = layoutPanelIds.map((id) => document.getElementById(id));
-const dockSlots = [...document.querySelectorAll(".dock-slot")];
-const dockSlotNames = new Set(dockSlots.map((slot) => slot.dataset.slot));
-const dockContainer = document.getElementById("dock-slots");
-const docked = new Map();
-const layoutMin = { width: 170, height: 80 };
-
-function panelRect(panel) {
-  const rect = panel.getBoundingClientRect();
-  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-}
-
-function layoutDockSlots() {
-  const rects = dockTargetRects();
-  for (const slot of dockSlots) {
-    const rect = rects[slot.dataset.slot];
-    if (!rect) continue;
-    Object.assign(slot.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
-  }
-}
-
-function updateDockTargets(x, y) {
-  layoutDockSlots();
-  const rects = dockTargetRects();
-  let hit = null;
-  for (const slot of dockSlots) {
-    const rect = rects[slot.dataset.slot];
-    if (!rect) continue;
-    const active = x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height;
-    slot.classList.toggle("active", active);
-    if (active) hit = slot.dataset.slot;
-  }
-  return hit;
-}
-
-function clearDockTargets() { dockSlots.forEach((slot) => slot.classList.remove("active")); }
-
-// Real dock layout: one stack per slot; a stack's tab strip prevents overlap.
-const dockStacks = new Map();
-const dockActive = {};
-const dockDims = { left:238, right:286, top:180, bottom:180 };
-function dockIsOpen(slot) { return layoutPanels.some((panel) => docked.get(panel.id) === slot && panel.dataset.open !== "false"); }
-function dockTargetRects() {
-  const top = Math.ceil(document.getElementById("toolbar").getBoundingClientRect().bottom + 4), bottom = innerHeight - 8, dropping = dockContainer.classList.contains("active"), gap = dropping ? 4 : 0;
-  const maxSide = Math.floor((innerWidth - gap * 2) / 2);
-  const left = dockIsOpen("left") || dropping ? Math.min(Math.max(layoutMin.width, dockDims.left), maxSide) : 0;
-  const right = dockIsOpen("right") || dropping ? Math.min(Math.max(layoutMin.width, dockDims.right), maxSide) : 0;
-  const x = left ? left + gap : 0, rightEdge = right ? innerWidth - right - gap : innerWidth, width = Math.max(1, rightEdge - x), height = bottom - top;
-  const topHeight = Math.min(Math.max(96, dockDims.top), Math.floor((height - 16) / 2));
-  const bottomHeight = Math.min(Math.max(96, dockDims.bottom), Math.floor((height - 16) / 2));
-  return {
-    left:{left:0,top,width:left,height},
-    right:{left:innerWidth-right,top,width:right,height},
-    top:{left:x,top,width,height:topHeight},
-    bottom:{left:x,top:bottom-bottomHeight,width,height:bottomHeight},
-  };
-}
-function panelStyle(panel, rect) {
-  const maxWidth=Math.max(1,innerWidth-16), maxHeight=Math.max(1,innerHeight-16);
-  const minWidth=Math.min(layoutMin.width,maxWidth), minHeight=Math.min(layoutMin.height,maxHeight);
-  const width=Math.max(minWidth,Math.min(number(rect.width,238),maxWidth)), height=Math.max(minHeight,Math.min(number(rect.height,180),maxHeight));
-  const left=Math.max(8,Math.min(number(rect.left,8),Math.max(8,innerWidth-width-8))), top=Math.max(8,Math.min(number(rect.top,48),Math.max(8,innerHeight-height-8)));
-  Object.assign(panel.style,{left:`${left}px`,top:`${top}px`,width:`${width}px`,height:`${height}px`,right:"auto",bottom:"auto",maxHeight:"none"});
-}
-function saveLayout() {
-  try {
-    let previous = null;
-    if (mirrorMode) {
-      try { previous = JSON.parse(localStorage.getItem(layoutKey) || "null"); } catch {}
-    }
-    const previousPanels = previous?.panels && typeof previous.panels === "object" ? previous.panels : {};
-    const panels = Object.fromEntries(layoutPanels.map((panel) => {
-      const slot = docked.get(panel.id);
-      const visibleRect = slot ? panelRect(stack(slot).root) : panelRect(panel);
-      let remembered = null;
-      try { remembered = JSON.parse(panel.dataset.lastLayoutRect || "null"); } catch {}
-      const rect = visibleRect.width > 0 && visibleRect.height > 0 ? visibleRect : (remembered || { left: 8, top: 48, width: 238, height: 180 });
-      if (visibleRect.width > 0 && visibleRect.height > 0) panel.dataset.lastLayoutRect = JSON.stringify(rect);
-      return [panel.id, { ...rect, dock: slot || null, open: panel.dataset.open !== "false" }];
-    }));
-    if (mirrorMode) Object.assign(previousPanels, panels);
-    const active = mirrorMode ? { ...(previous?.active || {}), ...dockActive } : dockActive;
-    const dims = mirrorMode ? { ...(previous?.dims || {}), left: dockDims.left } : dockDims;
-    localStorage.setItem(layoutKey, JSON.stringify({ panels: mirrorMode ? previousPanels : panels, active, dims }));
-  } catch {}
-}
-function loadLayout() {
-  let saved;
-  try {
-    const raw = localStorage.getItem(layoutKey) || localStorage.getItem(legacyLayoutKey) || "null";
-    saved = JSON.parse(raw);
-  } catch { saved=null; }
-  for (const panel of layoutPanels) {
-    document.body.append(panel);
-    docked.delete(panel.id);
-    panel.removeAttribute("data-dock-slot");
-  }
-  for (const key of Object.keys(dockActive)) delete dockActive[key];
-  const panels=saved?.panels||saved||{}; Object.assign(dockActive,saved?.active||saved?.activeTabs||{}); Object.assign(dockDims,saved?.dims||saved?.dockSizes||{});
-  for(const panel of layoutPanels) { const state=panels[panel.id]; panel.dataset.open=state?.open===false?"false":"true"; if(state?.dock&&dockSlotNames.has(state.dock)){docked.set(panel.id,state.dock);panel.dataset.dockSlot=state.dock;} panelStyle(panel,state||panelRect(panel)); }
-  if (!saved) {
-    docked.set("explorer", "left");
-    docked.set("properties", "right");
-    document.getElementById("explorer").dataset.dockSlot = "left";
-    document.getElementById("properties").dataset.dockSlot = "right";
-  }
-  if (!mirrorMode && !panels.issues) {
-    docked.set("issues", "right");
-    document.getElementById("issues").dataset.dockSlot = "right";
-  }
-}
-function stack(slot) {
-  if(dockStacks.has(slot)) return dockStacks.get(slot);
-  const root=document.createElement("section"), tabs=document.createElement("div"); root.className="dock-stack"; root.dataset.slot=slot; tabs.className="dock-tabs"; root.append(tabs); document.body.append(root);
-  const value={root,tabs}; dockStacks.set(slot,value); return value;
-}
-function renderStack(slot) {
-  const value=stack(slot), panels=layoutPanels.filter(p=>docked.get(p.id)===slot&&p.dataset.open!=="false"); value.tabs.replaceChildren();
-  value.root.hidden=!panels.length; value.tabs.hidden=panels.length<2; value.tabs.setAttribute("aria-hidden",String(panels.length<2)); if(!panels.length)return;
-  const active=panels.find(p=>p.id===dockActive[slot])||panels[0]; dockActive[slot]=active.id;
-  panels.forEach(panel=>{panel.classList.toggle("active",panel===active);panel.style.display=panel===active?"flex":"none";const tab=document.createElement("button");tab.type="button";tab.className=`dock-tab${panel===active?" active":""}`;tab.textContent=panel.getAttribute("aria-label")||panel.id;tab.onclick=()=>{dockActive[slot]=panel.id;renderStack(slot);saveLayout();};value.tabs.append(tab);});
-}
-function applyDock(panel, slot) {
-  if(!slot){ const old=docked.get(panel.id); document.body.append(panel); docked.delete(panel.id); panel.removeAttribute("data-dock-slot"); panel.style.display=panel.dataset.open==="false"?"none":"flex"; if(old)renderStack(old); updateViewportLayout(); return; }
-  const value=stack(slot); value.root.append(panel); docked.set(panel.id,slot); panel.dataset.dockSlot=slot; panel.dataset.open="true"; dockActive[slot]=panel.id; renderStack(slot); updateViewportLayout();
-}
-function mountDockedPanels() {
-  for(const panel of layoutPanels)if(docked.has(panel.id))stack(docked.get(panel.id)).root.append(panel);
-  for(const slot of dockStacks.keys())renderStack(slot);
-  updatePanelMenu();
-  updateViewportLayout();
-}
-function updateViewportLayout() {
-  if (document.body.classList.contains("capture-mode")) {
-    for (const side of ["left", "right", "top", "bottom"]) document.documentElement.style.setProperty(`--canvas-${side}`, "0px");
-    renderer.setSize(innerWidth, innerHeight, false);
-    camera.aspect = innerWidth / innerHeight;
+const panelLayout = setupPanelLayout({
+  panels: layoutPanels,
+  toolbar: document.getElementById("toolbar"),
+  menu: document.getElementById("panel-menu-list"),
+  storageKey: layoutKey,
+  legacyStorageKey: legacyLayoutKey,
+  defaultDock: { explorer: "left", properties: "right", ...(mirrorMode ? {} : { issues: "right" }) },
+  dockSizes: { left: 238, right: 286, top: 180, bottom: 180 },
+  preserveUnlisted: mirrorMode,
+  onViewportChange: ({ left, top, right, bottom, width, height }) => {
+    renderer.domElement.style.width = `${width}px`;
+    renderer.domElement.style.height = `${height}px`;
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    return;
-  }
-  layoutDockSlots();
-  const rects = dockTargetRects();
-  for (const [slot, value] of dockStacks) {
-    const rect = rects[slot];
-    Object.assign(value.root.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
-    renderStack(slot);
-  }
-  const toolbar = document.getElementById("toolbar").getBoundingClientRect();
-  let left = 0, right = 0, top = toolbar.bottom + 4, bottom = 0;
-  for (const [slot, value] of dockStacks) if (!value.root.hidden) {
-    const rect = value.root.getBoundingClientRect();
-    if (slot === "left") left = Math.max(left, rect.right);
-    if (slot === "right") right = Math.max(right, innerWidth - rect.left);
-    if (slot === "top") top = Math.max(top, rect.bottom);
-    if (slot === "bottom") bottom = Math.max(bottom, innerHeight - rect.top);
-  }
-  const canvas = { left, right: innerWidth - right, top, bottom: innerHeight - bottom };
-  const canvasLeft = Math.max(0, canvas.left);
-  const canvasRight = Math.max(0, innerWidth - canvas.right);
-  const canvasTop = Math.max(0, canvas.top);
-  const canvasBottom = Math.max(0, innerHeight - canvas.bottom);
-  const width = Math.max(1, innerWidth - canvasLeft - canvasRight);
-  const height = Math.max(1, innerHeight - canvasTop - canvasBottom);
-  document.documentElement.style.setProperty("--canvas-left", `${canvasLeft}px`);
-  document.documentElement.style.setProperty("--canvas-right", `${canvasRight}px`);
-  document.documentElement.style.setProperty("--canvas-top", `${canvasTop}px`);
-  document.documentElement.style.setProperty("--canvas-bottom", `${canvasBottom}px`);
-  renderer.domElement.style.width = `${width}px`;
-  renderer.domElement.style.height = `${height}px`;
-  camera.aspect = width / height;
-  camera.updateProjectionMatrix();
-  renderer.setSize(width, height, false);
-}
-function setupPanelLayout() {
-  document.getElementById("generations").classList.add("panel");
-  loadLayout(); const menu=document.getElementById("panel-menu-list");
-  for(const panel of layoutPanels){const title=panel.querySelector(".panel-title,[id$='-title']");title?.classList.add("panel-title");const close=document.createElement("button");close.type="button";close.className="panel-close";close.textContent="×";close.title="Close panel";close.setAttribute("aria-label",`Close ${panel.getAttribute("aria-label")||panel.id}`);title?.append(close);close.onpointerdown=e=>e.stopPropagation();close.onclick=()=>{const rect=panelRect(panel);if(rect.width>0&&rect.height>0)panel.dataset.lastLayoutRect=JSON.stringify(rect);panel.dataset.open="false";panel.style.display="none";if(docked.has(panel.id))renderStack(docked.get(panel.id));updatePanelMenu();updateViewportLayout();saveLayout();};
-    for(const edge of ["n","e","s","w","se"]){const handle=document.createElement("span");handle.className="panel-resize";handle.dataset.edge=edge;panel.append(handle);handle.onpointerdown=e=>resizeStart(e,panel,edge);} title?.addEventListener("pointerdown",e=>dragStart(e,panel));
-    const item=document.createElement("label"), input=document.createElement("input");input.type="checkbox";input.checked=panel.dataset.open!=="false";item.append(input,` ${panel.getAttribute("aria-label")||panel.id}`);input.onchange=()=>{panel.dataset.open=input.checked?"true":"false";panel.style.display=input.checked?"flex":"none";if(docked.has(panel.id))renderStack(docked.get(panel.id));updateViewportLayout();saveLayout();};menu.append(item);
-  }
-  mountDockedPanels();
-}
-function updatePanelMenu(){document.querySelectorAll("#panel-menu-list input").forEach(input=>{const label=input.parentElement;const name=label.textContent.trim();const panel=layoutPanels.find(p=>(p.getAttribute("aria-label")||p.id)===name);if(panel)input.checked=panel.dataset.open!=="false";});}
-function dragStart(event,panel){
-  if(event.button!==0||event.target.closest("button"))return;
-  event.preventDefault();event.stopPropagation();
-  const dragTarget=event.currentTarget, start=panelRect(panel), sx=event.clientX, sy=event.clientY;
-  applyDock(panel,null);panelStyle(panel,start);dockContainer.classList.add("active");dockContainer.setAttribute("aria-hidden","false");
-  try{dragTarget?.setPointerCapture?.(event.pointerId);}catch{}
-  const move=e=>{const width=panel.offsetWidth,height=panel.offsetHeight;panelStyle(panel,{left:Math.max(8,Math.min(start.left+e.clientX-sx,innerWidth-width-8)),top:Math.max(8,Math.min(start.top+e.clientY-sy,innerHeight-height-8)),width,height});updateDockTargets(e.clientX,e.clientY);updateViewportLayout();};
-  let ended=false;
-  const end=(e,cancelled=false)=>{if(ended)return;ended=true;const target=!cancelled&&e?updateDockTargets(e.clientX,e.clientY):null;if(target)applyDock(panel,target);clearDockTargets();dockContainer.classList.remove("active");dockContainer.setAttribute("aria-hidden","true");document.removeEventListener("pointermove",move);document.removeEventListener("pointerup",end);document.removeEventListener("pointercancel",cancel);try{dragTarget?.releasePointerCapture?.(event.pointerId);}catch{};saveLayout();updateViewportLayout();};
-  const cancel=()=>end(null,true);
-  document.addEventListener("pointermove",move);document.addEventListener("pointerup",end);document.addEventListener("pointercancel",cancel);
-}
-function resizeStart(event,panel,edge){
-  if(event.button!==0)return;
-  event.preventDefault();event.stopPropagation();
-  const dragTarget=event.currentTarget, slot=docked.get(panel.id), target=slot?stack(slot).root:panel, start=panelRect(target), sx=event.clientX, sy=event.clientY;
-  dragTarget.dataset.resizing="true";
-  panel.dataset.resizingEdge=edge;
-  try{dragTarget?.setPointerCapture?.(event.pointerId);}catch{}
-  const move=e=>{let {left,top,width,height}=start,dx=e.clientX-sx,dy=e.clientY-sy;const maxWidth=Math.max(1,innerWidth-16),maxHeight=Math.max(1,innerHeight-16),minWidth=Math.min(layoutMin.width,maxWidth),minHeight=Math.min(layoutMin.height,maxHeight);if(edge==="e"||edge==="w"||edge==="se")width=Math.min(maxWidth,Math.max(minWidth,start.width+(edge==="w"?-dx:dx)));if(edge==="n"||edge==="s"||edge==="se")height=Math.min(maxHeight,Math.max(minHeight,start.height+(edge==="n"?-dy:dy)));if(edge==="w")left=start.left+start.width-width;if(edge==="n")top=start.top+start.height-height;if(slot){if(slot==="left"||slot==="right")dockDims[slot]=width;else if(slot==="top"||slot==="bottom")dockDims[slot]=height;}else panelStyle(panel,{left,top,width,height});updateViewportLayout();};
-  const end=()=>{dragTarget.removeAttribute("data-resizing");delete panel.dataset.resizingEdge;document.removeEventListener("pointermove",move);document.removeEventListener("pointerup",end);document.removeEventListener("pointercancel",end);try{dragTarget?.releasePointerCapture?.(event.pointerId);}catch{};saveLayout();};
-  document.addEventListener("pointermove",move);document.addEventListener("pointerup",end);document.addEventListener("pointercancel",end);
-}
-setupPanelLayout();
+    renderer.setSize(width, height, false);
+    for (const [name, value] of Object.entries({ left, top, right, bottom })) document.documentElement.style.setProperty(`--canvas-${name}`, `${value}px`);
+  },
+});
+function updateViewportLayout() { panelLayout.update(); }
 document.querySelectorAll(".panel-close").forEach((button) => { button.textContent = "\u00d7"; });
 if (smartSelectInput) {
   smartSelectInput.checked = smartSelectEnabled;
@@ -890,17 +676,6 @@ document.addEventListener("pointerdown", (event) => {
     optionsButton?.setAttribute("aria-expanded", "false");
   }
 });
-addEventListener("storage", (event) => {
-  if (event.key !== layoutKey || !event.newValue || dockContainer.classList.contains("active")) return;
-  loadLayout();
-  mountDockedPanels();
-});
-addEventListener("resize", () => {
-  layoutPanels.filter((panel) => !panel.dataset.dockSlot).forEach((panel) => panelStyle(panel, panelRect(panel)));
-  updateViewportLayout();
-  saveLayout();
-});
-
 function setStatus(message, kind = "") {
   status.textContent = message;
   status.className = `status${kind ? ` ${kind}` : ""}`;

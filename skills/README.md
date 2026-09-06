@@ -5,6 +5,18 @@ Skills for any AI agent, packaged to pair with the
 
 ## What's here
 
+The existing `roblox-building` and `roblox-gui` folders cover BuildKit building
+and UI workflows. Additional focused skills:
+
+| Skill | Use for |
+|-------|---------|
+| `buildkit-ui-design` | UI hierarchy, responsive layout, interaction states, and Workbench visual review |
+| `buildkit-studio-mcp` | Live tool discovery, place targeting, Stage/Studio boundaries, and verification |
+| `buildkit-tooling` | Portable checkout setup, source-of-truth and script-sync workflows, React-Lua integration |
+
+Copy the individual skill folder, including its license, into your agent's skill directory.
+No skill depends on a particular checkout path or a globally installed sibling skill.
+
 | Skill | Use for |
 |-------|---------|
 | `roblox-building` | Build/improve structures, interiors, props, whole scenes — drives the generator-file build loop, the browser stage/mirror editor, and the BuildKit capture loop |

@@ -7,6 +7,7 @@
 !/.github/
 !/.github/**
 !/LICENSE
+!/README.md
 !/CONTRIBUTING.md
 
 !/vitest.config.ts
@@ -24,7 +25,8 @@
 !/scripts/
 !/scripts/**
 !/generators/
-!/generators/**
+/generators/*
+!/generators/README.md
 !/viewer/
 !/viewer/**
 /viewer/scene.json
@@ -52,3 +54,37 @@ dist/
 # Local test suite. Already covered by the root whitelist; kept explicit so adding a new
 # root exception cannot accidentally expose test fixtures.
 /tests/
+
+# Machine-local tools and disposable output, including nested project folders.
+.playwright-mcp/
+.playwright-cli/
+.opencode/
+.buildkit/
+node_modules/
+test-results/
+playwright-report/
+coverage/
+.env
+.env.*
+!.env.example
+
+# Personal scenes, UI documents, and exports stay local, even inside source folders.
+*.bkstage
+*.rbxl
+*.rbxlx
+*.rbxm
+drafts/
+output/
+exports/
+ui-library/
+ui-workbench/
+ui-export-settings.json
+# Local credential copies are never distributable configuration.
+**/.buildkit/**
+*.key
+*.pem
+config.json
+credentials.json
+secrets.json
+# Viewer JSON files are local scene/UI data, not the application source.
+/viewer/**/*.json

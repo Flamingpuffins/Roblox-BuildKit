@@ -2,7 +2,7 @@
 // plugin receives, and it deliberately never throws — an unknown theme silently falls
 // back to noir. That makes the fallback behaviour worth pinning down explicitly.
 import { describe, it, expect } from "vitest";
-import { normalizeGuiSpec, guiNode, THEME_PRESETS, THEME_NAMES } from "../src/gui.js";
+import { normalizeGuiSpec, guiNode, THEME_PRESETS, THEME_NAMES, UI_FONT_NAMES } from "../src/gui.js";
 
 const root = { type: "panel" as const };
 
@@ -27,6 +27,46 @@ describe("guiNode schema", () => {
     expect(() =>
       guiNode.parse({ type: "panel", children: [{ type: "panel", children: [{ type: "hologram" }] }] })
     ).toThrow();
+  });
+
+  it("accepts the canonical node font set and rejects names outside it", () => {
+    expect(UI_FONT_NAMES).toContain("GothamBlack");
+    expect(UI_FONT_NAMES).toContain("RobotoMono");
+    expect(guiNode.parse({ type: "label", text: "mono", font: "RobotoMono" })).toMatchObject({ font: "RobotoMono" });
+    expect(() => guiNode.parse({ type: "label", font: "Montserrat" })).toThrow();
+    expect(() => guiNode.parse({ type: "label", font: "" })).toThrow();
+  });
+
+  it("accepts the two-stop whole-node gradient contract and gates unsupported targets", () => {
+    const gradient = { colors: [[12, 34, 56], [210, 220, 230]], rotation: 270 };
+    expect(guiNode.parse({ type: "label", gradient })).toMatchObject({ gradient });
+    expect(guiNode.parse({ type: "button", gradient: false })).toMatchObject({ gradient: false });
+    expect(() => guiNode.parse({ type: "input", gradient })).toThrow(/supported only/);
+    expect(() => guiNode.parse({ type: "panel", scroll: true, gradient })).toThrow(/supported only/);
+    expect(() => guiNode.parse({ type: "button", gradient: { colors: [[0, 0, 0]], rotation: 0 } })).toThrow();
+    expect(() => guiNode.parse({ type: "button", gradient: { colors: [[0, 0, 0], [255, 255, 255]], rotation: 361 } })).toThrow();
+  });
+
+  it("keeps legacy node RGB overrides permissive while gradients stay strict", () => {
+    expect(guiNode.parse({ type: "label", color: [12.5, 34.25, 56.75] })).toMatchObject({ color: [12.5, 34.25, 56.75] });
+    expect(() => guiNode.parse({
+      type: "label",
+      gradient: { colors: [[12.5, 34, 56], [210, 220, 230]], rotation: 90 },
+    })).toThrow();
+  });
+
+  it("accepts manualLayout only on flow containers", () => {
+    expect(guiNode.parse({ type: "panel", fill: "vertical", title: "Stats", manualLayout: true })).toMatchObject({ manualLayout: true });
+    expect(guiNode.parse({ type: "grid", cellSize: "40,40", manualLayout: false })).toMatchObject({ manualLayout: false });
+    expect(() => guiNode.parse({ type: "label", manualLayout: true })).toThrow(/manualLayout/);
+    expect(() => guiNode.parse({ type: "button", manualLayout: false })).toThrow(/manualLayout/);
+  });
+
+  it("restricts alignment and padding to the approved ranges", () => {
+    expect(guiNode.parse({ type: "input", align: "center", padding: 1_000 })).toMatchObject({ align: "center", padding: 1_000 });
+    expect(() => guiNode.parse({ type: "label", align: "justify" })).toThrow(/align/);
+    expect(() => guiNode.parse({ type: "panel", padding: -1 })).toThrow(/padding/);
+    expect(() => guiNode.parse({ type: "panel", gap: 1_001 })).toThrow(/gap/);
   });
 
   it("keeps unknown props via passthrough (the plugin may understand more than we model)", () => {

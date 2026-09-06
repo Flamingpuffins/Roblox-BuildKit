@@ -16,12 +16,15 @@ of raw Studio commands.
   angles, then apply verified changes to Studio.
 - **Repeatable and portable.** Deterministic placement seeds, scoped reads, atomic edits, history,
   and portable setup keep large scenes manageable.
+- **Create interactive UI.** Design HUDs and menus in the browser UI Creator, connect
+  interactions, test preview state, and export portable JSON or React-Lua source.
 
 Windows tooling for building Roblox scenes with an AI agent. The repository contains:
 
 - a TypeScript MCP server;
 - a Roblox Studio plugin;
 - a browser Stage editor and read-only Studio Mirror;
+- a browser UI Creator with Connections, Positioning, and a personal UI/image library;
 - generator files, reusable library presets, and agent skills.
 
 ## Requirements
@@ -65,7 +68,7 @@ either order and reconnect automatically.
 ```text
 Agent --stdio--> MCP server --HTTP long-poll--> BuildKitPlugin --edits--> Studio
                          |
-                         +--SSE/HTTP--> browser Stage and Mirror
+                         +--SSE/HTTP--> browser Stage, Mirror, and UI Creator
 ```
 
 The bridge listens on `127.0.0.1:44760`; the browser viewer listens on
@@ -80,9 +83,9 @@ starts the server process itself.
 
 Open <http://localhost:8642/stage.html> while the MCP server is running.
 
-The colored dot at the upper left shows the connection state. The toolbar also shows
-the last successful sync time and a prominent link for switching between **Stage** and
-**Mirror**.
+The colored dot at the upper left shows the connection state. Use **Builder** to
+switch between **Stage** and **Mirror**, or **HUD** for UI **Connections** and
+**Positioning**. Options shows the last successful sync time.
 
 ### Stage
 
@@ -233,7 +236,7 @@ committed.
 
 ### Mirror
 
-Click **Open mirror**, or open <http://localhost:8642/stage.html?mirror=1>. Mirror is a
+Choose **Builder > Mirror**, or open <http://localhost:8642/stage.html?mirror=1>. Mirror is a
 read-only reflection of the live Studio place and exposes only its hierarchy Explorer.
 Camera and selection controls are the same as Stage, but Mirror intentionally has no
 Properties, Library, History, transform gizmos, or preview/edit toggle. Use Studio or
@@ -249,6 +252,64 @@ limit (1–20000); higher limits may reduce responsiveness. Changes are saved in
 take effect on the next normal Mirror sync. If an options request reports a stale plugin,
 restart Studio. When autosync is paused, changing the limit refreshes only the current snapshot.
 Use **Options → Force sync** to request an immediate refresh.
+
+## UI Creator
+
+Open [UI Creator](http://localhost:8642/ui.html) while BuildKit is running, or choose
+**HUD** in the browser toolbar. The URL uses the default viewer port; substitute
+your `BUILDKIT_VIEWER_PORT` if configured. UI Creator is independent of the 3D Stage:
+editing a UI document does not change your staged models or publish to Studio.
+
+### Design, connect, and try
+
+1. Start with **New UI**, load a saved document, or import portable JSON from the
+   **Library**. Save the current document before replacing it.
+2. Use **Connections** to organize panels and connect their interactions. Select
+   nodes in Explorer and use **Edit** and the inspector to adjust layout, text,
+   colors, gradients, images, and layers. Supported nodes include panels, labels,
+   buttons, bars, lists, grids, icons, inputs, dividers, and spacers.
+3. Use **Try** to exercise buttons and inputs. Interactions update preview state
+   with set, increment, and toggle actions; bindings drive supported text, value,
+   and visibility properties. **Reset preview** restores the starting state.
+4. Use **Positioning** and **Import from Connections** to arrange starting panels
+   at their in-game positions without duplicating or deleting the underlying UI.
+   Review narrow and wide layouts, scroll overflow, and long text before publishing.
+
+The **Data** menu exposes the document and preview state for direct editing.
+Undo/redo and History support iteration; server revision checks prevent stale
+edits from silently overwriting newer work. Preview state is a simulation, not
+authoritative Roblox inventory, currency, purchases, or player data.
+
+### Save and export
+
+The Library provides **My Library**, **AI Library**, **Recent**, categories, and
+an **Images** collection. Save reusable UIs locally or export selected work:
+
+- **Portable JSON** preserves the supported editable document for reimport.
+- **React-Lua** exports source for the supported UI, including a controlled view,
+  a demo state wrapper, and an optional mount/unmount example. Review diagnostics
+  and integrate React/ReactRoblox through your project's existing package layout.
+  Export does not install dependencies or import arbitrary React source back into
+  the editor. The selected default export format is saved separately from upload
+  credentials and does not change how **Send to Studio** publishes.
+
+### Send to Studio
+
+With the BuildKit plugin connected to the intended place, **Send to Studio**
+publishes native Roblox UI and supported runtime interactions. It is an explicit
+live-place change, separate from exporting React-Lua. Image publication needs
+usable Roblox assets; configure the Open Cloud key and creator in **Settings**
+when uploading local images, and check asset availability/moderation results.
+Never assume a local image preview means the image is ready in Roblox.
+
+Test the published UI in Studio Play mode, including input, respawn, and actual
+game-state integration. Browser preview does not prove engine rendering parity
+or replace server-side validation of gameplay actions.
+
+Agents use `rbx_list_tools({query:"UI"})`, then
+`rbx_enable_tools({names:["rbx_ui"]})`. The live `rbx_ui` schema covers document
+state, guarded edits, rendering, library/image operations, JSON/React export,
+settings, and native publication. Read the current revision before mutations.
 
 ## Main tools
 
@@ -322,6 +383,16 @@ The plugin Settings panel stores accepted server configuration in
 keys are never written into a place file. Creator ID and local generation endpoints are
 user settings and have no machine-specific account defaults.
 
+UI documents and the UI library default to user-local storage under that config
+directory. `BUILDKIT_UI_DIR` can relocate the UI workspace. Keys are not included
+in UI exports, and settings reads report whether a key is set rather than its value.
+
+Personal generators, library/spec data, drafts, exports, and local tooling artifacts
+are ignored by Git. A fresh checkout contains no personal generator scenes. Keep
+private UI exports in those local data folders; deliberately share only the selected
+export. Git ignore rules do not protect a ZIP of the entire working directory or
+remove content from earlier commits.
+
 Set `BRIDGE_TOKEN` or `bridgeToken` in the config file to require the same token at the
 plugin boundary. The bridge remains localhost-only, but without a token any local process
 can call it.
@@ -330,6 +401,25 @@ The optional `rbx_gen_mesh` tool is registered only when
 `pipeline/gen_to_roblox.py` exists. That local pipeline requires ComfyUI, Hunyuan3D,
 Blender, Roblox Open Cloud credentials, and its own environment configuration. Normal
 clones do not include it and otherwise run unchanged.
+
+## Agent skills
+
+Copy an individual folder from [skills/](skills/), including its license when
+present, into your agent's configured skill directory. The skills use live BuildKit
+tool discovery and do not require a personal checkout path.
+
+| Skill | Focus |
+|---|---|
+| `roblox-building` | Generator/Stage building, scoped Studio edits, geometry and traversal QA. |
+| `roblox-gui` | UI Workbench documents and export/publication, plus native Roblox GUI reference. |
+| `buildkit-ui-design` | Visual hierarchy, responsive layout, interaction states, and preview review. |
+| `buildkit-studio-mcp` | Tool discovery, place targeting, Stage/Studio boundaries, and readback. |
+| `buildkit-tooling` | Portable setup, file/Studio source of truth, script sync, and React-Lua integration. |
+| `roblox-extreme-quality` | Reference-driven, specification-based visual iteration. |
+| `roblox-build-subagents` | Isolated Stage workers, library handoff, and coordinator-only integration. |
+
+The building and GUI skills are updated in place; the three `buildkit-*` skills
+are additional focused workflows, not replacement copies of those skills.
 
 ## Development
 

@@ -33,6 +33,7 @@ export class StageRenderer {
   private browser?: Promise<Browser>;
   private acquireTail: Promise<void> = Promise.resolve();
   private closed = false;
+  private closePromise?: Promise<void>;
 
   constructor(options: StageRendererOptions = {}) {
     this.viewerUrl = options.viewerUrl ?? "http://localhost:8642/stage.html";
@@ -56,25 +57,30 @@ export class StageRenderer {
     } finally {
       entry.busy = false;
       entry.lastUsed = Date.now();
-      entry.idleTimer = setTimeout(() => void this.closeIdle(session, entry), this.idleTimeoutMs);
-      entry.idleTimer.unref?.();
+      if (!this.closed) {
+        entry.idleTimer = setTimeout(() => void this.closeIdle(session, entry), this.idleTimeoutMs);
+        entry.idleTimer.unref?.();
+      }
     }
   }
 
   async cleanupIdle(now = Date.now()): Promise<void> {
+    if (this.closed) return;
     await Promise.all([...this.sessions].map(async ([session, entry]) => {
       if (!entry.busy && now - entry.lastUsed >= this.idleTimeoutMs) await this.closeIdle(session, entry);
     }));
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
     const entries = [...this.sessions.values()];
     this.sessions.clear();
     for (const entry of entries) clearTimeout(entry.idleTimer);
-    await Promise.all(entries.map(({ page }) => page.close().catch(() => {})));
-    if (this.browser) await (await this.browser).close();
+    const pages = Promise.all(entries.map(({ page }) => page.close().catch(() => {})));
+    const browser = this.browser?.then((value) => value.close()).catch(() => {}) ?? Promise.resolve();
+    this.closePromise = Promise.all([this.acquireTail.catch(() => {}), pages, browser]).then(() => undefined);
+    return this.closePromise;
   }
 
   private async acquire(session: string): Promise<SessionPage> {
@@ -98,10 +104,16 @@ export class StageRenderer {
           .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
         if (!idle) throw new Error(`stage renderer is at its ${this.maxPages}-page limit`);
         await this.closeIdle(idle[0], idle[1]);
+        if (this.closed) throw new Error("stage renderer is closed");
       }
 
-      this.browser ??= this.launch({ headless: true });
+      if (this.closed) throw new Error("stage renderer is closed");
+      this.browser ??= this.launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
       const page = await (await this.browser).newPage();
+      if (this.closed) {
+        await page.close().catch(() => {});
+        throw new Error("stage renderer is closed");
+      }
       const entry: SessionPage = { page, busy: true, lastUsed: Date.now() };
       this.sessions.set(session, entry);
       return entry;

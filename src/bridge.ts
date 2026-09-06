@@ -40,8 +40,12 @@ export class Bridge {
   private queue: Cmd[] = [];
   private waiters: Waiter[] = [];
   private pending = new Map<string, Pending>();
+  private remoteRequests = new Set<http.ClientRequest>();
   private seq = 0;
   private server?: http.Server;
+  private listenCandidate?: http.Server;
+  private listenCancel?: () => void;
+  private listenPromise?: Promise<void>;
   private activePlace: string | null = null;
   private places = new Map<string, number>(); // edit place name -> last poll time
   private runtimePlaces = new Map<string, number>(); // play-mode harness place -> last poll
@@ -52,6 +56,9 @@ export class Bridge {
   private port = 44760;
   private clientPlaces: string[] = [];
   private clientRuntimePlaces: string[] = [];
+  private configUpdateTail: Promise<boolean> = Promise.resolve(true);
+  private lifecycle = 0;
+  private stopping = false;
   private mirrorHandler?: MirrorHandler;
   // Settings pushed from the Studio plugin's BuildKit Settings panel (Open Cloud key,
   // Creator ID, ComfyUI URL, Hunyuan endpoint, build-mode toggles). Held in memory so
@@ -66,19 +73,24 @@ export class Bridge {
   private token = "";
 
   async start(port: number, tokenOverride?: string): Promise<void> {
+    const lifecycle = ++this.lifecycle;
+    this.stopping = false;
     this.port = port;
     this.config = await loadConfig(); // seed creds from the user-local config file
+    if (!this.isCurrent(lifecycle)) return;
     this.token = tokenOverride || process.env.BRIDGE_TOKEN || (typeof this.config.bridgeToken === "string" ? this.config.bridgeToken : "");
     if (this.token) console.error("[buildkit] bridge token required (env BRIDGE_TOKEN or config bridgeToken)");
     try {
-      await this.listen(port);
+      await this.listen(port, lifecycle);
+      if (!this.isCurrent(lifecycle)) return;
       this.mode = "owner";
     } catch (e: any) {
+      if (!this.isCurrent(lifecycle)) return;
       if (e && e.code === "EADDRINUSE") {
         // Another buildkit already owns the bridge. Forward to it instead of dying.
         this.mode = "client";
         console.error(`[buildkit] port ${port} already owned; running as shared-bridge client`);
-        await this.seedPlaces();
+        await this.seedPlaces(lifecycle);
       } else {
         throw e;
       }
@@ -86,28 +98,58 @@ export class Bridge {
   }
 
   // Bind the HTTP server. Rejects with EADDRINUSE when the port is already taken.
-  private listen(port: number): Promise<void> {
-    return new Promise((resolve, reject) => {
+  private listen(port: number, lifecycle = this.lifecycle): Promise<void> {
+    if (!this.isCurrent(lifecycle)) return Promise.resolve();
+    const listenPromise = new Promise<void>((resolve, reject) => {
       const server = http.createServer((req, res) => this.onRequest(req, res));
+      this.listenCandidate = server;
       server.requestTimeout = 0; // we hold /poll and /submit open far longer than the default
-      const onErr = (e: Error) => reject(e);
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        if (this.listenCandidate === server) this.listenCandidate = undefined;
+        if (this.listenCancel) this.listenCancel = undefined;
+        if (error) reject(error);
+        else resolve();
+      };
+      const onErr = (e: Error) => finish(e);
+      this.listenCancel = () => {
+        try { server.close(); } catch { /* listen may already have failed */ }
+        finish(new Error("bridge is stopping"));
+      };
       server.on("error", onErr);
       server.listen(port, "127.0.0.1", () => {
         server.removeListener("error", onErr);
+        if (!this.isCurrent(lifecycle)) {
+          try { server.close(() => finish(new Error("bridge is stopping"))); }
+          catch { finish(new Error("bridge is stopping")); }
+          return;
+        }
         // Keep a permanent error listener so a post-bind socket error is logged, not thrown as
         // an uncaught exception that would kill the whole MCP process.
         server.on("error", (e) => console.error("[buildkit] bridge server error:", e));
         this.server = server;
+        this.listenCandidate = undefined;
         console.error(`[buildkit] bridge listening on http://127.0.0.1:${port}`);
-        resolve();
+        finish();
       });
     });
+    let tracked!: Promise<void>;
+    tracked = listenPromise.then(
+      () => { if (this.listenPromise === tracked) this.listenPromise = undefined; },
+      (error) => { if (this.listenPromise === tracked) this.listenPromise = undefined; throw error; },
+    );
+    this.listenPromise = tracked;
+    return tracked;
   }
 
   // Release the bridge port and fail any in-flight commands. Mainly for tests (so a suite
   // doesn't leak listeners between cases) and for a clean shutdown; in normal operation the
   // process just exits, which frees the port anyway. Safe to call when not the owner.
   async stop(): Promise<void> {
+    this.stopping = true;
+    ++this.lifecycle; // invalidate a start/listen that is still awaiting an async step
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
       p.reject(new Error("bridge stopped"));
@@ -115,10 +157,36 @@ export class Bridge {
     }
     for (const w of this.waiters.splice(0)) w.fn(null);
     this.queue = []; // never dispatch queued-but-abandoned commands after shutdown
+    for (const request of this.remoteRequests) request.destroy(new Error("bridge stopped"));
+    this.remoteRequests.clear();
+
+    this.listenCancel?.();
+    const listenPromise = this.listenPromise;
+    await listenPromise?.catch(() => {});
+
     const server = this.server;
     this.server = undefined;
-    if (!server) return;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const closeServer = !server || !server.listening ? Promise.resolve() : (async () => {
+      // Let an already accepted /config request finish its serialized durable
+      // write before stopping the listener. New requests are rejected above.
+      await this.configUpdateTail.catch(() => {});
+      let closed = false;
+      const done = new Promise<void>((resolve) => {
+        try { server.close(() => { closed = true; resolve(); }); }
+        catch { closed = true; resolve(); }
+      });
+      if (!closed) {
+        for (const close of [server.closeAllConnections?.bind(server), server.closeIdleConnections?.bind(server)]) {
+          try { close?.(); } catch { /* best effort */ }
+        }
+      }
+      await done;
+    })();
+    await Promise.allSettled([closeServer, this.configUpdateTail]);
+  }
+
+  private isCurrent(lifecycle: number): boolean {
+    return !this.stopping && lifecycle === this.lifecycle;
   }
 
   setActivePlace(place: string | null) {
@@ -138,29 +206,66 @@ export class Bridge {
   // Keys the plugin's Settings panel may push. Whitelist so a rogue caller can't
   // spray arbitrary junk into the config object (and so nothing beyond the known
   // settings survives a save).
-  private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "comfyUrl", "hunyuanUrl", "bridgeToken"];
+  private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken"];
   // Merge a /config push into the in-memory config and persist to the local file.
   // Skip empty-string values so a blank panel field never WIPES a saved secret
   // (the plugin pushes openCloudKey:"" when the panel box is empty). Unknown keys
   // are dropped. Resolves false when the save fails so the caller can surface it.
-  private async applyConfig(incoming: Record<string, unknown>): Promise<boolean> {
+  private async applyConfigNow(incoming: Record<string, unknown>): Promise<boolean> {
+    const next = { ...this.config };
     let changed = false;
     for (const [k, v] of Object.entries(incoming)) {
       if (!Bridge.CONFIG_KEYS.includes(k)) continue;
       if (v === "" || v == null) continue;
-      if (this.config[k] !== v) {
-        this.config[k] = v;
+      if (next[k] !== v) {
+        next[k] = v;
         changed = true;
       }
     }
     if (!changed) return true; // nothing new to persist — don't churn the file
     try {
-      await saveConfig(this.config);
+      await saveConfig(next);
+      Object.assign(this.config, next);
       return true;
-    } catch (e) {
-      console.error("[buildkit] config save failed:", e);
+    } catch {
+      // Never log persistence errors with config values attached.
+      console.error("[buildkit] config save failed");
       return false;
     }
+  }
+
+  private queueConfigUpdate(work: () => Promise<boolean>): Promise<boolean> {
+    const run = () => {
+      if (this.stopping) throw new Error("bridge is stopping");
+      return work();
+    };
+    const result = this.configUpdateTail.then(run, run);
+    this.configUpdateTail = result.then(() => true, () => true);
+    return result;
+  }
+
+  private applyConfig(incoming: Record<string, unknown>): Promise<boolean> {
+    return this.queueConfigUpdate(() => this.applyConfigNow(incoming));
+  }
+
+  // Public settings path used by MCP/UI services. A client bridge forwards to the
+  // owner so its local cache and the plugin's /config source of truth stay aligned.
+  async persistConfig(incoming: Record<string, unknown>): Promise<boolean> {
+    if (this.stopping) return false;
+    return this.queueConfigUpdate(async () => {
+      if (this.stopping) return false;
+      if (this.mode !== "client") return this.applyConfigNow(incoming);
+      try {
+        const result = await this.httpJson("POST", "/config", incoming, 5000);
+        if (result?.ok !== true) return false;
+        for (const [k, v] of Object.entries(incoming)) {
+          if (Bridge.CONFIG_KEYS.includes(k) && v !== "" && v != null) this.config[k] = v;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    });
   }
   // Pollers seen within 30s (window > the 25s long-poll hold, so an idle poller
   // mid-hold still counts as connected). In client mode these come from the owner
@@ -190,6 +295,7 @@ export class Bridge {
   // (the in-game harness, only alive during Play). In client mode this forwards
   // to the owner bridge over HTTP.
   sendCommand(action: string, args: unknown = {}, timeoutMs = 30_000, ctx = "edit"): Promise<any> {
+    if (this.stopping) return Promise.reject(new Error("bridge is stopping"));
     if (this.mode === "client") return this.submitRemote(action, args, timeoutMs, ctx);
     return this.sendLocal(action, args, timeoutMs, ctx);
   }
@@ -204,6 +310,7 @@ export class Bridge {
     ctx: string,
     targetPlace: string | null = this.activePlace
   ): Promise<any> {
+    if (this.stopping) return Promise.reject(new Error("bridge is stopping"));
     const id = "c" + ++this.seq;
     const cmd: Cmd = { id, action, args, targetPlace, targetCtx: ctx };
     return new Promise((resolve, reject) => {
@@ -243,16 +350,18 @@ export class Bridge {
     ctx: string,
     attempt = 0
   ): Promise<any> {
+    if (this.stopping) throw new Error("bridge is stopping");
     const body = { action, args, ctx, timeoutMs, targetPlace: this.activePlace };
     try {
       const r = await this.httpJson("POST", "/submit", body, timeoutMs + 5000);
+      if (this.stopping) throw new Error("bridge is stopping");
       if (Array.isArray(r?.places)) this.clientPlaces = r.places;
       if (Array.isArray(r?.runtimePlaces)) this.clientRuntimePlaces = r.runtimePlaces;
       if (r?.ok) return r.result;
       throw new Error(r?.error || "shared-bridge error");
     } catch (e: any) {
       const gone = e && (e.code === "ECONNREFUSED" || e.code === "ECONNRESET");
-      if (gone && attempt < 3) {
+      if (!this.stopping && gone && attempt < 3) {
         if (await this.tryPromote()) return this.sendLocal(action, args, timeoutMs, ctx);
         return this.submitRemote(action, args, timeoutMs, ctx, attempt + 1);
       }
@@ -262,8 +371,11 @@ export class Bridge {
 
   // Attempt to take over the freed bridge port. true => we're the new owner.
   private async tryPromote(): Promise<boolean> {
+    if (this.stopping) return false;
+    const lifecycle = this.lifecycle;
     try {
-      await this.listen(this.port);
+      await this.listen(this.port, lifecycle);
+      if (!this.isCurrent(lifecycle)) return false;
       this.mode = "owner";
       console.error("[buildkit] promoted to bridge owner (previous owner gone)");
       return true;
@@ -273,9 +385,11 @@ export class Bridge {
     }
   }
 
-  private async seedPlaces(): Promise<void> {
+  private async seedPlaces(lifecycle = this.lifecycle): Promise<void> {
+    if (!this.isCurrent(lifecycle)) return;
     try {
       const r = await this.httpJson("GET", "/places", null, 3000);
+      if (!this.isCurrent(lifecycle)) return;
       if (Array.isArray(r?.places)) this.clientPlaces = r.places;
       if (Array.isArray(r?.runtimePlaces)) this.clientRuntimePlaces = r.runtimePlaces;
     } catch {
@@ -285,6 +399,10 @@ export class Bridge {
 
   private httpJson(method: string, path: string, body: unknown, timeoutMs: number): Promise<any> {
     return new Promise((resolve, reject) => {
+      if (this.stopping) {
+        reject(new Error("bridge is stopping"));
+        return;
+      }
       const data = body == null ? "" : JSON.stringify(body);
       const headers: Record<string, string> = { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(data)) };
       if (this.token) headers["X-BuildKit-Token"] = this.token;
@@ -308,6 +426,8 @@ export class Bridge {
           });
         }
       );
+      this.remoteRequests.add(req);
+      req.once("close", () => this.remoteRequests.delete(req));
       req.on("error", reject);
       if (timeoutMs > 0) req.setTimeout(timeoutMs, () => req.destroy(new Error("shared-bridge submit timeout")));
       if (data) req.write(data);
@@ -333,6 +453,11 @@ export class Bridge {
   }
 
   private onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (this.stopping) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "bridge is stopping" }));
+      return;
+    }
     const url = req.url || "";
     if (req.method === "GET" && url.startsWith("/poll")) {
       if (this.rejectBrowser(req, res)) return; // block cross-origin browser theft of plugin commands

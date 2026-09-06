@@ -28,7 +28,7 @@ const MODULES = [
 	["140-mesh-cutter.luau", "MeshCutter"],
 ];
 
-const HANDLERS = `align annotate apply attr batch build build_gui cast checkpoint collision console constraint
+const HANDLERS = `align annotate apply attr batch build build_gui publish_ui cast checkpoint collision console constraint
 contrast cutaway describe diff distribute edit find frame frame_coords frame_dir frame_dir_coords
 ground group gui_preview insert insertAsset insertChest inspect isolate map measure navcheck
 optimize ping prop qa replace restore restore_all restore_camera runtime_install runtime_remove
@@ -41,7 +41,7 @@ const EDGES = [
 	["100-handlers.luau", "10-geometry.luau", "colorOf matOf r1 findInst bboxOf camera getBBox partsOf pivotWorld describeInst sceneDump"],
 	["80-builders.luau", "20-detail.luau", "getOrMakeModel makeCyl makeBall roundLeg _regenTarget barPull roundKnob"],
 	["110-poll.luau", "00-header.luau", "HttpService RUNNING BRIDGE_TOKEN BASE PLACE"],
-	["100-handlers.luau", "00-header.luau", "recorded BRIDGE_TOKEN Lighting ChangeHistoryService RUNTIME_SOURCE"],
+	["100-handlers.luau", "00-header.luau", "recorded BRIDGE_TOKEN Lighting ChangeHistoryService RUNTIME_SOURCE HttpService"],
 	["80-builders.luau", "10-geometry.luau", "makeBox colorOf matOf"],
 	["80-builders.luau", "30-parametric.luau", "_regenBusy BUILDERS regenBuildKit"],
 	["80-builders.luau", "70-prop-presets.luau", "PROP_PRESETS scaleP csgProp"],

@@ -4,6 +4,22 @@
 // theme to a full token table before sending it over the bridge.
 import { z } from "zod";
 
+// Keep this deliberately smaller than the full Roblox enum: these are the
+// built-in faces exposed by the editor picker and the plugin renderer.
+export const UI_FONT_NAMES = [
+  "Arial", "ArialBold", "SourceSans", "SourceSansBold",
+  "Gotham", "GothamBold", "GothamBlack", "Oswald",
+  "Roboto", "RobotoCondensed", "RobotoMono", "Ubuntu", "Nunito",
+  "BuilderSans", "BuilderSansBold", "BuilderSansExtraBold", "Code",
+  "Bodoni", "Garamond", "Merriweather", "Cartoon", "Fantasy", "SciFi", "Creepster",
+] as const;
+export type UiFontName = typeof UI_FONT_NAMES[number];
+const UI_FONT_NAME_SET = new Set<string>(UI_FONT_NAMES);
+
+export function isUiFontName(value: unknown): value is UiFontName {
+  return typeof value === "string" && UI_FONT_NAME_SET.has(value);
+}
+
 // --- theme tokens ------------------------------------------------------------
 // Colors are [r,g,b] 0-255. Fonts are Enum.Font name strings. The plugin fills any
 // missing token from its own defaults too, so partial custom themes are safe.
@@ -62,7 +78,18 @@ export const THEME_PRESETS: Record<string, Theme> = {
 export const THEME_NAMES = Object.keys(THEME_PRESETS);
 
 // --- tree schema -------------------------------------------------------------
+// Keep the legacy node color contract unchanged: callers have historically
+// been able to supply any finite numeric RGB triplet here.
 const rgb = z.array(z.number()).length(3);
+const gradientRgbChannel = z.number().finite().int().min(0).max(255);
+const gradientRgb = z.tuple([gradientRgbChannel, gradientRgbChannel, gradientRgbChannel]);
+const gradient = z.union([
+  z.literal(false),
+  z.object({
+    colors: z.tuple([gradientRgb, gradientRgb]),
+    rotation: z.number().finite().min(0).max(360),
+  }).strict(),
+]);
 
 // One styled-component node. Plugin interprets the props per `type`; .passthrough()
 // keeps any extra props the plugin understands. Recursive via z.lazy for children.
@@ -84,14 +111,17 @@ export const guiNode: z.ZodType<any> = z.lazy(() =>
       text: z.string().optional().describe("label/button text"),
       title: z.string().optional().describe("panel: header title (forces vertical fill)"),
       variant: z.string().optional().describe("label: title/heading/body/caption; button: primary/secondary/ghost/danger"),
+      font: z.enum(UI_FONT_NAMES).optional().describe("optional Roblox Enum.Font name; omitted uses the theme role"),
       size: z.string().optional().describe('"w,h" px, or "%": e.g. "420,520", "100%,40", "fill"'),
       anchor: z.string().optional().describe("center/top/bottom/left/right/topleft/topright/bottomleft/bottomright"),
       position: z.string().optional().describe('absolute "x,y" px offset (ignored inside list/grid)'),
       offset: z.string().optional().describe('extra "x,y" px offset added to anchor'),
       fill: z.enum(["vertical", "horizontal"]).optional().describe("container: auto-layout children"),
-      align: z.string().optional().describe("text/layout alignment: left/center/right"),
-      padding: z.number().optional(),
-      gap: z.number().optional(),
+      align: z.enum(["left", "center", "right"]).optional().describe("text/layout alignment: left/center/right"),
+      padding: z.number().finite().min(0).max(1_000).optional(),
+      gradient: gradient.optional().describe("background gradient for buttons/containers; text gradient for labels; false disables the theme gradient"),
+      manualLayout: z.boolean().optional().describe("panel/list/grid: preserve authored child positions and sizes"),
+      gap: z.number().finite().min(0).max(1_000).optional(),
       value: z.number().optional().describe("bar: 0..1"),
       label: z.string().optional().describe("bar: overlay label"),
       showValue: z.boolean().optional().describe("bar: append percent"),
@@ -112,7 +142,27 @@ export const guiNode: z.ZodType<any> = z.lazy(() =>
       button: z.boolean().optional().describe("icon: make it an ImageButton"),
       children: z.array(guiNode).optional(),
     })
-    .passthrough())
+    .passthrough()
+    .superRefine((node, ctx) => {
+      if (node.manualLayout !== undefined && node.type !== "panel" && node.type !== "list" && node.type !== "grid") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["manualLayout"],
+          message: "manualLayout is supported only on panel, list, or grid nodes",
+        });
+      }
+      if (node.gradient === undefined) return;
+      const supported = node.type === "label"
+        || node.type === "button"
+        || ((node.type === "panel" || node.type === "list" || node.type === "grid") && node.scroll !== true);
+      if (!supported) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["gradient"],
+          message: "gradient is supported only on label, button, and non-scroll panel/list/grid nodes",
+        });
+      }
+    }))
 );
 
 // --- normalize ---------------------------------------------------------------

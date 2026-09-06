@@ -230,6 +230,10 @@ export class LibraryStore {
     return this.categories.map((category) => ({ ...category }));
   }
 
+  async drain(): Promise<void> {
+    await this.categoryTail.catch(() => {});
+  }
+
   async createCategory(name: string, createdBy: LibraryOrigin): Promise<LibraryCategory> {
     return this.queueCategory(async () => {
       const cleanName = requiredString(name, "category name");

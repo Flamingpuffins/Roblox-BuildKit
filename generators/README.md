@@ -1,5 +1,10 @@
 # BuildKit generators
 
+Generator files and subfolders are private local work and ignored by Git. Only
+this README is distributed; a new checkout starts without personal scenes.
+Export or deliberately share selected builds separately. Do not force-add this
+folder or include it when packaging the checkout for another user.
+
 Every `*.js` file in this folder contributes to the live stage preview. Keep generators pure and export a synchronous `generate(args)` function that returns the same validated ops used by `rbx_batch`:
 
 ```js

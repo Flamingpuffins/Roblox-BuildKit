@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>buildkit UI Workbench</title>
+  <link rel="stylesheet" href="./ui.css" />
+  <link rel="stylesheet" href="./panel-layout.css" />
+  <link rel="stylesheet" href="./toolbar.css" />
+</head>
+<body>
+  <main class="workbench" id="workbench">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <p class="eyebrow">BUILDKIT / DECLARATIVE UI</p>
+        <h1>UI Workbench</h1>
+        <p class="lede">Shape a small, portable Roblox interface and try its state before sending it to Studio.</p>
+      </div>
+      <nav class="mode-actions" aria-label="Workbench navigation">
+        <details id="builder-menu" class="toolbar-menu">
+          <summary class="mode-button">Builder</summary>
+          <div class="toolbar-menu-popover">
+            <a id="mode-stage" class="mode-button" data-mode-link href="./stage.html">Stage</a>
+            <a id="mode-mirror" class="mode-button" data-mode-link href="./stage.html?mirror=1">Mirror</a>
+          </div>
+        </details>
+        <details id="hud-menu" class="toolbar-menu">
+          <summary class="mode-button">HUD</summary>
+          <div class="toolbar-menu-popover">
+            <a id="mode-connections" class="mode-button" data-hud-mode-link href="./ui.html?mode=connections">Connections</a>
+            <a id="mode-ui" class="mode-button" data-hud-mode-link href="./ui.html">Positioning</a>
+          </div>
+        </details>
+        <details id="panels-menu" class="toolbar-menu panels-menu">
+          <summary id="panel-menu-button" class="mode-button">Panels</summary>
+          <aside id="panel-menu" class="panel-menu" hidden aria-label="Open workbench panels">
+            <div id="panel-menu-list"></div>
+          </aside>
+        </details>
+        <details id="data-menu" class="toolbar-menu data-menu">
+          <summary id="data-menu-button" class="mode-button">Data</summary>
+          <div class="toolbar-menu-popover data-popover">
+            <section id="document" class="data-surface card editor-card" aria-label="Document">
+              <div class="card-heading">
+                <div>
+                  <p class="eyebrow">DOCUMENT</p>
+                  <h2 id="document-heading">UiDocument JSON</h2>
+                </div>
+                <span id="document-dirty" class="dirty-badge" hidden>unsaved</span>
+              </div>
+              <label for="document-editor">Document source</label>
+              <textarea id="document-editor" class="code-editor" spellcheck="false" aria-describedby="document-help document-errors" placeholder="Paste a version 1 UiDocument here…"></textarea>
+              <p id="document-help" class="field-help">Every node needs a unique <code>id</code>. Images use <code>image:&lt;id&gt;</code>; scroll is valid only on panel, list, and grid nodes.</p>
+              <details class="contract-details">
+                <summary>Document contract</summary>
+                <dl>
+                  <div><dt>root</dt><dd>One supported guiNode tree; every node has a unique id.</dd></div>
+                  <div><dt>initialState</dt><dd>String, number, and boolean values used by bindings and actions.</dd></div>
+                  <div><dt>interactions</dt><dd>click on button or button-icon; input on input; set, increment, and toggle actions.</dd></div>
+                  <div><dt>bindings</dt><dd>text → label/button, value → input/bar, visible → any node.</dd></div>
+                  <div><dt>images</dt><dd>Embedded PNG/JPEG sources referenced as image:&lt;id&gt;.</dd></div>
+                </dl>
+              </details>
+              <p id="document-errors" class="error-text" role="alert" aria-live="polite"></p>
+              <div class="card-actions">
+                <button id="apply-document-button" class="button-primary" type="button">Apply document</button>
+                <span id="document-size" class="muted-readout">empty</span>
+              </div>
+            </section>
+
+            <section id="state" class="data-surface card" aria-label="State">
+              <div class="card-heading">
+                <div>
+                  <p class="eyebrow">SIMULATION</p>
+                  <h2 id="state-heading">Preview state</h2>
+                </div>
+                <span id="state-dirty" class="dirty-badge" hidden>unsaved</span>
+              </div>
+              <label for="state-editor">State values</label>
+              <textarea id="state-editor" class="code-editor code-editor-short" spellcheck="false" aria-describedby="state-help state-errors" placeholder="{}"></textarea>
+              <p id="state-help" class="field-help">Only string, number, and boolean values are accepted. Apply state to make it canonical.</p>
+              <p id="state-errors" class="error-text" role="alert" aria-live="polite"></p>
+              <div class="card-actions">
+                <button id="apply-state-button" type="button">Apply state</button>
+                <span id="state-size" class="muted-readout">0 keys</span>
+              </div>
+            </section>
+          </div>
+        </details>
+      </nav>
+      <div class="top-actions" aria-label="Workbench actions">
+        <button id="new-ui-button" type="button">New UI</button>
+        <button id="refresh-button" type="button">Refresh</button>
+        <button id="toolbar-undo" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
+        <button id="toolbar-redo" type="button" disabled title="Redo (Ctrl+Y / Ctrl+Shift+Z)">Redo</button>
+        <button id="discard-button" type="button">Discard local edits</button>
+        <button id="reset-button" type="button">Reset preview</button>
+        <button id="publish-button" class="button-primary" type="button">Send to Studio</button>
+      </div>
+      <div class="status-bar" role="status" aria-live="polite">
+        <span id="status-indicator" class="status-indicator"></span>
+        <span id="status-message">Ready for a document.</span>
+        <span id="status-detail" class="muted-readout">No template loaded</span>
+      </div>
+    </header>
+
+    <div class="workspace-grid">
+      <section class="preview-column" aria-labelledby="preview-heading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">LIVE PREVIEW</p>
+            <h2 id="preview-heading">Interactive surface</h2>
+          </div>
+          <div id="explorer-actions" class="button-row explorer-actions preview-explorer-actions" aria-label="Explorer actions">
+            <label class="add-node-control" for="add-node-type">Add
+              <select id="add-node-type" aria-label="Node type to add">
+                <option value="panel">Panel</option>
+                <option value="button">Button</option>
+                <option value="label">Label</option>
+                <option value="icon">Icon</option>
+              </select>
+            </label>
+            <button id="add-panel-button" type="button">Add node</button>
+          </div>
+          <div class="preview-heading-tools">
+            <div id="preview-mode-controls" class="segmented-control" role="group" aria-label="Preview mode">
+              <button id="preview-mode-edit" type="button" aria-pressed="false">Edit</button>
+              <button id="preview-mode-try" type="button" aria-pressed="true">Try</button>
+            </div>
+            <label class="viewport-preset-label" for="viewport-preset">Device / Approximate
+              <select id="viewport-preset">
+                <option value="pc">PC - 1920x1080</option>
+                <option value="mobile">Mobile - 736x414 landscape</option>
+                <option value="console">Console - 1920x1080</option>
+              </select>
+            </label>
+            <div class="revision-readout" aria-live="polite">
+            <span id="connection-dot" class="connection-dot"></span>
+            <span id="connection-label">Connecting…</span>
+            <span id="revision-label">rev —</span>
+          </div>
+          </div>
+        </div>
+        <div class="preview-shell">
+          <div id="preview-viewport" class="preview-viewport" aria-label="UI document preview">
+            <div id="connection-canvas" class="renderer-stage" aria-label="Rendered UI canvas">
+              <div id="renderer-pan-layer" class="renderer-pan-layer">
+                <div id="roblox-screen-mock" class="roblox-screen-mock" hidden aria-label="Roblox player screen preview">
+                  <div id="mock-topbar" class="mock-overlay mock-topbar" data-mock-overlay="topbar"><span class="mock-roblox-mark" aria-hidden="true"></span><span class="mock-menu-pill" aria-label="Menu">&#9776;</span><span class="mock-chat-pill">Chat</span></div>
+                  <div id="mock-chat" class="mock-overlay mock-chat" data-mock-overlay="chat"><strong>Chat</strong><span class="mock-chat-notice">Roblox automatically translates supported languages in chat</span><div class="mock-chat-panel"><div class="mock-chat-input">To chat click here or press /</div></div></div>
+                  <div id="mock-player-list" class="mock-overlay mock-player-list" data-mock-overlay="player-list"><strong>Players</strong><span>Player</span><span>Guest</span></div>
+                  <div id="mock-backpack" class="mock-overlay mock-backpack" data-mock-overlay="backpack" hidden><div class="mock-inventory-heading"><strong>Inventory</strong></div><div class="mock-inventory-search">Search inventory</div></div>
+                  <div id="mock-hotbar" class="mock-overlay mock-hotbar" data-mock-overlay="hotbar"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span><span>0</span></div>
+                  <div id="mock-touchpad" class="mock-overlay mock-touchpad" data-mock-overlay="touchpad" aria-label="Movement controls" hidden><span aria-hidden="true"></span></div>
+                  <div id="mock-jump" class="mock-overlay mock-jump" data-mock-overlay="jump" aria-label="Jump" hidden><strong aria-hidden="true">↑</strong></div>
+                  <div class="mock-safe-area" aria-hidden="true"></div>
+                </div>
+                <div id="preview-root" class="preview-root" hidden></div>
+              </div>
+              <div id="interaction-port-layer" class="interaction-port-layer" aria-hidden="true"></div>
+              <svg id="interaction-wires" class="interaction-wires" aria-label="Authored interactions and bindings" role="img"></svg>
+              <svg id="connection-wires" class="connection-wires" aria-label="UI connections" role="img"></svg>
+            </div>
+            <section id="inspector-panel" class="renderer-popover inspector-popover" hidden aria-label="Inspector">
+              <div class="subpanel-heading">
+                <div>
+                  <p class="eyebrow">INSPECTOR</p>
+                  <h3>Selected node</h3>
+                </div>
+                <span id="inspector-type" class="muted-readout">Nothing selected</span>
+              </div>
+              <details id="inspector-information" class="inspector-section" open>
+                <summary>Information</summary>
+                <div class="inspector-grid">
+                  <label for="inspector-position">Position (px)<input id="inspector-position" type="text" inputmode="decimal" placeholder="x,y" disabled /></label>
+                  <label for="inspector-size">Size<input id="inspector-size" type="text" inputmode="decimal" placeholder="w,h or fill" disabled /></label>
+                  <label for="inspector-offset">Anchor offset (px)<input id="inspector-offset" type="text" inputmode="decimal" placeholder="x,y" disabled /></label>
+                  <label for="inspector-anchor">Anchor<select id="inspector-anchor" disabled>
+                    <option value="center">center</option><option value="top">top</option><option value="bottom">bottom</option>
+                    <option value="left">left</option><option value="right">right</option><option value="topleft">top-left</option>
+                    <option value="topright">top-right</option><option value="bottomleft">bottom-left</option><option value="bottomright">bottom-right</option>
+                  </select></label>
+                  <label for="inspector-zindex">Layer<input id="inspector-zindex" type="number" min="0" max="10000" step="1" value="1" inputmode="numeric" disabled /></label>
+                  <label class="check-row inspector-visible"><input id="inspector-visible" type="checkbox" disabled /> Initially visible</label>
+                </div>
+              </details>
+              <details id="inspector-appearance" class="inspector-section inspector-appearance">
+                <summary>Customization</summary>
+                <div class="inspector-customization-body">
+                  <div class="inspector-grid">
+                    <label for="inspector-align">Text align<select id="inspector-align" disabled>
+                      <option value="">Default</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+                    </select></label>
+                    <label for="inspector-text-size">Text size<input id="inspector-text-size" type="number" min="1" max="200" step="1" inputmode="decimal" placeholder="Theme default" disabled /></label>
+                    <label for="inspector-font">Font<select id="inspector-font" disabled>
+                  <option value="">Theme default</option>
+                  <option value="Arial">Arial</option><option value="ArialBold">Arial Bold</option>
+                  <option value="SourceSans">Source Sans</option><option value="SourceSansBold">Source Sans Bold</option>
+                  <option value="Gotham">Gotham</option><option value="GothamBold">Gotham Bold</option><option value="GothamBlack">Gotham Black</option>
+                  <option value="Oswald">Oswald</option><option value="Roboto">Roboto</option><option value="RobotoCondensed">Roboto Condensed</option><option value="RobotoMono">Roboto Mono</option>
+                  <option value="Ubuntu">Ubuntu</option><option value="Nunito">Nunito</option>
+                  <option value="BuilderSans">Builder Sans</option><option value="BuilderSansBold">Builder Sans Bold</option><option value="BuilderSansExtraBold">Builder Sans Extra Bold</option>
+                  <option value="Code">Code</option><option value="Bodoni">Bodoni</option><option value="Garamond">Garamond</option><option value="Merriweather">Merriweather</option>
+                  <option value="Cartoon">Cartoon</option><option value="Fantasy">Fantasy</option><option value="SciFi">Sci-Fi</option><option value="Creepster">Creepster</option>
+                    </select></label>
+                  </div>
+                <div class="inspector-appearance-body">
+                  <div class="inspector-color-editor">
+                    <div id="inspector-color-wheel" class="inspector-color-wheel" role="slider" tabindex="0" aria-label="Choose appearance color" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="Theme default">
+                      <span id="inspector-color-marker" class="inspector-color-marker" aria-hidden="true"></span>
+                    </div>
+                    <div class="inspector-color-controls">
+                      <label for="inspector-color-target">Editing<select id="inspector-color-target" disabled>
+                        <option value="color">Text color</option>
+                        <option value="bg">Background</option>
+                        <option value="strokeColor">Border</option>
+                        <option value="gradient">Gradient color</option>
+                      </select></label>
+                      <label for="inspector-color-value">Hex<input id="inspector-color-value" type="text" maxlength="7" inputmode="text" autocomplete="off" placeholder="#RRGGBB" disabled /></label>
+                      <label for="inspector-color-brightness">Lightness <output id="inspector-color-lightness-value" for="inspector-color-brightness">100%</output><input id="inspector-color-brightness" type="range" min="0" max="100" step="1" value="100" disabled /></label>
+                      <p id="inspector-color-lightness-help" class="field-help">50% is vivid; 100% is white for every hue.</p>
+                    </div>
+                  </div>
+                  <div class="inspector-gradient-controls">
+                    <label for="inspector-gradient-mode">Gradient style<select id="inspector-gradient-mode" disabled>
+                      <option value="theme">Theme default</option>
+                      <option value="solid">Solid</option>
+                      <option value="gradient">Custom gradient</option>
+                    </select></label>
+                    <label for="inspector-gradient-stop">Gradient stop<select id="inspector-gradient-stop" disabled>
+                      <option value="start">Start</option>
+                      <option value="end">End</option>
+                    </select></label>
+                    <label for="inspector-gradient-rotation">Rotation<input id="inspector-gradient-rotation" type="number" min="0" max="360" step="1" inputmode="decimal" placeholder="0" disabled /></label>
+                    <p id="inspector-gradient-help" class="field-help">Theme default follows the current theme.</p>
+                    <div id="inspector-gradient-warning" class="inspector-gradient-warning" hidden>
+                      <span>Base tint is darkening these gradient colors.</span>
+                      <button id="inspector-gradient-remove-base" type="button">Remove base tint</button>
+                    </div>
+                  </div>
+                  <div class="inspector-appearance-grid">
+                    <label for="inspector-stroke-thickness">Stroke<input id="inspector-stroke-thickness" type="number" min="0" max="100" step="0.5" inputmode="decimal" disabled /></label>
+                    <label for="inspector-corner-radius">Corner radius<input id="inspector-corner-radius" type="number" min="0" max="1000" step="1" inputmode="decimal" disabled /></label>
+                    <label for="inspector-transparency">Transparency<input id="inspector-transparency" type="number" min="0" max="1" step="0.01" inputmode="decimal" disabled /></label>
+                  </div>
+                </div>
+              </details>
+              <details id="inspector-layout" class="inspector-section inspector-layout">
+                <summary>Layout</summary>
+                <div class="inspector-layout-body">
+                  <div class="inspector-layout-grid">
+                    <label for="inspector-padding">Auto-padding<input id="inspector-padding" type="number" min="0" max="1000" step="1" inputmode="decimal" placeholder="Theme default" disabled /></label>
+                    <label for="inspector-gap">Gap<input id="inspector-gap" type="number" min="0" max="1000" step="1" inputmode="decimal" placeholder="Theme default" disabled /></label>
+                  </div>
+                  <p class="field-help">Auto-padding keeps contents inset; use the number field or mouse wheel while focused.</p>
+                </div>
+              </details>
+              <div class="button-row">
+                <button id="editor-layer-down" type="button" disabled title="Move selected node backward one layer" aria-label="Move selected node backward one layer">↓</button>
+                <button id="editor-layer-up" type="button" disabled title="Move selected node forward one layer" aria-label="Move selected node forward one layer">↑</button>
+                <button id="inspector-undo" class="button-primary" type="button" disabled title="Undo latest UI edit">Undo</button>
+                <button id="delete-node-button" type="button" disabled>Remove</button>
+              </div>
+              <p id="inspector-errors" class="error-text" role="alert" aria-live="polite"></p>
+            </section>
+            <section id="interaction-editor" class="renderer-popover interaction-editor-popover" hidden aria-label="Interaction editor">
+              <div class="subpanel-heading">
+                <div>
+                  <p class="eyebrow">AUTHORING</p>
+                  <h3>Interaction</h3>
+                </div>
+                <button id="interaction-cancel" type="button" aria-label="Close interaction editor">×</button>
+              </div>
+              <form id="interaction-form" class="interaction-form">
+                <label for="interaction-source">Source<select id="interaction-source"></select></label>
+                <label for="interaction-target">Target<select id="interaction-target"></select></label>
+                <div class="interaction-form-grid">
+                  <label for="interaction-property">Property<select id="interaction-property">
+                    <option value="text">Text</option>
+                    <option value="visible">Visible</option>
+                    <option value="value">Value</option>
+                  </select></label>
+                  <label for="interaction-operation">Operation<select id="interaction-operation">
+                    <option value="set">Set</option>
+                    <option value="increment">Increment</option>
+                    <option value="toggle">Toggle</option>
+                  </select></label>
+                </div>
+                <label for="interaction-value">Value<input id="interaction-value" type="text" maxlength="2000" placeholder="State value or $input" /></label>
+                <p id="interaction-key" class="field-help"></p>
+                <div class="button-row">
+                  <button id="interaction-save" class="button-primary" type="submit">Save interaction</button>
+                  <button id="interaction-delete" type="button" disabled>Delete</button>
+                </div>
+                <p id="interaction-errors" class="error-text" role="alert" aria-live="polite"></p>
+              </form>
+            </section>
+            <section id="connections-view" class="renderer-popover connections-popover" hidden aria-label="Connections">
+              <div class="connections-heading">
+                <div>
+                  <p class="eyebrow">HUD BUILDING</p>
+                  <h2>Connections</h2>
+                </div>
+                <span class="muted-readout">Selected wire</span>
+              </div>
+              <form id="connection-form" class="connection-form">
+                <label for="connection-source">Source panel<select id="connection-source"></select></label>
+                <label for="connection-target">Destination panel<select id="connection-target"></select></label>
+                <label for="connection-trigger">Trigger<select id="connection-trigger"></select></label>
+                <label class="check-row"><input id="connection-hide-starting" type="checkbox" /> Hide previous panel</label>
+                <div class="button-row">
+                  <button id="connection-save-button" class="button-primary" type="submit">Create connection</button>
+                  <button id="connection-delete-button" type="button" disabled>Delete</button>
+                </div>
+                <p id="connection-errors" class="error-text" role="alert" aria-live="polite"></p>
+              </form>
+            </section>
+            <div id="preview-empty" class="preview-empty">
+              <span class="empty-mark" aria-hidden="true">+</span>
+              <strong>Start with a UiDocument</strong>
+               <span>Use a starter template or paste JSON into the Data menu.</span>
+              <button id="starter-template-button" type="button">Starter template</button>
+            </div>
+            <div id="positioning-empty" class="positioning-empty" hidden>
+              <span class="empty-mark" aria-hidden="true">◎</span>
+              <strong>Nothing imported into Positioning</strong>
+              <span>Open Connections and import the starting panels from this same UI document.</span>
+              <button id="positioning-empty-import" type="button">Import starting panels</button>
+            </div>
+          </div>
+        </div>
+        <p id="preview-note" class="surface-note">The preview uses native buttons and inputs. Interactions are sent to the canonical simulation server.</p>
+      </section>
+
+      <aside class="control-column" aria-label="UI Workbench controls">
+        <section id="explorer" class="card workbench-panel" data-panel="explorer" aria-label="Explorer">
+          <div class="explorer-header">
+            <h2 id="explorer-title">Explorer</h2>
+            <span id="explorer-selection" class="muted-readout">No selection</span>
+          </div>
+          <section id="explorer-panel" class="explorer-surface" aria-label="Explorer" aria-description="Ctrl/Cmd+X then V moves the selected node into a container; Escape cancels.">
+            <div id="explorer-tree" class="explorer-tree tree" role="tree" aria-label="UI node hierarchy"></div>
+          </section>
+        </section>
+
+        <section id="positioning-view" class="card workbench-panel mode-workbench-panel" data-panel="positioning" aria-label="Positioning">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">ROBLOX SCREEN</p>
+              <h2>Positioning</h2>
+            </div>
+            <span class="muted-readout">Same project</span>
+          </div>
+          <p class="field-help">Arrange imported starting panels at their in-game positions. Positioning never deletes or copies the canonical document.</p>
+          <p class="field-help hud-reference-note">UI approximation. PC: ` / ~ opens Inventory.</p>
+          <button id="import-positioning-button" class="button-primary" type="button">Import from Connections</button>
+          <div class="positioning-options">
+            <strong>Reference overlays</strong>
+            <label class="check-row"><input id="positioning-overlay-topbar" type="checkbox" checked /> Top bar</label>
+            <label class="check-row"><input id="positioning-overlay-chat" type="checkbox" checked /> Chat</label>
+            <label class="check-row"><input id="positioning-overlay-player-list" type="checkbox" checked /> Player list</label>
+            <label class="check-row"><input id="positioning-overlay-backpack" type="checkbox" /> Inventory</label>
+            <label class="check-row"><input id="positioning-overlay-hotbar" type="checkbox" checked /> Quick-access bar</label>
+            <label class="check-row"><input id="positioning-overlay-touchpad" type="checkbox" /> Show movement guide</label>
+          </div>
+          <p id="positioning-status" class="muted-readout" aria-live="polite">No starting panels imported.</p>
+        </section>
+
+        <section id="history" class="card workbench-panel history-panel" data-panel="history" aria-label="History">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">AUTHORING</p>
+              <h2>History</h2>
+            </div>
+            <span id="history-position" class="muted-readout">History unavailable</span>
+          </div>
+          <div id="history-controls" class="button-row">
+            <button id="history-undo" type="button" disabled title="Undo the current UI edit">Undo</button>
+            <button id="history-redo" type="button" disabled title="Redo the current UI edit">Redo</button>
+          </div>
+          <div id="history-list" class="history-list" role="list" aria-live="polite"><p class="empty">History unavailable</p></div>
+        </section>
+
+        <section id="library" class="card workbench-panel" data-panel="library" aria-label="Library">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">PORTABLE LIBRARY</p>
+              <h2 id="library-heading">Save and move</h2>
+            </div>
+          </div>
+          <div class="library-toolbar">
+            <button id="list-button" type="button">Refresh</button>
+            <select id="export-format" aria-label="Default export format" title="Default export format">
+              <option value="json">Portable JSON</option>
+              <option value="react">React Lua</option>
+            </select>
+            <button id="export-button" type="button">Export</button>
+            <label class="file-button" for="import-file">Import<input id="import-file" type="file" accept="application/json,.json" /></label>
+          </div>
+          <div id="react-export-results" class="react-export-results" hidden aria-live="polite">
+            <p class="field-help">React Lua export is a generated artifact for the current document, not trusted executable input -- it is never run here. The preview above is still the document simulation, not React execution; Send to Studio stays native.</p>
+            <ul id="react-export-diagnostics" class="react-export-diagnostics"></ul>
+            <div id="react-export-files" class="react-export-files"></div>
+          </div>
+          <div id="library-tabs" class="library-tabs" role="tablist" aria-label="Library buckets">
+            <button type="button" role="tab" data-library-bucket="my" aria-selected="true">My Library</button>
+            <button type="button" role="tab" data-library-bucket="ai" aria-selected="false">AI Library</button>
+            <button type="button" role="tab" data-library-bucket="recent" aria-selected="false">Recent</button>
+            <button type="button" role="tab" data-library-bucket="images" aria-selected="false">Images</button>
+          </div>
+          <div class="library-layout">
+            <aside class="library-sidebar" aria-label="Library categories">
+              <div class="library-section-title">Categories</div>
+              <div id="library-category-list" class="library-category-list"></div>
+              <div class="library-category-row">
+                <input id="new-category-name" type="text" maxlength="80" placeholder="New category" />
+                <button id="create-category-button" type="button">Add</button>
+              </div>
+              <label class="library-filter-compat" for="library-category-filter">Category<select id="library-category-filter"><option value="">All categories</option></select></label>
+            </aside>
+            <div class="library-main">
+              <div id="library-documents-view" class="library-view">
+                <div id="library-items" class="library-items" aria-live="polite"></div>
+                <div class="library-save">
+                  <input id="save-name" type="text" maxlength="100" placeholder="Optional library name" />
+                  <button id="save-button" type="button">Save</button>
+                  <select id="save-category" aria-label="Save category"><option value="">Uncategorized</option></select>
+                </div>
+                <details class="library-more-options">
+                  <summary>More options</summary>
+                  <label for="save-bucket">Save bucket<select id="save-bucket"><option value="my">My Library</option><option value="ai">AI Library</option></select></label>
+                  <label class="check-row"><input id="include-preview-state" type="checkbox" /> include preview state</label>
+                  <button id="move-category-button" type="button">Move selected to category</button>
+                </details>
+                <div class="load-row library-legacy-load" hidden>
+                  <label for="library-select">Saved documents</label>
+                  <select id="library-select" aria-label="Saved UI documents"><option value="">No documents loaded</option></select>
+                  <button id="load-button" type="button" disabled>Load</button>
+                </div>
+              </div>
+              <div id="library-images-view" class="library-view" role="tabpanel" aria-label="Reusable images" hidden>
+                <label class="file-drop library-image-drop" for="image-file">
+                  <span class="file-drop-title">Choose PNG or JPEG</span>
+                  <span class="file-drop-help">Embed a source in the current document.</span>
+                  <input id="image-file" type="file" accept="image/png,image/jpeg" />
+                </label>
+                <p id="image-guidance" class="field-help">Use the resulting <code>image:&lt;id&gt;</code> reference on an icon or root icon node.</p>
+                <div id="image-list" class="image-list" aria-live="polite"></div>
+                <div id="reusable-image-list" class="reusable-image-list" aria-live="polite"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <details class="card settings-card workbench-panel" id="settings-card" data-panel="settings" aria-label="Settings">
+          <summary>
+            <span><span class="eyebrow">ROBLOX CLOUD</span><strong>Upload settings</strong></span>
+            <span id="settings-status" class="muted-readout">Not loaded</span>
+          </summary>
+          <div class="settings-body">
+            <label for="open-cloud-key">OpenCloud API key</label>
+            <input id="open-cloud-key" type="password" autocomplete="new-password" placeholder="Write-only; never shown again" />
+            <p class="field-help">The key is sent only to the local BuildKit backend and is never placed in a document or export.</p>
+            <div class="settings-grid">
+              <div>
+                <label for="creator-type">Creator type</label>
+                <select id="creator-type">
+                  <option value="user">User</option>
+                  <option value="group">Group</option>
+                </select>
+              </div>
+              <div>
+                <label for="creator-id">Creator ID</label>
+                <input id="creator-id" type="text" inputmode="numeric" autocomplete="off" placeholder="Roblox ID" />
+              </div>
+            </div>
+            <label class="check-row"><input id="auto-upload-images" type="checkbox" /> auto-upload embedded images on publish</label>
+            <div class="card-actions">
+              <button id="save-settings-button" class="button-primary" type="button">Save settings</button>
+              <span id="settings-help" class="muted-readout">Key is write-only</span>
+            </div>
+          </div>
+        </details>
+      </aside>
+    </div>
+
+  </main>
+  <script type="module" src="./ui.js"></script>
+</body>
+</html>

@@ -78,17 +78,38 @@ local function addStroke(inst, color, thickness, transparency)
 	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	s.Parent = inst
 end
+
+local function textAlign(value)
+	return (value == "center" and Enum.TextXAlignment.Center)
+		or (value == "right" and Enum.TextXAlignment.Right)
+		or Enum.TextXAlignment.Left
+end
+
 local function addPadding(inst, p)
 	local u = Instance.new("UIPadding")
 	local d = UDim.new(0, p)
 	u.PaddingTop, u.PaddingBottom, u.PaddingLeft, u.PaddingRight = d, d, d, d
 	u.Parent = inst
 end
-local function addGradient(inst, intensity, rotation)
-	if not intensity or intensity <= 0 then
+local function addGradient(inst, spec, rotation)
+	if type(spec) == "table" then
+		local colors = spec.colors
+		if type(colors) ~= "table" or not colors[1] or not colors[2] then
+			return
+		end
+		local g = Instance.new("UIGradient")
+		g.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, col(colors[1], Color3.new(1, 1, 1))),
+			ColorSequenceKeypoint.new(1, col(colors[2], Color3.new(0, 0, 0))),
+		})
+		g.Rotation = spec.rotation or rotation or 90
+		g.Parent = inst
 		return
 	end
-	local lo = 1 - intensity
+	if type(spec) ~= "number" or spec <= 0 then
+		return
+	end
+	local lo = 1 - spec
 	local g = Instance.new("UIGradient")
 	g.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
@@ -96,6 +117,52 @@ local function addGradient(inst, intensity, rotation)
 	})
 	g.Rotation = rotation or 90
 	g.Parent = inst
+end
+
+local function addButtonTextOverlay(inst)
+	if not inst:IsA("TextButton") then
+		return
+	end
+	local overlay = Instance.new("TextLabel")
+	overlay.Name = "BuildKitUiButtonText"
+	overlay.BackgroundTransparency = 1
+	overlay.BorderSizePixel = 0
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.Position = UDim2.fromScale(0, 0)
+	overlay.Active = false
+	overlay.ZIndex = inst.ZIndex
+	overlay.Font = inst.Font
+	overlay.TextSize = inst.TextSize
+	overlay.TextColor3 = inst.TextColor3
+	overlay.TextXAlignment = inst.TextXAlignment
+	overlay.TextYAlignment = inst.TextYAlignment
+	overlay.TextWrapped = inst.TextWrapped
+	overlay.TextScaled = inst.TextScaled
+	overlay.RichText = inst.RichText
+	overlay.TextStrokeColor3 = inst.TextStrokeColor3
+	overlay.TextStrokeTransparency = inst.TextStrokeTransparency
+	overlay.Text = inst.Text
+	overlay.Parent = inst
+	inst.TextTransparency = 1
+	inst:GetPropertyChangedSignal("Text"):Connect(function()
+		if overlay.Parent == inst then
+			overlay.Text = inst.Text
+		end
+	end)
+end
+
+local function applyNodeGradient(inst, node, theme, inheritTheme)
+	if node.gradient == false then
+		return
+	end
+	if type(node.gradient) == "table" then
+		addGradient(inst, node.gradient)
+	elseif inheritTheme then
+		addGradient(inst, theme.effects.gradient, theme.effects.gradientRotation)
+	end
+	if inst:FindFirstChildOfClass("UIGradient") then
+		addButtonTextOverlay(inst)
+	end
 end
 local function addList(container, dir, gap, align)
 	local l = Instance.new("UIListLayout")
@@ -177,9 +244,13 @@ end
 
 local buildNode
 
-local function applyChildren(container, node, theme)
+local function applyChildren(container, node, theme, cleanupOwner)
+	local manualLayout = node.manualLayout == true
 	local layoutDir = node.fill
-	if node.title and not layoutDir then
+	if manualLayout then
+		layoutDir = nil
+	end
+	if node.title and not layoutDir and not manualLayout then
 		layoutDir = "vertical"
 	end
 	if layoutDir then
@@ -190,18 +261,23 @@ local function applyChildren(container, node, theme)
 		t.Name = "Title"
 		t.BackgroundTransparency = 1
 		t.Size = UDim2.new(1, 0, 0, theme.font.headingSize + 6)
-		t.Font = fontOf(theme.font.heading)
+		t.Font = fontOf(node.font or theme.font.heading)
 		t.TextSize = theme.font.headingSize
 		t.TextColor3 = pcol(theme, "text")
 		t.Text = node.title
 		t.TextXAlignment = Enum.TextXAlignment.Left
+		if manualLayout then
+			local padding = node.padding or theme.shape.padding
+			t.Position = UDim2.fromOffset(padding, padding)
+			t.Size = UDim2.new(1, -padding * 2, 0, theme.font.headingSize + 6)
+		end
 		t.LayoutOrder = -1
 		t.Parent = container
 	end
 	if node.children then
 		local order = 0
 		for _, child in ipairs(node.children) do
-			local inst = buildNode(child, theme, layoutDir)
+			local inst = buildNode(child, theme, layoutDir, cleanupOwner)
 			if inst then
 				order += 1
 				inst.LayoutOrder = order
@@ -211,29 +287,32 @@ local function applyChildren(container, node, theme)
 	end
 end
 
-function buildNode(node, theme, layoutDir)
+local function ownBuildInstance(inst, cleanupOwner)
+	cleanupOwner[#cleanupOwner + 1] = inst
+	return inst
+end
+
+local function buildNodeImpl(node, theme, layoutDir, cleanupOwner)
 	local inLayout = (layoutDir ~= nil and layoutDir ~= false)
 	local t = node.type
 	local inst
 
 	if t == "label" then
-		inst = Instance.new("TextLabel")
+		inst = ownBuildInstance(Instance.new("TextLabel"), cleanupOwner)
 		inst.BackgroundTransparency = 1
 		local variant = node.variant or "body"
 		local fsize = node.textSize or theme.font[variant .. "Size"] or theme.font.bodySize
-		inst.Font = fontOf(theme.font[variant] or theme.font.body)
+		inst.Font = fontOf(node.font or theme.font[variant] or theme.font.body)
 		inst.TextSize = fsize
 		inst.TextWrapped = true
 		inst.RichText = true
 		inst.Text = node.text or ""
 		inst.TextColor3 = col(node.color, (variant == "caption") and pcol(theme, "textMuted") or pcol(theme, "text"))
-		inst.TextXAlignment = (node.align == "center" and Enum.TextXAlignment.Center)
-			or (node.align == "right" and Enum.TextXAlignment.Right)
-			or Enum.TextXAlignment.Left
+		inst.TextXAlignment = textAlign(node.align)
 		inst.AutomaticSize = Enum.AutomaticSize.Y
 		inst.Size = UDim2.new(1, 0, 0, fsize + 4)
 	elseif t == "button" then
-		inst = Instance.new("TextButton")
+		inst = ownBuildInstance(Instance.new("TextButton"), cleanupOwner)
 		inst.AutoButtonColor = true
 		local variant = node.variant or "primary"
 		local bg, txt, strokeC
@@ -250,18 +329,18 @@ function buildNode(node, theme, layoutDir)
 			inst.BackgroundTransparency = 1
 		else
 			inst.BackgroundColor3 = col(node.bg, bg)
-			addGradient(inst, theme.effects.gradient, theme.effects.gradientRotation)
 		end
 		inst.Text = node.text or "Button"
-		inst.Font = fontOf(theme.font.heading)
+		inst.Font = fontOf(node.font or theme.font.heading)
 		inst.TextSize = node.textSize or theme.font.bodySize
 		inst.TextColor3 = col(node.color, txt)
+		inst.TextXAlignment = textAlign(node.align)
 		addCorner(inst, node.cornerRadius or theme.shape.corner)
 		addStroke(inst, col(node.strokeColor, strokeC), node.strokeThickness or theme.shape.stroke, theme.shape.strokeTransparency)
 		addPadding(inst, math.floor((node.padding or theme.shape.padding) * 0.5))
 		inst.Size = UDim2.new(1, 0, 0, 40)
 	elseif t == "bar" then
-		inst = Instance.new("Frame")
+		inst = ownBuildInstance(Instance.new("Frame"), cleanupOwner)
 		inst.BackgroundColor3 = col(node.bg, pcol(theme, "surfaceAlt"))
 		inst.ClipsDescendants = true
 		addCorner(inst, node.cornerRadius or theme.shape.corner)
@@ -278,9 +357,10 @@ function buildNode(node, theme, layoutDir)
 		fillF.Parent = inst
 		if node.label or node.showValue then
 			local lab = Instance.new("TextLabel")
+			lab.Name = "BarLabel"
 			lab.BackgroundTransparency = 1
 			lab.Size = UDim2.new(1, 0, 1, 0)
-			lab.Font = fontOf(theme.font.caption)
+			lab.Font = fontOf(node.font or theme.font.caption)
 			lab.TextSize = theme.font.captionSize
 			lab.TextColor3 = pcol(theme, "text")
 			local txt = node.label or ""
@@ -291,8 +371,14 @@ function buildNode(node, theme, layoutDir)
 			lab.ZIndex = 2
 			lab.Parent = inst
 		end
+		if node.label then
+			inst:SetAttribute("BuildKitUiBarLabel", node.label)
+		end
+		if node.showValue then
+			inst:SetAttribute("BuildKitUiBarShowValue", true)
+		end
 	elseif t == "icon" then
-		inst = Instance.new(node.button and "ImageButton" or "ImageLabel")
+		inst = ownBuildInstance(Instance.new(node.button and "ImageButton" or "ImageLabel"), cleanupOwner)
 		if node.bg then
 			inst.BackgroundColor3 = col(node.bg, pcol(theme, "surface"))
 			addCorner(inst, node.cornerRadius or theme.shape.corner)
@@ -306,33 +392,46 @@ function buildNode(node, theme, layoutDir)
 		inst.Image = img
 		inst.Size = UDim2.new(0, 48, 0, 48)
 	elseif t == "input" then
-		inst = Instance.new("TextBox")
+		inst = ownBuildInstance(Instance.new("TextBox"), cleanupOwner)
 		inst.BackgroundColor3 = col(node.bg, pcol(theme, "surfaceAlt"))
 		inst.Text = node.text or ""
 		inst.PlaceholderText = node.placeholder or ""
 		inst.PlaceholderColor3 = pcol(theme, "textMuted")
-		inst.Font = fontOf(theme.font.body)
+		inst.Font = fontOf(node.font or theme.font.body)
 		inst.TextSize = node.textSize or theme.font.bodySize
 		inst.TextColor3 = col(node.color, pcol(theme, "text"))
-		inst.TextXAlignment = Enum.TextXAlignment.Left
+		inst.TextXAlignment = textAlign(node.align)
 		inst.ClearTextOnFocus = false
 		addCorner(inst, node.cornerRadius or theme.shape.corner)
 		addStroke(inst, col(node.strokeColor, pcol(theme, "stroke")), node.strokeThickness or theme.shape.stroke, theme.shape.strokeTransparency)
 		addPadding(inst, math.floor((node.padding or theme.shape.padding) * 0.6))
 		inst.Size = UDim2.new(1, 0, 0, 40)
 	elseif t == "divider" then
-		inst = Instance.new("Frame")
+		inst = ownBuildInstance(Instance.new("Frame"), cleanupOwner)
 		inst.BackgroundColor3 = col(node.color, pcol(theme, "stroke"))
 		inst.BackgroundTransparency = node.transparency or 0.3
 		inst.BorderSizePixel = 0
 		inst.Size = UDim2.new(1, 0, 0, node.strokeThickness or 1)
 	elseif t == "spacer" then
-		inst = Instance.new("Frame")
+		inst = ownBuildInstance(Instance.new("Frame"), cleanupOwner)
 		inst.BackgroundTransparency = 1
 		inst.Size = UDim2.new(1, 0, 0, node.gap or theme.shape.gap)
 	else
 		-- container: panel / list / grid
-		inst = Instance.new("Frame")
+		local scroll = node.scroll == true and (t == "panel" or t == "list" or t == "grid")
+		local manualLayout = node.manualLayout == true
+		inst = ownBuildInstance(Instance.new(scroll and "ScrollingFrame" or "Frame"), cleanupOwner)
+		if scroll then
+			inst.ScrollBarThickness = 6
+			inst.CanvasSize = UDim2.new(0, 0, 0, 0)
+			local scrollAxis = (t == "grid" and "xy") or (node.fill == "horizontal" and "x") or "y"
+			inst.AutomaticCanvasSize = (scrollAxis == "xy" and Enum.AutomaticSize.XY)
+				or (scrollAxis == "x" and Enum.AutomaticSize.X)
+				or Enum.AutomaticSize.Y
+			inst.ScrollingDirection = (scrollAxis == "xy" and Enum.ScrollingDirection.XY)
+				or (scrollAxis == "x" and Enum.ScrollingDirection.X)
+				or Enum.ScrollingDirection.Y
+		end
 		if t == "list" then
 			if node.bg then
 				inst.BackgroundColor3 = col(node.bg, pcol(theme, "surface"))
@@ -343,11 +442,14 @@ function buildNode(node, theme, layoutDir)
 			inst.BackgroundColor3 = col(node.bg, pcol(theme, "surface"))
 			addCorner(inst, node.cornerRadius or theme.shape.corner)
 			addStroke(inst, col(node.strokeColor, pcol(theme, "stroke")), node.strokeThickness or theme.shape.stroke, theme.shape.strokeTransparency)
-			addGradient(inst, theme.effects.gradient, theme.effects.gradientRotation)
 		end
-		addPadding(inst, node.padding or theme.shape.padding)
+		-- Manual children use authored coordinates relative to the outer bounds;
+		-- the viewer encodes the padding clamp in those coordinates.
+		if not manualLayout then
+			addPadding(inst, node.padding or theme.shape.padding)
+		end
 		inst.Size = UDim2.new(0, 300, 0, 200)
-		if t == "grid" then
+		if t == "grid" and not manualLayout then
 			local cell = UDim2.fromOffset(100, 100)
 			local cw, ch = xy(node.cellSize)
 			if cw then
@@ -361,7 +463,7 @@ function buildNode(node, theme, layoutDir)
 			if node.children then
 				local order = 0
 				for _, child in ipairs(node.children) do
-					local ci = buildNode(child, theme, "grid")
+					local ci = buildNode(child, theme, "grid", cleanupOwner)
 					if ci then
 						order += 1
 						ci.LayoutOrder = order
@@ -370,12 +472,15 @@ function buildNode(node, theme, layoutDir)
 				end
 			end
 		else
-			applyChildren(inst, node, theme)
+			applyChildren(inst, node, theme, cleanupOwner)
 		end
 	end
 
 	-- common props
 	inst.Name = node.name or (t:sub(1, 1):upper() .. t:sub(2))
+	if node.id ~= nil then
+		inst:SetAttribute("BuildKitUiNodeId", tostring(node.id))
+	end
 	if inst:IsA("GuiObject") then
 		inst.BorderSizePixel = 0
 	end
@@ -398,12 +503,49 @@ function buildNode(node, theme, layoutDir)
 	if node.visible == false then
 		inst.Visible = false
 	end
+	if t == "label" then
+		if node.gradient ~= nil then
+			applyNodeGradient(inst, node, theme, false)
+		end
+	elseif t == "button" then
+		-- Ghost buttons historically had no theme gradient. Explicit node
+		-- gradients remain available, but omission keeps that legacy behavior.
+		applyNodeGradient(inst, node, theme, node.variant ~= "ghost")
+	elseif t == "panel" or t == "grid" then
+		if node.scroll ~= true then
+			applyNodeGradient(inst, node, theme, true)
+		end
+	elseif t == "list" and node.gradient ~= nil then
+		applyNodeGradient(inst, node, theme, false)
+	end
 	-- vertical layout: default cross-axis width to fill unless sized explicitly
 	if layoutDir == "vertical" and not node.size then
 		inst.Size = UDim2.new(1, 0, inst.Size.Y.Scale, inst.Size.Y.Offset)
 	end
 	applyPlacement(inst, node, inLayout)
 	return inst
+end
+
+local function cleanupBuildOwner(cleanupOwner)
+	for index = #cleanupOwner, 1, -1 do
+		pcall(function()
+			cleanupOwner[index]:Destroy()
+		end)
+	end
+end
+
+function buildNode(node, theme, layoutDir, cleanupOwner)
+	local owner = cleanupOwner or {}
+	local ok, result = pcall(function()
+		return buildNodeImpl(node, theme, layoutDir, owner)
+	end)
+	if not ok then
+		if not cleanupOwner then
+			cleanupBuildOwner(owner)
+		end
+		error(result, 0)
+	end
+	return result
 end
 
 --#region exports (generated — do not hand-edit)

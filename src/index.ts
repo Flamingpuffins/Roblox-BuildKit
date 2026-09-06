@@ -7,7 +7,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFile, readdir, stat, mkdir } from "node:fs/promises";
@@ -39,6 +39,9 @@ import { applyStageReparent, parseStageReparentRequest } from "./stage-reparent.
 import { overlayMirrorTransforms, type MirrorTransform } from "./mirror-sync.js";
 import { configureMirrorMaxParts, getMirrorOptions, mirrorOptions, parseMirrorMaxParts } from "./mirror-options.js";
 import { writeAtomicFile } from "./atomic-file.js";
+import { UiService } from "./ui-service.js";
+import { CONFIG_DIR } from "./config.js";
+import { UI_WORKBENCH_DIRECTORY } from "./ui-workbench.js";
 import { diffMapRules, MapWatcher, type MapFileState, type MapPlacementRule } from "./map-workflow.js";
 import {
   compareConformance,
@@ -64,6 +67,8 @@ const SERVER_VERSION = (await readFile(path.resolve(__dirname, "..", "package.js
   .match(/"version":\s*"([^"]+)"/)?.[1] ?? "0.0.0";
 
 const bridge = new Bridge();
+const UI_DIR = path.resolve(process.env.BUILDKIT_UI_DIR || path.join(CONFIG_DIR, UI_WORKBENCH_DIRECTORY));
+const uiService = new UiService({ bridge, directory: UI_DIR, viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/ui.html` });
 
 function imageResult(base64: string, note?: string) {
   const content: any[] = [{ type: "image" as const, data: base64, mimeType: "image/png" }];
@@ -112,6 +117,23 @@ async function run(action: string, args: unknown, timeoutMs = 30_000) {
 
 const server = new McpServer({ name: "roblox-buildkit", version: SERVER_VERSION });
 
+const configuredShutdownTimeout = Number(process.env.BUILDKIT_SHUTDOWN_TIMEOUT_MS || 5_000);
+const SHUTDOWN_TIMEOUT_MS = Number.isFinite(configuredShutdownTimeout)
+  ? Math.max(1_000, Math.min(60_000, configuredShutdownTimeout))
+  : 5_000;
+let shutdownStarted = false;
+let shutdownCode = 0;
+let shutdownReason = "";
+let shutdownPromise: Promise<void> | undefined;
+let parentPollTimer: NodeJS.Timeout | undefined;
+let stdioTransport: StdioServerTransport | undefined;
+let viewerServer: ReturnType<typeof createServer> | undefined;
+let viewerServerOwner = false;
+let viewerStartPromise: Promise<void> | undefined;
+let viewerStartCancel: (() => void) | undefined;
+const viewerHandlers = new Set<Promise<void>>();
+const pipelineChildren = new Set<ChildProcess>();
+
 type ToolCatalogEntry = {
   handle: RegisteredTool;
   title?: string;
@@ -125,19 +147,23 @@ const toolCatalog = new Map<string, ToolCatalogEntry>();
 let sharedViewer = false;
 const stageInstance = randomUUID();
 const sharedStageTools = new Map<string, { schema: z.ZodType; run: (args: any) => Promise<any> }>();
+const sharedUiTools = new Map<string, { schema: z.ZodType; run: (args: any) => Promise<any> }>();
 const nativeRegisterTool = server.registerTool.bind(server);
 const registerTool = ((name: string, config: any, callback: any) => {
   const shared = ["rbx_stage_build", "rbx_stage_clear", "rbx_stage_commit", "rbx_stage_status", "rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_qa", "rbx_stage_render", "rbx_stage_verify", "rbx_stage_connect", "rbx_socket_align"].includes(name);
+  const sharedUi = name === "rbx_ui";
   if (shared) sharedStageTools.set(name, { schema: z.object(config.inputSchema), run: callback });
+  if (sharedUi) sharedUiTools.set(name, { schema: z.object(config.inputSchema), run: callback });
   const handle = nativeRegisterTool(name, config, async (...args: any[]) => {
-    if (!shared || !sharedViewer) return callback(...args);
+    if (shutdownStarted) return errResult(new Error("BuildKit shutdown requested"));
+    if ((!shared && !sharedUi) || !sharedViewer) return callback(...args);
     try {
-      const response = await fetch(`http://127.0.0.1:${VIEWER_PORT}/stage/tool`, {
+      const response = await fetch(`http://127.0.0.1:${VIEWER_PORT}/${sharedUi ? "ui" : "stage"}/tool`, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, args: args[0], place: bridge.getActivePlace() }), signal: AbortSignal.timeout(180_000),
       });
       const result = await response.json() as any;
-      if (!response.ok || !Array.isArray(result.content)) throw new Error(result.error || "viewer owner does not support shared Stage tools; restart it with the updated build");
+      if (!response.ok || !Array.isArray(result.content)) throw new Error(result.error || `viewer owner does not support shared ${sharedUi ? "UI" : "Stage"} tools; restart it with the updated build`);
       return result;
     } catch (error) { return errResult(error); }
   });
@@ -264,6 +290,57 @@ registerTool(
         return imageResult(b64, `preview ON for "${a.name}"`);
       }
       return textResult({ name: a.name, preview: "off", cleared: res?.cleared ?? 0 });
+    } catch (e) {
+      return errResult(e);
+    }
+  }
+);
+
+// --- UI workbench: shared editable simulation + portable Studio publication ---
+registerTool(
+  "rbx_ui",
+  {
+    title: "Edit UI workbench",
+    description:
+      "Inspect and edit the shared declarative UI workbench, save/load portable documents, interact with its bounded preview state, render the actual browser UI, upload retained PNG/JPEG sources, or publish the current document to the selected Studio Edit plugin. " +
+      "Mutating actions require expectedRevision from the latest state snapshot; state/document summaries omit image bytes. A redacted document may be submitted again at the same document id and expectedRevision: retained source bytes are hydrated for matching image ids and mime types. New or mismatched documents must provide their own sources. importImage is MCP-only and accepts one explicitly chosen absolute local file. " +
+      "publish uses the compiled UI runtime and document.initialState by default, not the current preview state; set includePreviewState=true only when that override is intentional. UI documents may declare connections:[{id,fromPanelId,toPanelId,triggerNodeId,hideStartingPanel}] for runtime panel transitions and positioning:{panelIds:string[]} for the shared positioning view. importPositioning derives starting panel IDs from the current canonical document and requires expectedRevision. MCP setDocument automatically records durable AI and Recent UI generation history; browser edits are not recorded. list exposes My Library, AI Library, and Recent UI generations; Studio Play-mode publication is refused by the plugin. " +
+      "exportReact generates React Lua source (a visual component plus a standalone React.useReducer demo wrapper, and by default a mount/unmount example) for the current supported document schema; it is read-only, never uploads assets, and the output is a plain-text artifact that is never run on this server -- use it alongside export/publish, not instead of them. exportSettings/updateExportSettings hold only the browser/MCP's preselected default export format (json or react); this preference never mutates the document, runs a conversion, or affects publish, and is unrelated to the openCloud/creator upload settings.",
+    inputSchema: {
+      action: z.enum(["state", "document", "interact", "setDocument", "setState", "reset", "undo", "redo", "restoreHistory", "save", "load", "list", "listImages", "libraryImage", "reuseImage", "createCategory", "setCategory", "export", "exportReact", "exportSettings", "updateExportSettings", "importPositioning", "publish", "upload", "importImage", "render"]),
+      expectedRevision: z.number().int().nonnegative().optional().describe("Required for every mutating action; use the revision from the latest state snapshot."),
+      historyLabel: z.string().trim().min(1).max(120).optional().describe("setDocument: short label for the authoring history entry."),
+      index: z.number().int().nonnegative().optional().describe("restoreHistory: history entry index."),
+      document: z.object({}).passthrough().optional().describe("setDocument: UiDocument v1 with version,id,name,theme?,root,initialState,interactions,bindings,images,connections?,positioning?; connections are {id,fromPanelId,toPanelId,triggerNodeId,hideStartingPanel:boolean}; positioning is {panelIds:string[]} and is derived by importPositioning. Node ids are unique and image refs use image:<id>. Redacted current images may omit dataBase64."),
+      nodeId: z.string().optional().describe("interact: target node id."),
+      event: z.enum(["click", "input"]).optional().describe("interact: click or input."),
+      value: z.union([z.string(), z.number(), z.boolean()]).optional().describe("interact: input value for an input action; document actions are set/increment/toggle and '$input' uses this value."),
+      state: z.object({}).passthrough().optional().describe("setState: complete scalar preview state from the latest snapshot.state (including compiled panel visibility keys)."),
+      name: z.string().optional().describe("save/createCategory or importImage: document/category/image name; createCategory requires a non-empty name."),
+      id: z.string().optional().describe("load/setCategory: saved UI library item id; libraryImage/reuseImage: 64-character image SHA256 id."),
+      bucket: z.enum(["my", "ai", "recent"]).optional().describe("list filter, save destination, or load/setCategory disambiguator; save accepts my or ai, while recent is immutable."),
+      category: z.string().optional().describe("list/save/setCategory category; empty string is Uncategorized."),
+      imageId: z.string().optional().describe("upload: portable image id."),
+      path: z.string().optional().describe("importImage: absolute local PNG/JPEG path chosen by the user or agent."),
+      autoUpload: z.boolean().optional().describe("importImage/publish: explicit override for persisted autoUploadImages."),
+      includePreviewState: z.boolean().optional().describe("save/export/exportReact/publish: explicitly include current preview state; default false."),
+      placeholderImages: z.boolean().optional().describe("exportReact: render a labeled gray placeholder for image:<id> refs missing an approved asset id, instead of blocking the export."),
+      includeMountExample: z.boolean().optional().describe("exportReact: emit a <Name>.example.client.luau mount/unmount example alongside the component; default true."),
+      defaultExportFormat: z.enum(["json", "react"]).optional().describe("updateExportSettings: the browser/MCP's preselected export format. Preference only -- never mutates the document, runs a conversion, or affects publish."),
+      width: z.number().int().min(256).max(1600).optional().describe("render width in pixels."),
+      height: z.number().int().min(256).max(1600).optional().describe("render height in pixels."),
+    },
+  },
+  async (a) => {
+    try {
+      const result = await uiService.action(a as any, { allowLocalImport: true, includeImageData: false, source: "ai" });
+      if (a.action === "render") {
+        return imageResult(result.imageBase64, `UI render at revision ${result.revision}; this is browser simulation only and has no Studio side effects.`);
+      }
+      if (a.action === "exportReact") {
+        return textResult({ ...result, note: "React Lua source export. This is a generated artifact, not trusted executable input; it is never run on this server. Portable JSON export and native Send to Studio publication are unaffected." });
+      }
+      return textResult(result);
     } catch (e) {
       return errResult(e);
     }
@@ -1008,6 +1085,7 @@ function broadcastStage(stage: StageRuntime) {
 
 const generatorWatcher = new GeneratorWatcher(GENERATORS_DIR, {
   onChange: (states) => {
+    if (shutdownStarted) return;
     latestGenerations = states.map((generation) => {
       const previous = latestGenerations.find((item) => item.name === generation.name);
       return { ...generation, ops: carryStageIds(generation.ops, previous?.ops) };
@@ -1017,7 +1095,7 @@ const generatorWatcher = new GeneratorWatcher(GENERATORS_DIR, {
       broadcastStage(stage);
     }
   },
-  onError: (error) => console.error("[buildkit] generator watcher error:", error),
+  onError: (error) => { if (!shutdownStarted) console.error("[buildkit] generator watcher error:", error); },
 });
 
 type AppliedMapState = {
@@ -1111,6 +1189,7 @@ function mapStatusSummary() {
 }
 
 function queueMapApply<T>(work: () => Promise<T>): Promise<T> {
+  if (shutdownStarted) return Promise.reject(new Error("BuildKit shutdown requested"));
   const request = mapApplyTail.then(work, work);
   mapApplyTail = request.then(() => undefined, () => undefined);
   return request;
@@ -1155,7 +1234,7 @@ async function applyCurrentMap(name: string) {
 }
 
 async function autoApplyMaps(states: MapFileState[], removed: string[]) {
-  if (!mapAutoApply) return;
+  if (shutdownStarted || !mapAutoApply) return;
   for (const state of states) {
     if (state.error) continue;
     const previous = appliedMaps.get(state.name)?.rules ?? [];
@@ -1169,12 +1248,13 @@ async function autoApplyMaps(states: MapFileState[], removed: string[]) {
 
 const mapWatcher = new MapWatcher(MAPS_DIR, {
   onChange: async (states, removed) => {
+    if (shutdownStarted) return;
     mapStates.clear();
     for (const state of states) mapStates.set(state.name, state);
     liveBroadcast("map-sync", mapStatusSummary());
     await autoApplyMaps(states, removed);
   },
-  onError: (error) => console.error("[buildkit] map watcher error:", error),
+  onError: (error) => { if (!shutdownStarted) console.error("[buildkit] map watcher error:", error); },
 });
 
 registerTool(
@@ -1861,6 +1941,7 @@ async function loadMirrorFromDisk() {
 }
 
 async function writeMirror(dump: unknown, notify: boolean, acknowledge = notify) {
+  if (shutdownStarted) return false;
   const overlay = overlayMirrorTransforms(dump, [...mirrorClientOverrides.values()], acknowledge);
   for (const target of [...overlay.acknowledged, ...overlay.missing]) mirrorClientOverrides.delete(target);
   const candidate = withoutMirrorRevision(overlay.dump);
@@ -3068,22 +3149,33 @@ const PIPELINE_PY = path.resolve(__dirname, "..", "pipeline", "gen_to_roblox.py"
 const HAS_PIPELINE = existsSync(PIPELINE_PY);
 
 function runPipeline(args: string[], env: Record<string, string>): Promise<any> {
+  if (shutdownStarted) return Promise.reject(new Error("BuildKit shutdown requested"));
   return new Promise((resolve, reject) => {
     const py = process.env.BK_PYTHON || "python";
     const child = spawn(py, [PIPELINE_PY, ...args], { env: { ...process.env, ...env } });
+    pipelineChildren.add(child);
     let out = "";
     let err = "";
-    child.stdout.on("data", (d) => (out += d.toString()));
-    child.stderr.on("data", (d) => (err += d.toString()));
-    child.on("error", reject);
+    let settled = false;
+    const finish = (work: () => void) => {
+      if (settled) return;
+      settled = true;
+      pipelineChildren.delete(child);
+      work();
+    };
+    child.stdout?.on("data", (d) => (out += d.toString()));
+    child.stderr?.on("data", (d) => (err += d.toString()));
+    child.on("error", (error) => finish(() => reject(error)));
     child.on("close", (code) => {
-      if (code !== 0) return reject(new Error(`pipeline exited ${code}: ${err.slice(-800)}`));
-      const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
-      try {
-        resolve(JSON.parse(line));
-      } catch {
-        reject(new Error(`pipeline gave no JSON result. stderr tail: ${err.slice(-800)}`));
-      }
+      finish(() => {
+        if (code !== 0) return reject(new Error(`pipeline exited ${code}: ${err.slice(-800)}`));
+        const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
+        try {
+          resolve(JSON.parse(line));
+        } catch {
+          reject(new Error(`pipeline gave no JSON result. stderr tail: ${err.slice(-800)}`));
+        }
+      });
     });
   });
 }
@@ -3219,22 +3311,33 @@ for (const [name, entry] of toolCatalog) {
 
 // Static viewer files and the shared SSE stream live in this process so stage ops and
 // mirror sync reach open browser tabs directly.
-const VIEWER_MIME: Record<string, string> = { ".html": "text/html", ".json": "application/json", ".js": "text/javascript" };
+const VIEWER_MIME: Record<string, string> = {
+  ".html": "text/html",
+  ".json": "application/json",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".css": "text/css",
+};
 const MAX_VIEWER_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_UI_BODY_BYTES = 64 * 1024 * 1024;
+const MAX_UI_SETTINGS_BODY_BYTES = 128 * 1024;
+const UI_ALLOWED_HOSTS = new Set([`127.0.0.1:${VIEWER_PORT}`, `localhost:${VIEWER_PORT}`]);
+const UI_ALLOWED_ORIGINS = new Set([...UI_ALLOWED_HOSTS].map((host) => `http://${host}`));
 
 function viewerJson(res: import("node:http").ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   res.end(JSON.stringify(value));
 }
 
-function readViewerJson(req: import("node:http").IncomingMessage): Promise<any> {
+function readViewerJson(req: import("node:http").IncomingMessage, maxBytes = MAX_VIEWER_BODY_BYTES): Promise<any> {
   return new Promise((resolve, reject) => {
     let body = "";
     let tooLarge = false;
+    req.setEncoding("utf8");
     req.on("data", (chunk) => {
       if (tooLarge) return;
       const next = Buffer.byteLength(body) + Buffer.byteLength(chunk);
-      if (next > MAX_VIEWER_BODY_BYTES) {
+      if (next > maxBytes) {
         tooLarge = true;
         return;
       }
@@ -3243,7 +3346,7 @@ function readViewerJson(req: import("node:http").IncomingMessage): Promise<any> 
     req.on("error", reject);
     req.on("end", () => {
       if (tooLarge) {
-        reject(new Error(`request body exceeds ${MAX_VIEWER_BODY_BYTES} bytes`));
+        reject(new Error(`request body exceeds ${maxBytes} bytes`));
         return;
       }
       try {
@@ -3253,6 +3356,28 @@ function readViewerJson(req: import("node:http").IncomingMessage): Promise<any> 
       }
     });
   });
+}
+
+function isJsonRequest(req: import("node:http").IncomingMessage): boolean {
+  return String(req.headers["content-type"] || "").split(";", 1)[0].trim().toLowerCase() === "application/json";
+}
+
+function guardUiRequest(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, internal = false): boolean {
+  const host = String(req.headers.host || "").toLowerCase();
+  if (!UI_ALLOWED_HOSTS.has(host)) {
+    viewerJson(res, 403, { ok: false, error: "foreign host" });
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && !UI_ALLOWED_ORIGINS.has(String(origin).toLowerCase())) {
+    viewerJson(res, 403, { ok: false, error: "foreign origin" });
+    return false;
+  }
+  if (internal && (origin !== undefined || req.headers["sec-fetch-site"] !== undefined)) {
+    viewerJson(res, 403, { ok: false, error: "internal UI relay only" });
+    return false;
+  }
+  return true;
 }
 
 function applyStageOpPatch(current: StageOp, data: any): StageOp | null {
@@ -3517,8 +3642,23 @@ async function applyClientMirrorTransforms(
 }
 
 function startViewerServer(): Promise<void> {
-  return new Promise((resolve, reject) => {
-  const server = createServer(async (req, res) => {
+  if (shutdownStarted) return Promise.reject(new Error("BuildKit shutdown requested"));
+  const startPromise = new Promise<void>((resolve, reject) => {
+  let settled = false;
+  let cancel: (() => void) | undefined;
+  const finish = (error?: Error) => {
+    if (settled) return;
+    settled = true;
+    if (viewerStartCancel === cancel) viewerStartCancel = undefined;
+    if (error) reject(error);
+    else resolve();
+  };
+  const server = createServer((req, res) => {
+    const handler = (async () => {
+    if (shutdownStarted) {
+      viewerJson(res, 503, { ok: false, error: "BuildKit is shutting down" });
+      return;
+    }
     const url = req.url || "/";
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
@@ -3571,6 +3711,95 @@ function startViewerServer(): Promise<void> {
         }
         viewerJson(res, 200, await tool.run(tool.schema.parse(data.args ?? {})));
       } catch (error) { viewerJson(res, 400, { error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/ui/state" && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        const requestedRevision = requestUrl.searchParams.get("revision");
+        if (requestedRevision !== null && !/^\d+$/.test(requestedRevision)) throw new Error("revision must be a non-negative integer");
+        const revision = uiService.revision();
+        if (requestedRevision !== null && Number(requestedRevision) === revision) {
+          viewerJson(res, 200, { ok: true, revision, unchanged: true });
+        } else {
+          const current = await uiService.action({ action: "state" }, { includeImageData: true });
+          viewerJson(res, 200, { ok: true, ...current });
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        viewerJson(res, 400, { ok: false, error: message });
+      }
+      return;
+    }
+    if (eventPath === "/ui/settings" && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        const settings = await uiService.settings();
+        viewerJson(res, 200, { ok: true, ...settings });
+      } catch (error) {
+        viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+    if (eventPath === "/ui/settings" && req.method === "POST") {
+      if (!guardUiRequest(req, res) || !isJsonRequest(req)) {
+        if (res.writableEnded) return;
+        viewerJson(res, 415, { ok: false, error: "Content-Type must be application/json" });
+        return;
+      }
+      try {
+        const data = await readViewerJson(req, MAX_UI_SETTINGS_BODY_BYTES);
+        const settings = data?.settings && typeof data.settings === "object" && !Array.isArray(data.settings)
+          ? data.settings
+          : (() => {
+            if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+            const copy = { ...data };
+            delete copy.expectedRevision;
+            return copy;
+          })();
+        const updated = await uiService.updateSettings(settings, data?.expectedRevision, true);
+        viewerJson(res, 200, { ok: true, ...updated });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = message.includes("request body exceeds") ? 413 : message.includes("UI changed") ? 409 : 400;
+        viewerJson(res, status, { ok: false, error: message });
+      }
+      return;
+    }
+    if (eventPath === "/ui/action" && req.method === "POST") {
+      if (!guardUiRequest(req, res) || !isJsonRequest(req)) {
+        if (res.writableEnded) return;
+        viewerJson(res, 415, { ok: false, error: "Content-Type must be application/json" });
+        return;
+      }
+      try {
+        const data = await readViewerJson(req, MAX_UI_BODY_BYTES);
+        viewerJson(res, 200, { ok: true, ...(await uiService.action(data, { includeImageData: true })) });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = message.includes("request body exceeds") ? 413 : message.includes("revision") || message.includes("UI changed") ? 409 : 400;
+        viewerJson(res, status, { ok: false, error: message });
+      }
+      return;
+    }
+    if (eventPath === "/ui/tool" && req.method === "POST") {
+      if (!guardUiRequest(req, res, true) || !isJsonRequest(req)) {
+        if (res.writableEnded) return;
+        viewerJson(res, 415, { ok: false, error: "Content-Type must be application/json" });
+        return;
+      }
+      try {
+        const data = await readViewerJson(req, MAX_UI_BODY_BYTES);
+        const tool = sharedUiTools.get(data?.name);
+        if (!tool) { viewerJson(res, 404, { ok: false, error: "unknown shared UI tool" }); return; }
+        if (data.name === "rbx_ui" && data.args?.action === "publish" && data.place !== bridge.getActivePlace()) {
+          viewerJson(res, 409, { ok: false, error: "agent and viewer owner have different active Studio place filters; align them before publishing UI" });
+          return;
+        }
+        viewerJson(res, 200, await tool.run(tool.schema.parse(data.args ?? {})));
+      } catch (error) {
+        viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
       return;
     }
     if (req.method === "GET" && eventPath.startsWith("/asset/")) {
@@ -4068,63 +4297,234 @@ function startViewerServer(): Promise<void> {
       res.writeHead(404);
       res.end("not found");
     }
+    })();
+    viewerHandlers.add(handler);
+    void handler.catch((error) => {
+      if (!shutdownStarted) console.error(`[buildkit] viewer request failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (!res.writableEnded && !res.destroyed) {
+        if (res.headersSent) res.end();
+        else viewerJson(res, 500, { ok: false, error: "viewer request failed" });
+      }
+    }).finally(() => viewerHandlers.delete(handler));
   });
+  viewerServer = server;
+  viewerServerOwner = false;
+  cancel = () => {
+    try { server.close(); } catch { /* listener may not have started */ }
+    finish(new Error("viewer startup cancelled"));
+  };
+  viewerStartCancel = cancel;
   // One viewer owns Stage state per port; other MCP processes relay to that owner.
   // Explicitly different viewer ports still provide independent headless workspaces.
   server.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EADDRINUSE") {
       sharedViewer = true;
-      resolve();
+      if (viewerServer === server) viewerServer = undefined;
+      try { server.close(() => finish()); } catch { finish(); }
       console.error(`[buildkit] viewer port ${VIEWER_PORT} already owned; forwarding Stage tools to its owner`);
     } else {
       console.error(`[buildkit] viewer server error: ${err.message}`);
-      reject(err);
+      finish(err);
     }
   });
-  server.listen(VIEWER_PORT, "127.0.0.1", () => { console.error(`[buildkit] viewer: http://localhost:${VIEWER_PORT}`); resolve(); });
+  server.listen(VIEWER_PORT, "127.0.0.1", () => {
+    if (settled || shutdownStarted) {
+      cancel?.();
+      return;
+    }
+    viewerServerOwner = true;
+    console.error(`[buildkit] viewer: http://localhost:${VIEWER_PORT}`);
+    finish();
+  });
+  });
+  viewerStartPromise = startPromise;
+  return startPromise;
+}
+
+function closeHttpServer(httpServer: ReturnType<typeof createServer>): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    if (!httpServer.listening) {
+      finish();
+      return;
+    }
+    try {
+      httpServer.close(() => finish());
+      httpServer.closeAllConnections?.();
+      httpServer.closeIdleConnections?.();
+    } catch {
+      finish();
+    }
   });
 }
 
-async function main() {
-  await bridge.start(PORT);
-  await stageVisibility.load();
-  await generatorWatcher.start();
-  await mapWatcher.start();
-  stageReady = true;
-  for (const stage of stageRuntimes.values()) stage.dirty = false;
-  await libraryStore.start();
-  await startViewerServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("[buildkit] MCP server ready (stdio)");
-  if (!HAS_PIPELINE) {
-    console.error(`[buildkit] rbx_gen_mesh disabled — no local-gen pipeline at ${PIPELINE_PY}`);
+function closeViewerClients() {
+  for (const res of liveClients) {
+    liveClients.delete(res);
+    try { res.end(); } catch { /* best effort */ }
+    try { res.destroy(); } catch { /* best effort */ }
   }
-  // Exit when the MCP host (our stdin peer) goes away, so we don't orphan and
-  // squat port 44760 — that EADDRINUSE squat breaks the next client's reconnect.
-  let stopping = false;
-  const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    void stageRenderer.close().finally(() => process.exit(0));
+  for (const stage of stageRuntimes.values()) {
+    for (const res of stage.clients) {
+      stage.clients.delete(res);
+      try { res.end(); } catch { /* best effort */ }
+      try { res.destroy(); } catch { /* best effort */ }
+    }
+  }
+}
+
+async function closeViewerServer(): Promise<void> {
+  viewerStartCancel?.();
+  closeViewerClients();
+  const httpServer = viewerServer;
+  const owned = viewerServerOwner;
+  viewerServer = undefined;
+  viewerServerOwner = false;
+  if (!httpServer || (!owned && sharedViewer)) return;
+  const httpClose = closeHttpServer(httpServer);
+  const handlers = Promise.allSettled([...viewerHandlers]);
+  await Promise.allSettled([httpClose, handlers]);
+}
+
+function stopPipelineChildren() {
+  for (const child of pipelineChildren) {
+    try { child.kill(); } catch { /* best effort; only owned children are tracked */ }
+  }
+}
+
+function ensureRunning() {
+  if (shutdownStarted) throw new Error("BuildKit shutdown requested");
+}
+
+async function performShutdown(): Promise<void> {
+  if (parentPollTimer) {
+    clearInterval(parentPollTimer);
+    parentPollTimer = undefined;
+  }
+
+  stopPipelineChildren();
+  const viewerClose = closeViewerServer();
+  const watcherClose = Promise.allSettled([generatorWatcher.close(), mapWatcher.close()]);
+  const bridgeClose = bridge.stop();
+  const uiClose = uiService.close();
+  const stageClose = stageRenderer.close();
+  const libraryDrain = libraryStore.drain();
+
+  await Promise.allSettled([
+    viewerClose,
+    viewerStartPromise,
+    watcherClose,
+    bridgeClose,
+    uiClose,
+    stageClose,
+    libraryDrain,
+  ]);
+  await Promise.allSettled([mapApplyTail, mirrorWriteTail, mirrorTransformTail]);
+  await Promise.allSettled([
+    Promise.resolve().then(() => server.close()),
+    Promise.resolve().then(() => stdioTransport?.close()),
+  ]);
+}
+
+function requestShutdown(code: number, reason: string): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownStarted = true;
+  shutdownCode = code;
+  shutdownReason = reason;
+  shutdownPromise = (async () => {
+    console.error(`[buildkit] shutdown requested: ${shutdownReason}`);
+    let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const drain = performShutdown().catch((error) => {
+      console.error(`[buildkit] shutdown cleanup error: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    await Promise.race([
+      drain,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, SHUTDOWN_TIMEOUT_MS);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (timedOut) console.error(`[buildkit] shutdown cleanup exceeded ${SHUTDOWN_TIMEOUT_MS}ms; forcing exit`);
+    process.exit(shutdownCode);
+  })();
+  return shutdownPromise;
+}
+
+function installLifecycle(transport: StdioServerTransport) {
+  stdioTransport = transport;
+  const onStdinEnd = () => { void requestShutdown(0, "stdio EOF"); };
+  process.stdin.on("end", onStdinEnd);
+  process.stdin.on("close", onStdinEnd);
+  const onStdioError = (stream: string, error: Error) => {
+    if (!shutdownStarted) console.error(`[buildkit] ${stream} error: ${error.message}`);
+    void requestShutdown(1, `${stream} error`);
   };
-  process.stdin.on("end", stop);
-  process.stdin.on("close", stop);
-  // Belt-and-suspenders for the same leak: stdin only gets a clean EOF when the host
-  // shuts down gracefully. If it crashes or is force-killed, Windows often never
-  // delivers that EOF and this process just runs forever (11 of them piled up in one
-  // day). Poll the parent PID directly — process.kill(pid, 0) is a liveness check, not
-  // an actual signal — and exit the moment it's gone, regardless of why.
+  process.stdin.on("error", (error) => onStdioError("stdin", error));
+  process.stdout.on("error", (error) => onStdioError("stdout", error));
+
+  const onSignal = (signal: string) => { void requestShutdown(0, signal); };
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  if (process.platform === "win32") signals.push("SIGBREAK");
+  for (const signal of signals) process.on(signal, onSignal);
+
+  server.server.onclose = () => { void requestShutdown(0, "MCP transport closed"); };
+  server.server.onerror = (error) => {
+    if (!shutdownStarted) console.error(`[buildkit] MCP transport error: ${error.message}`);
+  };
+
   const parentPid = process.ppid;
-  if (parentPid && parentPid > 0) {
-    setInterval(() => {
+  if (parentPid > 0 && parentPid !== process.pid) {
+    parentPollTimer = setInterval(() => {
       try {
         process.kill(parentPid, 0);
-      } catch {
-        console.error(`[buildkit] parent process ${parentPid} is gone — exiting to avoid orphaning`);
-        stop();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+          console.error(`[buildkit] parent process ${parentPid} is gone — exiting to avoid orphaning`);
+          void requestShutdown(0, "parent disappeared");
+        }
       }
-    }, 5000).unref();
+    }, 5_000);
+    parentPollTimer.unref();
+  }
+  if (process.stdin.readableEnded) queueMicrotask(onStdinEnd);
+}
+
+async function main() {
+  const transport = new StdioServerTransport();
+  installLifecycle(transport);
+  try {
+    await bridge.start(PORT);
+    ensureRunning();
+    await stageVisibility.load();
+    ensureRunning();
+    await generatorWatcher.start();
+    ensureRunning();
+    await mapWatcher.start();
+    ensureRunning();
+    stageReady = true;
+    for (const stage of stageRuntimes.values()) stage.dirty = false;
+    await libraryStore.start();
+    ensureRunning();
+    await startViewerServer();
+    ensureRunning();
+    await server.connect(transport);
+    ensureRunning();
+    console.error("[buildkit] MCP server ready (stdio)");
+    if (!HAS_PIPELINE) {
+      console.error(`[buildkit] rbx_gen_mesh disabled — no local-gen pipeline at ${PIPELINE_PY}`);
+    }
+  } catch (error) {
+    if (!shutdownStarted) console.error("[buildkit] fatal:", error);
+    await requestShutdown(shutdownStarted ? 0 : 1, shutdownStarted ? "startup interrupted" : "startup failure");
   }
 }
 
@@ -4134,6 +4534,6 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   main().catch((e) => {
     console.error("[buildkit] fatal:", e);
-    process.exit(1);
+    void requestShutdown(1, "unhandled startup failure");
   });
 }

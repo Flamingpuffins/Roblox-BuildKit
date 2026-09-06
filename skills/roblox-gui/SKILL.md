@@ -5,6 +5,41 @@ description: "Use when building, animating, or debugging Roblox GUI elements inc
 
 # Roblox GUI Reference
 
+## BuildKit UI Workbench first
+
+For BuildKit screen UI, discover and enable `rbx_ui` using `rbx_list_tools` and
+`rbx_enable_tools`. Inspect its current schema and state before writing. Prefer the
+UI Workbench document workflow over the legacy direct-Studio `rbx_gui` route below.
+
+1. Read the current document and revision; save user work before replacing it.
+   `setDocument` requires `expectedRevision` from that read. On conflict, re-read
+   and reconcile instead of overwriting another editor's changes.
+2. Author the supported document nodes, state, bindings, and interactions. Check
+   the live schema (or checkout-relative `src/gui.ts` and `src/ui-workbench.ts`)
+   for exact fields. Do not invent arbitrary callback functions or unsupported bindings.
+3. Inspect the Workbench at the running viewer's `/ui.html` address. Test click/input
+   flows, scrolling, long text, and narrow viewports. Browser simulation is not a
+   Roblox runtime test and must not grant currency, inventory, or purchases.
+4. Export JSON for portable editing, or use `exportReact` for React-Lua source.
+   Review export diagnostics and asset permissions. React export does not install
+   React/ReactRoblox, import arbitrary React code, or publish React directly.
+   Changing the default export format is separate from publishing.
+5. Publish native UI only to the authorized Studio target. Verify it in Play,
+   including respawn, touch/gamepad focus, and server-authoritative actions.
+
+Use one layout owner per container: list/grid flow or manual placement, not both.
+Size from content plus padding and gaps; constrain text growth and scroll overflow.
+Keep background gradients separate from label text color. In the document schema,
+position/offset pairs are numeric, not percentage strings; omit gradient fields on
+node kinds that do not support them. Use only verified image assets or clearly
+labeled placeholders. Existing project style wins over a generic theme.
+
+For SurfaceGui/BillboardGui or unsupported runtime behavior, use scoped Luau with
+the project's existing sync setup. Read back the resulting hierarchy and script
+classes. UI callbacks express intent; authoritative game state stays on the server.
+
+The remainder is native-engine reference and the legacy direct-publish workflow.
+
 ## Raw Luau GUI Container Types
 
 | Container | Parent | Use Case |

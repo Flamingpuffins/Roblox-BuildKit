@@ -142,21 +142,25 @@ export class GeneratorWatcher {
   private timer: NodeJS.Timeout | undefined;
   private states = new Map<string, GeneratorState>();
   private refreshPromise: Promise<GeneratorState[]> | undefined;
+  private closed = false;
 
   constructor(private readonly directory: string, private readonly options: GeneratorWatcherOptions) {}
 
   async start(): Promise<GeneratorState[]> {
+    if (this.closed) return [...this.states.values()];
     await mkdir(this.directory, { recursive: true });
+    if (this.closed) return [...this.states.values()];
     this.watcher = watch(this.directory, { persistent: false }, () => this.schedule());
-    this.watcher.on("error", (error) => this.options.onError?.(error));
+    this.watcher.on("error", (error) => { if (!this.closed) this.options.onError?.(error); });
     return this.refresh();
   }
 
   async refresh(): Promise<GeneratorState[]> {
+    if (this.closed) return [...this.states.values()];
     if (this.refreshPromise) return this.refreshPromise;
     this.refreshPromise = loadGenerators(this.directory, this.states, this.options).then(async (states) => {
       this.states = new Map(states.map((state) => [state.name, state]));
-      await this.options.onChange(states);
+      if (!this.closed) await this.options.onChange(states);
       return states;
     }).finally(() => {
       this.refreshPromise = undefined;
@@ -164,14 +168,17 @@ export class GeneratorWatcher {
     return this.refreshPromise;
   }
 
-  close() {
+  async close(): Promise<void> {
+    this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.watcher?.close();
     this.watcher = undefined;
+    await this.refreshPromise?.catch(() => {});
   }
 
   private schedule() {
+    if (this.closed) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = undefined;
