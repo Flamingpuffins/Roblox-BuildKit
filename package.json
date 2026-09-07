@@ -13,6 +13,7 @@
     "setup": "node scripts/setup-mcp.mjs",
     "start": "node dist/index.js",
     "test": "vitest run",
+    "test:react-browser": "tsc && node scripts/test-react-browser.mjs && node scripts/test-react-server.mjs",
     "test:watch": "vitest"
   },
   "dependencies": {

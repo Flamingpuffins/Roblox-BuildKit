@@ -7,3 +7,6 @@
 # Keep the plugin source itself stable across platforms for the same reason: the .rbxmx
 # embeds it verbatim, so a CRLF checkout would change the generated file too.
 *.luau text eol=lf
+
+# Preserve exact vendor bytes recorded in the runtime SHA-256 manifest.
+/viewer/vendor/luau-web/** -text

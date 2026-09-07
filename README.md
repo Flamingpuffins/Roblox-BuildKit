@@ -255,6 +255,79 @@ Use **Options → Force sync** to request an immediate refresh.
 
 ## UI Creator
 
+### React Lua stories (browser preview)
+
+Open **HUD → React stories** or [React stories](http://localhost:8642/react.html).
+This mode reads existing `.story.luau` files and renders an approximate 2D preview
+in the browser. It makes **no Studio/MCP round-trips for rendering**. Agents edit
+the original synced scripts; the browser detects content changes and reloads.
+Use Studio for final visual and interaction verification.
+
+1. Connect an absolute **Synced directory containing service folders**, such as
+   `StarterPlayerScripts` and `ReplicatedStorage`. Files are read, never rewritten.
+2. Select a story returning `{ react = React, reactRoblox = ReactRoblox,
+   controls = { ... }, story = function(props) ... end }`.
+3. Edit scalar controls, resize the preview, and click supported buttons or type
+   in inputs. Control values affect only the preview and are shared between the
+   browser and agent for this server session. Reloading resets component state.
+4. Read **Verification notes** for fidelity gaps. No preview is certified as
+   matching Roblox, even when no execution error occurs.
+
+Agents can select and screenshot a story in a single `rbx_react_preview` call:
+
+```json
+{
+  "action": "render",
+  "root": "C:/path/to/game/Synced",
+  "story": "StarterPlayerScripts/UIKit/Stories/CodesUI.story",
+  "width": 1100,
+  "height": 720
+}
+```
+
+Subsequent `render` calls reuse the selection and read fresh files. `state` lists
+stories and the current revision. `select` accepts `controls` (string, boolean,
+number) and optional `expectedRevision` for guarded edits. The returned image is
+a browser screenshot accompanied by diagnostics. Root/selection are in memory;
+reconnect after restarting BuildKit. The selected workspace is shared per viewer
+server, so coordinate selection when several agents use it.
+
+The runtime executes Luau in a disposable Web Worker using custom-built WASM variants with vendored
+`luau-web@1.4.0` bindings. Its **React compatibility subset is not ReactRoblox**. Supported:
+function components, fragments, basic state/reducer/ref/memo/binding APIs,
+service-relative module requires, scalar story controls, common 2D host elements,
+UDim layout, basic lists/grids, input text and button events. Stroke-ref effects
+receive measured browser host sizes and can update thickness bindings; gradient
+borders and separate text outlines render in CSS. Sibling ZIndex and ScreenGui
+DisplayOrder are supported; Global cross-parent ordering is reported as approximate. Other effects are skipped.
+Refs are limited browser mocks, not Roblox instances. Services, arbitrary Instance creation,
+advanced story controls, context/class components, timers, 3D viewports, precise
+fonts not installed locally, image slicing, rich text and some sizing behavior need Studio or
+future implementation. Invalid/missing modules produce explicit errors. Preview
+images use `/react/image/`: original image bytes when available, otherwise public
+Roblox thumbnails (reported as an approximation). Thumbnail bytes are cached for
+24 hours and concurrent requests for an asset are combined. Moderated/private
+assets without a public thumbnail still show an explicit diagnostic. Original
+asset requests for other BuildKit modes are unchanged.
+
+On Windows the preview reads Fredoka One, Source Sans Pro and the standard image
+placeholder from an installed Roblox content directory. No font files are copied
+into the repository. `BUILDKIT_ROBLOX_CONTENT_DIR` can specify a content directory
+on other setups. Missing fonts fall back explicitly. Image tint, text gradients,
+list anchors and axis-relative padding, focus events, editable text and scrollbar
+styling are supported. DOM nodes are retained during updates to preserve focus,
+scroll position and pointer interaction. General effects and 3D remain Studio-only; supported stroke-ref sizing effects run in the preview.
+
+Only ModuleScript sources are loaded. `.legacy`, `.client`, and `.server` entry
+scripts are excluded. No UI Labs source is incorporated. This is a compatible
+story workflow with an independent preview implementation. The worker is stopped
+after 12 seconds if compilation/rendering stalls. Module and node counts are bounded.
+
+Run `npm run test:react-browser` for the browser-only integration check. To also
+exercise a local project, set `BUILDKIT_REACT_TEST_ROOT` to its Synced directory and
+optionally `BUILDKIT_REACT_TEST_STORY` to comma-separated story paths. This test
+does not run Studio, install the plugin, or request real asset images.
+
 Open [UI Creator](http://localhost:8642/ui.html) while BuildKit is running, or choose
 **HUD** in the browser toolbar. The URL uses the default viewer port; substitute
 your `BUILDKIT_VIEWER_PORT` if configured. UI Creator is independent of the 3D Stage:
@@ -436,3 +509,31 @@ tool registration. CI also type-checks TypeScript, audits dependencies, checks p
 scope/contracts, and runs Selene; live Studio behavior still requires Studio verification.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the installable skills under [skills/](skills/).
+
+### Runtime verification and resource limits
+
+The custom JSPI and Asyncify builds are exercised in Chromium workers, including
+protected pcall/xpcall continuation, a generated 1,801-host tree, component cleanup,
+on-demand module compilation, and TextBox Enter versus ordinary blur. Force a
+variant with `?runtime=jspi` or `?runtime=asyncify`; normal use selects by browser
+capability. Chromium is the verified browser; Firefox/Safari are not certified by
+these tests. CI runs both variants on the existing OS matrix. See the vendor
+BUILD.json and BUILDKIT-NOTICE.md for pins, checksums, flags, licenses, and rebuilds.
+
+WASM starts at 32 MiB and is capped at 128 MiB; serialized reports are capped at
+8 MiB. Only required modules compile, so an unused file's syntax error does not
+break the selected story. Removed or replaced components release their hooks,
+refs, and supported subscriptions. Effects outside the stated subset remain skipped.
+
+Captures/actions have an eight-operation queue. Image loading permits six active
+loads and 256 distinct pending entries, streams downloads under an 8 MiB limit,
+and validates original-image as well as thumbnail redirects. Browser image caches
+are limited to 256 images / 64 MiB, revoke object URLs and abort loads on story
+reload, and bound retained gradient variants to 32 entries / 32 MiB. These are
+resource guards, not a security-sandbox guarantee.
+
+The external Assets catalogue's earlier fixed-WASM-heap failure is resolved: it
+loads 1,737 hosts with the custom runtime. Automatic sizing, fallback fonts, and
+text truncation still affect its appearance. The original 102-test count included
+six pre-existing local Vitest files; the two distributable React Vitest files now
+contain ten tests. Browser/server regressions run separately.

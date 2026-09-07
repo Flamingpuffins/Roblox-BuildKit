@@ -1,0 +1,30 @@
+{
+  "pins": {
+    "web": "c027116ad475f593a8ee2fc63e53969c83515663",
+    "interop": "7be716561367fdb486e7f4b73c816a94249f4f30",
+    "emscripten": "4.0.8"
+  },
+  "flags": [
+    "ENVIRONMENT=web,worker,node",
+    "ALLOW_MEMORY_GROWTH=1",
+    "INITIAL_MEMORY=33554432",
+    "MAXIMUM_MEMORY=134217728",
+    "ABORTING_MALLOC=0",
+    "JSPI: VM and executable -fwasm-exceptions",
+    "Asyncify: LUA_USE_LONGJMP=1"
+  ],
+  "sha256": {
+    "licenses/luau-web-MIT.txt": "da13f473aaf3a93df2cd536e6772913b46c91a33b8d925ba5f82437f35d2d35e",
+    "src/index.js": "8570d06eb33f2587e199ff70a803fdad499f917a1f62a6b8b515c4e68b26ac50",
+    "src/lib/Luau.Web.JSPI.js": "954cfd2dbebeaae98916d20dc6489b50a81a6d1903095a7974b29a0fdb6ffb20",
+    "src/lib/Luau.Web.Asyncify.js": "d9f5c4d7ff949c343eaddb3693e40c703e47def9224b1b669856030584c62ee2",
+    "licenses/Luau-LICENSE.txt": "1ceedfcc375343e3ec8e56861fa73ba3bd186ed178d5d000546447d358d38949",
+    "licenses/Lua-LICENSE.txt": "1d913b8bad19567e42303dfbc18e9c1e937c3c3f9ad64ae994f1bd18704dd020",
+    "licenses/Emscripten-LICENSE.txt": "620a78084fc7ca97c0b5dea9abf891f3ffcadfdbf305276f099c9c4e12fc1d86",
+    "licenses/compiler-rt-LICENSE.txt": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+    "licenses/musl-COPYRIGHT.txt": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+    "licenses/libcxx-LICENSE.txt": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+    "licenses/libcxxabi-LICENSE.txt": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
+    "licenses/libunwind-LICENSE.txt": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"
+  }
+}

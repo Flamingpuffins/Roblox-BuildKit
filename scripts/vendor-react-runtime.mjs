@@ -1,0 +1,32 @@
+import {readFile,writeFile,mkdir,copyFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const args=Object.fromEntries(process.argv.slice(2).map((arg,i,all)=>arg.startsWith('--')?[arg.slice(2),all[i+1]]:[]).filter(a=>a.length));
+const pins={web:'c027116ad475f593a8ee2fc63e53969c83515663',interop:'7be716561367fdb486e7f4b73c816a94249f4f30',emscripten:'4.0.8'};
+for(const key of ['web','interop','emscripten'])if(!args[key])throw Error('Usage: node scripts/vendor-react-runtime.mjs --web <luau-web checkout> --interop <luau-interop checkout> --emscripten <emscripten directory> [--copy-built true]');
+for(const key of ['web','interop'])if(execFileSync('git',['rev-parse','HEAD'],{cwd:args[key],encoding:'utf8'}).trim()!==pins[key])throw Error('Unexpected '+key+' revision');
+const cmakeFile=path.join(args.interop,'CMakeLists.txt');let cmake=await readFile(cmakeFile,'utf8');
+cmake=cmake.replace('-sENVIRONMENT=web,node','-sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=33554432 -sMAXIMUM_MEMORY=134217728 -sABORTING_MALLOC=0');
+if(!cmake.includes('target_compile_options(Luau.VM PRIVATE -fwasm-exceptions)'))cmake=cmake.replace('    target_compile_options(Luau.Web.JSPI PRIVATE -fwasm-exceptions)','    target_compile_options(Luau.VM PRIVATE -fwasm-exceptions)\n    target_compile_options(Luau.Web.JSPI PRIVATE -fwasm-exceptions)');
+await writeFile(cmakeFile,cmake);
+const build=path.join(args.interop,'build');
+if(!args['copy-built']){
+ const version=await readFile(path.join(args.emscripten,'emscripten-version.txt'),'utf8');if(!version.includes(pins.emscripten))throw Error('Expected Emscripten '+pins.emscripten);
+ execFileSync('cmake',['-S',args.interop,'-B',build,'-G','Ninja','-DCMAKE_TOOLCHAIN_FILE='+path.join(args.emscripten,'cmake/Modules/Platform/Emscripten.cmake'),'-DCMAKE_BUILD_TYPE=Release','-DLUAU_BUILD_WEB=ON','-DLUAU_BUILD_CLI=OFF','-DLUAU_BUILD_TESTS=OFF'],{stdio:'inherit'});
+ execFileSync('cmake',['--build',build,'--target','Luau.Web.JSPI','Luau.Web.Asyncify','-j','4'],{stdio:'inherit'});
+}
+const destination=path.join(root,'viewer/vendor/luau-web');
+const notices=[['Luau-LICENSE.txt',args.interop,'LICENSE.txt'],['Lua-LICENSE.txt',args.interop,'lua_LICENSE.txt'],['Emscripten-LICENSE.txt',args.emscripten,'LICENSE'],['compiler-rt-LICENSE.txt',args.emscripten,'system/lib/compiler-rt/LICENSE.TXT'],['musl-COPYRIGHT.txt',args.emscripten,'system/lib/libc/musl/COPYRIGHT'],['libcxx-LICENSE.txt',args.emscripten,'system/lib/libcxx/LICENSE.TXT'],['libcxxabi-LICENSE.txt',args.emscripten,'system/lib/libcxxabi/LICENSE.TXT'],['libunwind-LICENSE.txt',args.emscripten,'system/lib/libunwind/LICENSE.TXT']];
+await mkdir(path.join(destination,'licenses'),{recursive:true});
+for(const [name,base,file] of notices)await copyFile(path.join(base,file),path.join(destination,'licenses',name));
+for(const variant of ['JSPI','Asyncify'])await copyFile(path.join(build,'Luau.Web.'+variant+'.js'),path.join(destination,'src/lib','Luau.Web.'+variant+'.js'));
+let loader=await readFile(path.join(args.web,'src/index.js'),'utf8');loader=loader.replace("if ('Suspending' in WebAssembly && 'promising' in WebAssembly) {", "const variant=new URL(import.meta.url).searchParams.get('runtime')||'auto'\nconst hasJSPI='Suspending' in WebAssembly && 'promising' in WebAssembly\nif(variant==='jspi'&&!hasJSPI)throw Error('This browser does not support the requested JSPI runtime')\nif (variant!=='asyncify' && hasJSPI) {");await writeFile(path.join(destination,'src/index.js'),loader);
+const bindingNotice='luau-web and Luau Interop attribution\n\nAuthor: xNasuni (as declared by luau-web package.json and upstream project README).\nThe binding package declares MIT but has no standalone LICENSE file.\nLuau/Lua copyright notices are preserved in the adjacent source license files.\n\n'+'Permission is hereby granted'+(await readFile(path.join(args.interop,'LICENSE.txt'),'utf8')).split('Permission is hereby granted')[1];
+await writeFile(path.join(destination,'licenses/luau-web-MIT.txt'),bindingNotice);
+const files=['licenses/luau-web-MIT.txt','src/index.js','src/lib/Luau.Web.JSPI.js','src/lib/Luau.Web.Asyncify.js',...notices.map(n=>'licenses/'+n[0])];
+const hashes={};for(const file of files)hashes[file]=createHash('sha256').update(await readFile(path.join(destination,file))).digest('hex');
+await writeFile(path.join(destination,'BUILD.json'),JSON.stringify({pins,flags:['ENVIRONMENT=web,worker,node','ALLOW_MEMORY_GROWTH=1','INITIAL_MEMORY=33554432','MAXIMUM_MEMORY=134217728','ABORTING_MALLOC=0','JSPI: VM and executable -fwasm-exceptions','Asyncify: LUA_USE_LONGJMP=1'],sha256:hashes},null,2)+'\n');
+console.log('Vendored corrected runtime and dependency notices. Run browser tests with JSPI and Asyncify.');

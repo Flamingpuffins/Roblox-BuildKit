@@ -1,0 +1,3 @@
+#canvas .rbx-scroll::-webkit-scrollbar { width: var(--rbx-scroll-size,12px); height: var(--rbx-scroll-size,12px); }
+#canvas .rbx-scroll::-webkit-scrollbar-thumb { background: var(--rbx-scroll-color,#000); border-radius: 0; }
+#canvas .rbx-scroll::-webkit-scrollbar-track, #canvas .rbx-scroll::-webkit-scrollbar-corner { background: transparent; }

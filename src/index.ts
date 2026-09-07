@@ -40,6 +40,8 @@ import { overlayMirrorTransforms, type MirrorTransform } from "./mirror-sync.js"
 import { configureMirrorMaxParts, getMirrorOptions, mirrorOptions, parseMirrorMaxParts } from "./mirror-options.js";
 import { writeAtomicFile } from "./atomic-file.js";
 import { UiService } from "./ui-service.js";
+import { ReactWorkspace } from "./react-workspace.js";
+import { loadPreviewImage, readRobloxContent } from "./react-assets.js";
 import { CONFIG_DIR } from "./config.js";
 import { UI_WORKBENCH_DIRECTORY } from "./ui-workbench.js";
 import { diffMapRules, MapWatcher, type MapFileState, type MapPlacementRule } from "./map-workflow.js";
@@ -69,6 +71,13 @@ const SERVER_VERSION = (await readFile(path.resolve(__dirname, "..", "package.js
 const bridge = new Bridge();
 const UI_DIR = path.resolve(process.env.BUILDKIT_UI_DIR || path.join(CONFIG_DIR, UI_WORKBENCH_DIRECTORY));
 const uiService = new UiService({ bridge, directory: UI_DIR, viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/ui.html` });
+const reactWorkspace = new ReactWorkspace(`http://127.0.0.1:${VIEWER_PORT}/react.html`);
+const reactPreviewSchema = z.object({
+  action: z.enum(["state", "select", "render"]),
+  root: z.string().optional(), story: z.string().optional(), expectedRevision: z.string().optional(),
+  controls: z.record(z.string(), z.union([z.string().max(4096), z.number().finite(), z.boolean()])).optional(),
+  width: z.number().int().min(256).max(2000).optional(), height: z.number().int().min(256).max(2000).optional(),
+});
 
 function imageResult(base64: string, note?: string) {
   const content: any[] = [{ type: "image" as const, data: base64, mimeType: "image/png" }];
@@ -151,7 +160,7 @@ const sharedUiTools = new Map<string, { schema: z.ZodType; run: (args: any) => P
 const nativeRegisterTool = server.registerTool.bind(server);
 const registerTool = ((name: string, config: any, callback: any) => {
   const shared = ["rbx_stage_build", "rbx_stage_clear", "rbx_stage_commit", "rbx_stage_status", "rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_qa", "rbx_stage_render", "rbx_stage_verify", "rbx_stage_connect", "rbx_socket_align"].includes(name);
-  const sharedUi = name === "rbx_ui";
+  const sharedUi = name === "rbx_ui" || name === "rbx_react_preview";
   if (shared) sharedStageTools.set(name, { schema: z.object(config.inputSchema), run: callback });
   if (sharedUi) sharedUiTools.set(name, { schema: z.object(config.inputSchema), run: callback });
   const handle = nativeRegisterTool(name, config, async (...args: any[]) => {
@@ -174,6 +183,18 @@ const registerTool = ((name: string, config: any, callback: any) => {
 }) as McpServer["registerTool"];
 
 const VIEWS = ["front", "back", "left", "right", "iso", "top"] as const;
+registerTool("rbx_react_preview", {
+  title: "Preview React Lua stories in browser",
+  description: "Run existing .story.luau modules in a browser-only Luau preview subset. No Studio calls. Pass action=render with an absolute Synced root and a service-relative story path to connect and capture in one call. Later renders reuse the selection and read fresh files. Returns a screenshot and fidelity diagnostics; effects, Roblox services and 3D require final Studio verification. action=state lists stories, action=select changes preview-only scalar controls. Scripts remain the source of truth; no source writes.",
+  inputSchema: reactPreviewSchema.shape,
+}, async args => {
+  try {
+    const result = await reactWorkspace.action(reactPreviewSchema.parse(args));
+    if (result.image) { const { image, ...report } = result; return imageResult(image, JSON.stringify(report)); }
+    const { bundle, ...metadata } = result;
+    return textResult({ ...metadata, root: bundle?.root, stories: bundle?.stories ?? [], viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/react.html` });
+  } catch (error) { return errResult(error); }
+});
 const SYNC_REGION = z.union([
   z.object({ center: z.array(z.number()).length(3), radius: z.number().positive() }),
   z.object({ min: z.array(z.number()).length(3), max: z.array(z.number()).length(3) }),
@@ -3711,6 +3732,37 @@ function startViewerServer(): Promise<void> {
         }
         viewerJson(res, 200, await tool.run(tool.schema.parse(data.args ?? {})));
       } catch (error) { viewerJson(res, 400, { error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if ((eventPath.startsWith("/react/image/") || eventPath.startsWith("/react/content/")) && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        if (eventPath.startsWith("/react/image/")) {
+          const asset=await loadPreviewImage(eventPath.slice("/react/image/".length),{cacheDir:path.join(ASSET_CACHE_DIR,"react-preview")});
+          res.writeHead(200,{"content-type":asset.contentType,"cache-control":"private, max-age=3600","x-buildkit-image-source":asset.source});res.end(asset.bytes);
+        } else {
+          const asset=await readRobloxContent(eventPath.slice("/react/content/".length));
+          res.writeHead(200,{"content-type":asset.contentType,"cache-control":"private, max-age=3600"});res.end(asset.bytes);
+        }
+      } catch (error) { viewerJson(res, 502, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/react/state" && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        const state = await reactWorkspace.state();
+        viewerJson(res, 200, { ok: true, ...(requestUrl.searchParams.get("revision") === state.revision ? { revision: state.revision, unchanged: true } : state) });
+      }
+      catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/react/action" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "Content-Type must be application/json" }); return; }
+      try {
+        const args = reactPreviewSchema.parse(await readViewerJson(req, 64 * 1024));
+        viewerJson(res, 200, { ok: true, ...(await reactWorkspace.action(args)) });
+      } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
       return;
     }
     if (eventPath === "/ui/state" && req.method === "GET") {

@@ -22,6 +22,20 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
       - run: npm test
+      # GitHub's Ubuntu image restricts unprivileged user namespaces via AppArmor, so Chromium
+      # aborts with "No usable sandbox!". Re-allow them instead of launching with --no-sandbox,
+      # which would drop the sandbox for the pages these suites render.
+      - name: Allow Chromium's sandbox on Linux runners
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: React preview browser/server regressions (JSPI)
+        run: npm run test:react-browser
+        env:
+          BUILDKIT_REACT_RUNTIME: jspi
+      - name: React preview fallback regressions (Asyncify worker)
+        run: node scripts/test-react-browser.mjs
+        env:
+          BUILDKIT_REACT_RUNTIME: asyncify
       - name: Audit dependencies (must stay clean)
         run: npm audit --audit-level=moderate
       # BuildKitPlugin.rbxmx is generated from the ModuleScripts in plugin/src/*.luau.

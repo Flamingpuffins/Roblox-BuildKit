@@ -54,6 +54,10 @@ dist/
 # Local test suite. Already covered by the root whitelist; kept explicit so adding a new
 # root exception cannot accidentally expose test fixtures.
 /tests/
+!/tests/
+/tests/*
+!/tests/react-workspace.test.ts
+!/tests/react-assets.test.ts
 
 # Machine-local tools and disposable output, including nested project folders.
 .playwright-mcp/
@@ -88,3 +92,6 @@ credentials.json
 secrets.json
 # Viewer JSON files are local scene/UI data, not the application source.
 /viewer/**/*.json
+!/viewer/vendor/luau-web/package.json
+
+!/viewer/vendor/luau-web/BUILD.json
