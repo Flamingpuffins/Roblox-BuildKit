@@ -136,6 +136,10 @@ function publicSettings(value: unknown): Record<string, unknown> {
     creatorId: typeof settings.creatorId === "string" ? settings.creatorId : null,
     creatorType: settings.creatorType === "user" || settings.creatorType === "group" ? settings.creatorType : null,
     autoUploadImages: settings.autoUploadImages === true,
+    comfyUrl: typeof settings.comfyUrl === "string" ? settings.comfyUrl : null,
+    hunyuanUrl: typeof settings.hunyuanUrl === "string" ? settings.hunyuanUrl : null,
+    bridgeTokenSet: settings.bridgeTokenSet === true,
+    autoQA: settings.autoQA !== false,
   };
 }
 

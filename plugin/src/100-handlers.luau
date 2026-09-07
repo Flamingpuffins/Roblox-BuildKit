@@ -4574,7 +4574,7 @@ end)
 -- (body parts, classic clothing and layered fitting) instead of the plugin faking it.
 local AVATAR_BODY_FIELDS = {
 	[17] = "Head", [79] = "Head", [18] = "Face",
-	[27] = "Torso", [28] = "RightArm", [29] = "LeftArm", [30] = "RightLeg", [31] = "LeftLeg",
+	[27] = "Torso", [28] = "RightArm", [29] = "LeftArm", [30] = "LeftLeg", [31] = "RightLeg",
 	[11] = "Shirt", [12] = "Pants", [2] = "GraphicTShirt",
 }
 local AVATAR_ACCESSORY_TYPES = {
@@ -4587,6 +4587,15 @@ local AVATAR_LAYERED_TYPES = {
 	[64] = true, [65] = true, [66] = true, [67] = true, [68] = true,
 	[69] = true, [70] = true, [71] = true, [72] = true,
 }
+-- Animation packs ride along with outfits: a dynamic head brings a MoodAnimation (78), and an
+-- animation bundle brings the walk/run/jump set. HumanoidDescription carries these as properties.
+local AVATAR_ANIMATION_FIELDS = {
+	[48] = "ClimbAnimation", [50] = "FallAnimation", [51] = "IdleAnimation", [52] = "JumpAnimation",
+	[53] = "RunAnimation", [54] = "SwimAnimation", [55] = "WalkAnimation", [78] = "MoodAnimation",
+}
+-- Death (49) and Pose (56) animations have no HumanoidDescription property, so they are reported
+-- as skipped rather than silently dropped or treated as an error.
+local AVATAR_EMOTE_TYPE = 61
 local AVATAR_COLOR_FIELDS = {
 	head = "HeadColor", torso = "TorsoColor", leftArm = "LeftArmColor",
 	rightArm = "RightArmColor", leftLeg = "LeftLegColor", rightLeg = "RightLegColor",
@@ -4595,38 +4604,336 @@ local AVATAR_SCALE_FIELDS = {
 	height = "HeightScale", width = "WidthScale", head = "HeadScale",
 	depth = "DepthScale", proportion = "ProportionScale", bodyType = "BodyTypeScale",
 }
+-- Invisible R15 cages welded inside the R6 blocks so layered clothing has the standard
+-- clothing cages to wrap onto. Mirrors the browser preview's R6_ADAPTER (offsets/sizes read
+-- out of Roblox's own content/avatar/unification/AdapterReference model).
+local AVATAR_R6_ADAPTER = {
+	{ "Torso", "UpperTorso", { 0, 0.225, 0 }, { 2, 1.68, 1 } },
+	{ "Torso", "LowerTorso", { 0, -0.825, 0 }, { 2, 0.4201, 1 } },
+	{ "Left Arm", "LeftHand", { 0, -0.9456, 0 }, { 1, 0.3151, 1 } },
+	{ "Left Arm", "LeftLowerArm", { 0, -0.2884, 0 }, { 1, 1.1045, 1 } },
+	{ "Left Arm", "LeftUpperArm", { 0, 0.334, 0 }, { 1, 1.2271, 1 } },
+	{ "Right Arm", "RightHand", { 0, -0.9456, 0 }, { 1, 0.3151, 1 } },
+	{ "Right Arm", "RightLowerArm", { 0, -0.2884, 0 }, { 1, 1.1045, 1 } },
+	{ "Right Arm", "RightUpperArm", { 0, 0.334, 0 }, { 1, 1.2271, 1 } },
+	{ "Left Leg", "LeftFoot", { 0, -0.8274, 0 }, { 1, 0.315, 1 } },
+	{ "Left Leg", "LeftLowerLeg", { 0, -0.1458, 0 }, { 1, 1.2528, 1 } },
+	{ "Left Leg", "LeftUpperLeg", { 0, 0.6733, 0 }, { 1, 1.2774, 0.9999 } },
+	{ "Right Leg", "RightFoot", { 0, -0.8274, 0 }, { 1, 0.315, 1 } },
+	{ "Right Leg", "RightLowerLeg", { 0, -0.1458, 0 }, { 1, 1.2528, 1 } },
+	{ "Right Leg", "RightUpperLeg", { 0, 0.6733, 0 }, { 1, 1.2774, 0.9999 } },
+}
+
+-- Shared seating helpers: every accessory fix-up goes through these, rigid or layered,
+-- so a handle is never left at an intermediate CFrame that only a reload would resolve.
+-- Adapter pieces live nested under the R6 blocks, so part/attachment lookups search the
+-- whole model and prefer parts parented to another part (the adapter) over top-level blocks.
+local function findSeatingAttachment(model, name)
+	local fallback = nil
+	for _, part in ipairs(model:GetDescendants()) do
+		if part:IsA("BasePart") then
+			local attachment = part:FindFirstChild(name)
+			if attachment and attachment:IsA("Attachment") then
+				if part.Parent and part.Parent:IsA("BasePart") then return attachment end
+				fallback = fallback or attachment
+			end
+		end
+	end
+	return fallback
+end
+
+-- Places a handle exactly on its attachment-derived target and rewrites the weld to match,
+-- covering both weld orientations. Edit mode never solves a fresh weld, so the explicit
+-- CFrame is what actually sticks; the weld rewrite keeps it consistent after reload.
+local function seatHandleOnTarget(handle, weld, bodyPart, target)
+	handle.CFrame = target
+	if weld and (weld:IsA("Weld") or weld:IsA("Motor6D")) then
+		if weld.Part0 == bodyPart and weld.Part1 == handle then
+			weld.C0 = bodyPart.CFrame:ToObjectSpace(target) * weld.C1
+		elseif weld.Part0 == handle and weld.Part1 == bodyPart then
+			weld.C1 = bodyPart.CFrame:ToObjectSpace(target) * weld.C0
+		end
+	end
+end
+
+-- Seats a handle from its own attachment pair against the model (adapter included).
+local function seatHandleFromAttachments(model, handle)
+	local handleAttachment = handle:FindFirstChildWhichIsA("Attachment")
+	if not handleAttachment then return false, "no handle attachment" end
+	local body = findSeatingAttachment(model, handleAttachment.Name)
+	if not body or not body.Parent or not body.Parent:IsA("BasePart") then
+		return false, "no body attachment for " .. handleAttachment.Name
+	end
+	local bodyPart = body.Parent
+	seatHandleOnTarget(handle, handle:FindFirstChild("AccessoryWeld"), bodyPart,
+		bodyPart.CFrame * body.CFrame * handleAttachment.CFrame:Inverse())
+	return true
+end
+
+-- Re-seat rigid accessories from the final attachment pair. This is intentionally after
+-- CreateHumanoidModelFromDescriptionAsync: R6 can create the weld before the handle has its
+-- usable world transform, and anchoring that intermediate transform leaves a floating handle.
+local function refreshRigidAccessories(model)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return false end
+	local refreshed = false
+	for _, accessory in ipairs(model:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or handle:FindFirstChildOfClass("WrapLayer") then continue end
+		local weld = handle:FindFirstChild("AccessoryWeld")
+		if weld then weld:Destroy() end
+		accessory.Parent = nil
+		humanoid:AddAccessory(accessory)
+		refreshed = true
+	end
+	return refreshed
+end
+
+local function repairRigidAccessories(model)
+	for _, accessory in ipairs(model:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or not handle:IsA("BasePart") then continue end
+		if handle:FindFirstChildOfClass("WrapLayer") then continue end
+		seatHandleFromAttachments(model, handle)
+	end
+end
+
+local function applyAvatarVisibility(model, hideHead, hideFace)
+	local head = model:FindFirstChild("Head")
+	if not head or not head:IsA("BasePart") then return end
+	local headHidden = hideHead == true
+	head.Transparency = headHidden and 1 or 0
+	local faceHidden = headHidden or hideFace == true
+	for _, child in ipairs(head:GetDescendants()) do
+		if child:IsA("Decal") or child:IsA("Texture") then
+			child.Transparency = faceHidden and 1 or 0
+		end
+	end
+end
+
+-- Weld invisible caged R15 parts inside the R6 blocks. The parts come from an R15 donor
+-- built from the same HumanoidDescription, so their WrapTarget cages are genuine and the
+-- engine's own layered-clothing deformation keeps working in Studio.
+local function mountR6Adapter(model, donor)
+	local mounted = 0
+	for _, entry in ipairs(AVATAR_R6_ADAPTER) do
+		local blockName, pieceName, offset = entry[1], entry[2], entry[3]
+		local block = model:FindFirstChild(blockName)
+		if not block or not block:IsA("BasePart") then continue end
+		if block:FindFirstChild(pieceName) then continue end
+		local template = donor:FindFirstChild(pieceName, true)
+		if not template or not template:IsA("BasePart") then continue end
+		local piece = template:Clone()
+		for _, child in ipairs(piece:GetChildren()) do
+			if child:IsA("JointInstance") or child:IsA("Constraint") then child:Destroy() end
+		end
+		piece.Name = pieceName
+		piece.Transparency = 1
+		piece.CanCollide = false
+		piece.CanQuery = false
+		piece.CanTouch = false
+		piece.Massless = true
+		pcall(function() piece.CastShadow = false end)
+		-- Keep the donor's own size: it was built from this same description, so its
+		-- scales already match the avatar. Overwriting it would discard body scales.
+		local at = CFrame.new(offset[1], offset[2], offset[3])
+		piece.CFrame = block.CFrame * at
+		local weld = Instance.new("Weld")
+		weld.Name = "BuildKitAdapterWeld"
+		weld.Part0 = block
+		weld.Part1 = piece
+		weld.C0 = at
+		weld.C1 = CFrame.new()
+		weld.Parent = piece
+		piece.Parent = block
+		mounted += 1
+	end
+	return mounted
+end
+
+-- Roblox may drop layered accessories when the target rig is R6. Port the fitted layered
+-- accessories from the R15 donor through the public Humanoid API so they survive insertion,
+-- then seat each one deterministically: Edit mode never solves the fresh weld, so a handle
+-- left at its donor-space CFrame floats until a reload recomputes it.
+local function portLayeredAccessories(model, donor)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return 0 end
+	local layeredNames = {}
+	for _, existing in ipairs(model:GetChildren()) do
+		if existing:IsA("Accessory") then
+			local existingHandle = existing:FindFirstChild("Handle")
+			if existingHandle and existingHandle:FindFirstChildOfClass("WrapLayer") then
+				layeredNames[existing.Name] = true
+			end
+		end
+	end
+	local ported = 0
+	for _, accessory in ipairs(donor:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or not handle:FindFirstChildOfClass("WrapLayer") then continue end
+		if layeredNames[accessory.Name] then continue end
+		local clone = accessory:Clone()
+		-- The clone's weld still points at the donor's body parts, which are destroyed
+		-- below. Drop it so AddAccessory builds a fresh weld against this model.
+		local cloneHandle = clone:FindFirstChild("Handle")
+		if cloneHandle then
+			for _, joint in ipairs(cloneHandle:GetChildren()) do
+				if joint:IsA("JointInstance") or joint:IsA("Constraint") then joint:Destroy() end
+			end
+		end
+		local ok = pcall(function() humanoid:AddAccessory(clone) end)
+		if not ok then
+			pcall(function() clone:Destroy() end)
+			continue
+		end
+		ported += 1
+		layeredNames[accessory.Name] = true
+	end
+	return ported
+end
+
+-- Re-triggers the engine fit for layered garments once the whole assembly is final.
+-- The engine fits garments on arrival and at place load, but not after later steps
+-- settle the rig — so a garment fitted mid-assembly stays wrong until a reload. Moving
+-- each layered accessory out and back in is the in-session equivalent of that reload.
+local function refitLayeredAccessories(model)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return 0 end
+	local layered = {}
+	for _, accessory in ipairs(model:GetChildren()) do
+		if accessory:IsA("Accessory") then
+			local handle = accessory:FindFirstChild("Handle")
+			if handle and handle:FindFirstChildOfClass("WrapLayer") then
+				layered[#layered + 1] = accessory
+			end
+		end
+	end
+	if #layered == 0 then return 0 end
+	for _, accessory in ipairs(layered) do accessory.Parent = nil end
+	task.wait()
+	local refit = 0
+	for _, accessory in ipairs(layered) do
+		if pcall(function() humanoid:AddAccessory(accessory) end) then refit += 1 end
+	end
+	return refit
+end
+
+-- Final verification pass over every accessory handle, run after all other mutations
+-- and waits, immediately before anchoring. Rigid handles are seated explicitly (the
+-- engine leaves them at asset-local transforms in Edit mode). Layered handles are
+-- trusted to the engine's own fit — it converges once the adapter cages exist — and
+-- are only force-seated when far from their attachment-derived target, so a late
+-- engine refit is never fought and a wrong explicit write can't freeze a bad pose.
+local function seatAllAccessories(model)
+	local function cfPos(cf)
+		local p = cf.Position
+		return { r1(p.X), r1(p.Y), r1(p.Z) }
+	end
+	local seated, issues, debug = 0, {}, {}
+	for _, accessory in ipairs(model:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or not handle:IsA("BasePart") then continue end
+		local done, why, via = false, nil, nil
+		if handle:FindFirstChildOfClass("WrapLayer") then
+			local entry = { accessory = accessory.Name }
+			local handleAttachment = handle:FindFirstChildWhichIsA("Attachment")
+			local body = handleAttachment and findSeatingAttachment(model, handleAttachment.Name) or nil
+			if body and body.Parent and body.Parent:IsA("BasePart") then
+				local bodyPart = body.Parent
+				local target = bodyPart.CFrame * body.CFrame * handleAttachment.CFrame:Inverse()
+				entry.anchor = bodyPart.Name
+				entry.targetPos = cfPos(target)
+				if (handle.Position - target.Position).Magnitude > 0.25 then
+					seatHandleOnTarget(handle, handle:FindFirstChild("AccessoryWeld"), bodyPart, target)
+					via = "forced"
+				else
+					via = "engine"
+				end
+				done = true
+			else
+				why = "no body attachment for " .. ((handleAttachment and handleAttachment.Name) or "?")
+			end
+			entry.via = via
+			entry.handlePos = cfPos(handle.CFrame)
+			if #debug < 8 then debug[#debug + 1] = entry end
+		else
+			done, why = seatHandleFromAttachments(model, handle)
+		end
+		if done then
+			seated += 1
+		elseif #issues < 8 then
+			issues[#issues + 1] = { accessory = accessory.Name, reason = tostring(why or "unknown") }
+		end
+	end
+	return seated, issues, debug
+end
 
 function handlers.avatar_insert(args)
 	if type(args.assets) ~= "table" then
 		error("avatar_insert needs an assets array")
 	end
-	local rigType = (string.upper(tostring(args.rigType or "R15")) == "R6")
+	local requestedRigType = (string.upper(tostring(args.rigType or "R15")) == "R6")
 		and Enum.HumanoidRigType.R6
 		or Enum.HumanoidRigType.R15
 	return recorded("BuildKit avatar", function()
+		local rigType = requestedRigType
 		local desc = Instance.new("HumanoidDescription")
 		local accessories = {}
+		local layeredOrder = 0
+		local emotes = {}
+		local skipped = {}
+		local hasDynamicHead = false
+		local hasLayered = false
 		for _, entry in ipairs(args.assets) do
 			local id, typeId = tonumber(entry.id), tonumber(entry.typeId)
 			if not id or not typeId then
 				error("avatar_insert: every asset needs a numeric id and typeId")
 			end
-			local field, accessoryType = AVATAR_BODY_FIELDS[typeId], AVATAR_ACCESSORY_TYPES[typeId]
+			local field = AVATAR_BODY_FIELDS[typeId]
+			local accessoryType = AVATAR_ACCESSORY_TYPES[typeId]
+			local animationField = AVATAR_ANIMATION_FIELDS[typeId]
 			if field then
 				desc[field] = id
+				if typeId == 79 then hasDynamicHead = true end
 			elseif accessoryType then
-				accessories[#accessories + 1] = {
+				local accessory = {
 					AssetId = id,
 					AccessoryType = Enum.AccessoryType[accessoryType],
-					IsLayered = AVATAR_LAYERED_TYPES[typeId] == true,
-					Order = tonumber(entry.order) or (#accessories + 1),
 				}
+				if AVATAR_LAYERED_TYPES[typeId] == true then
+					layeredOrder += 1
+					accessory.IsLayered = true
+					accessory.Order = tonumber(entry.order) or layeredOrder
+					hasLayered = true
+				end
+				accessories[#accessories + 1] = accessory
+			elseif animationField then
+				desc[animationField] = id
+			elseif typeId == AVATAR_EMOTE_TYPE then
+				local name = tostring(entry.name or ("Emote" .. id))
+				desc:AddEmote(name, id)
+				emotes[#emotes + 1] = name
 			else
-				error("avatar_insert: asset type " .. typeId .. " is not a wearable slot")
+				-- One odd asset must not cost the user the whole character.
+				skipped[#skipped + 1] = { id = id, typeId = typeId, name = entry.name }
 			end
+		end
+		local rigAdjusted = false
+		if rigType == Enum.HumanoidRigType.R6 and hasDynamicHead then
+			-- Roblox's R6 conversion centers asymmetric DynamicHead meshes and ignores their
+			-- NeckRigAttachment. Keep the requested asset and use the supported R15 assembly.
+			rigType = Enum.HumanoidRigType.R15
+			rigAdjusted = true
 		end
 		if #accessories > 0 then
 			desc:SetAccessories(accessories, true)
+		end
+		if #emotes > 0 then
+			pcall(function() desc:SetEquippedEmotes(emotes) end)
 		end
 		for key, field in pairs(AVATAR_COLOR_FIELDS) do
 			local hex = type(args.bodyColors) == "table" and args.bodyColors[key] or nil
@@ -4647,21 +4954,82 @@ function handlers.avatar_insert(args)
 			error("CreateHumanoidModelFromDescriptionAsync failed (Studio must be able to fetch these assets): " .. tostring(model))
 		end
 		model.Name = args.name or "BuildKitAvatar"
+		-- Parent before anything else: layered clothing handles are welded onto the body when the
+		-- character joins the world. Anchoring them first freezes each handle at its asset-local
+		-- CFrame, which scatters the garment across the place instead of dressing the character.
+		model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
 		local p = args.position
 		if type(p) == "table" and #p == 3 then
 			model:PivotTo(CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0))
 		end
+		-- R6 has no clothing cages of its own, so layered garments need the invisible R15
+		-- adapter the preview uses. Build an R15 donor from the same description, mount its
+		-- caged parts inside the R6 blocks, and port any layered accessories it fitted.
+		-- Only genuine cage meshes cross over; all seating reads live model data below.
+		local adapterParts, layeredPorted = 0, 0
+		if rigType == Enum.HumanoidRigType.R6 and hasLayered then
+			local donorOk, donor = pcall(function()
+				return game:GetService("Players"):CreateHumanoidModelFromDescriptionAsync(desc, Enum.HumanoidRigType.R15)
+			end)
+			if donorOk and donor then
+				adapterParts = mountR6Adapter(model, donor)
+				layeredPorted = portLayeredAccessories(model, donor)
+				pcall(function() donor:Destroy() end)
+			end
+		end
+		-- Parenting alone is not enough in Studio edit mode. Let the engine process the new
+		-- character ancestry, then rebuild rigid accessory welds through the public Humanoid API.
+		task.wait()
+		refreshRigidAccessories(model)
+		task.wait()
+		repairRigidAccessories(model)
+		task.wait()
+		applyAvatarVisibility(model, args.hideHead, args.hideFace)
+		-- Refit layered garments against the final assembly, let the fit land, then
+		-- verify every handle immediately before anchoring.
+		local refit = refitLayeredAccessories(model)
+		task.wait()
+		local seated, seatIssues, seatDebug = seatAllAccessories(model)
 		if args.anchored ~= false then
 			for _, d in ipairs(model:GetDescendants()) do
 				if d:IsA("BasePart") then d.Anchored = true end
 			end
 		end
-		model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
 		local _, size = model:GetBoundingBox()
+		-- Reference points so a misplacement can be triangulated from the result alone:
+		-- where the R6 torso is, where the adapter cage for it is, and where each
+		-- garment handle ended up versus its attachment-derived target.
+		local torsoPos, adapterPos = nil, nil
+		do
+			local torso = model:FindFirstChild("Torso")
+			if torso and torso:IsA("BasePart") then
+				local p = torso.Position
+				torsoPos = { r1(p.X), r1(p.Y), r1(p.Z) }
+				for _, child in ipairs(torso:GetChildren()) do
+					if child:IsA("BasePart") and (child.Name == "UpperTorso" or child.Name == "LowerTorso") then
+						local c = child.Position
+						adapterPos = { r1(c.X), r1(c.Y), r1(c.Z) }
+						break
+					end
+				end
+			end
+		end
 		return {
 			model = model.Name,
 			rigType = rigType.Name,
+			requestedRigType = requestedRigType.Name,
+			rigAdjusted = rigAdjusted,
 			accessories = #accessories,
+			emotes = #emotes,
+			adapterParts = adapterParts,
+			layeredPorted = layeredPorted,
+			refit = refit,
+			seated = seated,
+			seatIssues = seatIssues,
+			seatDebug = seatDebug,
+			torsoPos = torsoPos,
+			adapterPos = adapterPos,
+			skipped = skipped,
 			size = { r1(size.X), r1(size.Y), r1(size.Z) },
 		}
 	end)

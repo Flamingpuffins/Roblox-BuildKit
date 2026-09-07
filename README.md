@@ -18,12 +18,15 @@ of raw Studio commands.
   and portable setup keep large scenes manageable.
 - **Create interactive UI.** Design HUDs and menus in the browser UI Creator, connect
   interactions, test preview state, and export portable JSON or React-Lua source.
+- **Dress avatars visually.** Search the catalog, try on clothing and accessories,
+  tune body and skin tone, and insert the finished character rig into Studio.
 
 Windows tooling for building Roblox scenes with an AI agent. The repository contains:
 
 - a TypeScript MCP server;
 - a Roblox Studio plugin;
 - a browser Stage editor and read-only Studio Mirror;
+- a browser Avatar builder that previews outfits and inserts character rigs;
 - a browser UI Creator with Connections, Positioning, and a personal UI/image library;
 - generator files, reusable library presets, and agent skills.
 
@@ -84,8 +87,8 @@ starts the server process itself.
 Open <http://localhost:8642/stage.html> while the MCP server is running.
 
 The colored dot at the upper left shows the connection state. Use **Builder** to
-switch between **Stage** and **Mirror**, or **HUD** for UI **Connections** and
-**Positioning**. Options shows the last successful sync time.
+switch between **Stage**, **Mirror**, and the **Avatar** builder, or **HUD** for UI
+**Connections** and **Positioning**. Options shows the last successful sync time.
 
 ### Stage
 
@@ -245,13 +248,24 @@ Properties, Library, History, transform gizmos, or preview/edit toggle. Use Stud
 Select a part, union, or Model in Explorer and click **Copy to stage** to append the entire
 selection at the center of Stage. In **Options → Map ground**, **Use selected** marks the
 selection as the ground target for map placement; **Clear** removes it. Plugin-side live
-sync starts enabled at a 1500 ms interval; the plugin Settings panel and
-`rbx_live_sync_start(intervalMs)` accept 100–60000 ms. Deleted Studio instances disappear
-on the next changed snapshot. Mirror **Options** also exposes the authoritative maximum parts
-limit (1–20000); higher limits may reduce responsiveness. Changes are saved in Studio plugin settings and
+sync starts enabled at a 1500 ms interval; Mirror **Options** exposes the autosync toggle,
+the sync interval (100–60000 ms), and the authoritative maximum parts
+limit (1–20000); higher limits may reduce responsiveness. Changes are pushed to the connected Studio plugin and
 take effect on the next normal Mirror sync. If an options request reports a stale plugin,
 restart Studio. When autosync is paused, changing the limit refreshes only the current snapshot.
 Use **Options → Force sync** to request an immediate refresh.
+
+### Avatar builder
+
+Choose **Builder > Avatar**, or open <http://localhost:8642/avatar.html> while the MCP
+server is running. Search the avatar catalog, equip clothing, accessories, and animations,
+then tune the rig (R15/R6), body scales, and skin tone in the Appearance panel while the
+3D preview updates. **Import** copies what any Roblox user is wearing into the editor;
+named outfits can be saved and reloaded later.
+
+Click **Insert into Studio** to build the outfit as a real character rig in the connected
+place (via `rbx_avatar_insert`). The Visibility toggles hide the head and face texture in
+both the preview and the inserted rig. The editor remembers your last avatar between visits.
 
 ## UI Creator
 
@@ -451,10 +465,11 @@ guarantee lower token usage. Keep a final whole-map and Studio verification pass
 
 ## Settings and local files
 
-The plugin Settings panel stores accepted server configuration in
+The website settings UI stores accepted server configuration in
 `~/.buildkit/config.json`; override that directory with `BUILDKIT_CONFIG_DIR`. Open Cloud
 keys are never written into a place file. Creator ID and local generation endpoints are
-user settings and have no machine-specific account defaults.
+user settings and have no machine-specific account defaults. The Studio plugin itself
+has no settings UI — its toolbar button only toggles the bridge connection.
 
 UI documents and the UI library default to user-local storage under that config
 directory. `BUILDKIT_UI_DIR` can relocate the UI workspace. Keys are not included

@@ -60,9 +60,9 @@ export class Bridge {
   private lifecycle = 0;
   private stopping = false;
   private mirrorHandler?: MirrorHandler;
-  // Settings pushed from the Studio plugin's BuildKit Settings panel (Open Cloud key,
-  // Creator ID, ComfyUI URL, Hunyuan endpoint, build-mode toggles). Held in memory so
-  // tools (mesh upload / ComfyUI) can read them; never persisted to disk or a place.
+  // Settings from the website settings UI (Open Cloud key, Creator ID, ComfyUI URL,
+  // Hunyuan endpoint, bridge token, flags). Seeded from the user-local config file at
+  // startup so tools (mesh upload / ComfyUI) can read them; never written to a place.
   private config: Record<string, unknown> = {};
   // Optional shared-secret bridge auth (env BRIDGE_TOKEN or config key "bridgeToken").
   // When set, every plugin-boundary request must present it as X-BuildKit-Token. This
@@ -195,7 +195,7 @@ export class Bridge {
   getActivePlace(): string | null {
     return this.activePlace;
   }
-  // Latest settings from the plugin's settings panel (key/creator/comfy/modes).
+  // Latest settings from the website settings UI (key/creator/comfy/token/flags).
   getConfig(): Record<string, unknown> {
     return this.config;
   }
@@ -203,10 +203,10 @@ export class Bridge {
   configPath(): string {
     return CONFIG_PATH;
   }
-  // Keys the plugin's Settings panel may push. Whitelist so a rogue caller can't
+  // Keys the website settings UI may push. Whitelist so a rogue caller can't
   // spray arbitrary junk into the config object (and so nothing beyond the known
   // settings survives a save).
-  private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "robloSecurity"];
+  private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "autoQA", "robloSecurity"];
   // Keys an empty string may DELETE. The plugin's panel pushes blanks for untouched fields,
   // so clearing is opt-in per key: only the avatar builder's explicit "forget cookie" uses it.
   private static CLEARABLE_KEYS = ["robloSecurity"];
@@ -616,7 +616,7 @@ export class Bridge {
       return;
     }
 
-    // Settings panel pushes its config here (held in memory for upload/ComfyUI tools).
+    // Website settings pushes its config here (held in memory for upload/ComfyUI tools).
     if (req.method === "POST" && url.startsWith("/config")) {
       if (this.rejectBrowser(req, res)) return; // defense-in-depth: reject any browser-origin request
       if (!this.requireToken(req, res)) return; // token required if configured — secrets endpoint

@@ -78,10 +78,12 @@
     .row { display:flex; gap:var(--s1); align-items:center; }
     .row > * { flex:1 1 auto; }
     .row > button { flex:0 0 auto; }
-    .field { display:grid; grid-template-columns:82px 1fr 38px; gap:var(--s1); align-items:center; }
-    .field label { color:var(--ink-3); }
-    .field output { color:var(--ink-3); text-align:right; font-family:var(--mono); font-variant-numeric:tabular-nums; }
-    fieldset { margin:0; padding:var(--s2); border:1px solid var(--seam-soft); border-radius:var(--r-sm); display:grid; gap:6px; }
+     .field { display:grid; grid-template-columns:82px 1fr 38px; gap:var(--s1); align-items:center; }
+     .field label { color:var(--ink-3); }
+     .field output { color:var(--ink-3); text-align:right; font-family:var(--mono); font-variant-numeric:tabular-nums; }
+     .check-row { display:flex; gap:var(--s2); align-items:center; color:var(--ink-2); cursor:pointer; }
+     .check-row input { flex:0 0 auto; accent-color:var(--select); }
+     fieldset { margin:0; padding:var(--s2); border:1px solid var(--seam-soft); border-radius:var(--r-sm); display:grid; gap:6px; }
     legend { padding:0 var(--s1); color:var(--ink-4); font-size:10px; letter-spacing:.06em; text-transform:uppercase; }
 
     #results { display:grid; grid-template-columns:repeat(auto-fill, minmax(104px, 1fr)); gap:var(--s1); }
@@ -193,7 +195,6 @@
           </select>
         </div>
         <p class="note">Animations loop. Drag to orbit; WASD moves the camera, Q and E drop and lift it.</p>
-        </div>
       </fieldset>
       <fieldset id="scales">
         <legend>Body</legend>
@@ -202,6 +203,12 @@
         <legend>Skin tone</legend>
         <div class="row"><input id="skin" type="color" value="#c08e6c" aria-label="Skin tone for the whole body"><button id="skin-all">Apply to all</button></div>
         <div id="body-colors"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Visibility</legend>
+        <label class="check-row"><input id="hide-head" type="checkbox"> Hide head</label>
+        <label class="check-row"><input id="hide-face" type="checkbox"> Hide face texture</label>
+        <p class="note">These flags affect the preview and the next Studio insertion.</p>
       </fieldset>
     </div>
   </aside>

@@ -14,6 +14,10 @@ export type UiSettings = {
   creatorId: string | null;
   creatorType: "user" | "group" | null;
   autoUploadImages: boolean;
+  comfyUrl: string | null;
+  hunyuanUrl: string | null;
+  bridgeTokenSet: boolean;
+  autoQA: boolean;
 };
 
 export type UiSettingsInput = {
@@ -21,6 +25,10 @@ export type UiSettingsInput = {
   creatorId?: string;
   creatorType?: "user" | "group";
   autoUploadImages?: boolean;
+  comfyUrl?: string;
+  hunyuanUrl?: string;
+  bridgeToken?: string;
+  autoQA?: boolean;
 };
 
 export type UiImageUploadStatus = "ready" | "pending" | "rejected";
@@ -51,7 +59,7 @@ const MAX_IMAGE_DIMENSION = 8000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const DEFAULT_MAX_POLLS = 4;
-const SETTINGS_KEYS = new Set(["openCloudKey", "creatorId", "creatorType", "autoUploadImages"]);
+const SETTINGS_KEYS = new Set(["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "autoQA"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -72,14 +80,27 @@ function normalizeCreatorType(value: unknown): "user" | "group" | null {
   return null;
 }
 
+function optionalUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  if (trimmed.length > 2048) return null;
+  return trimmed;
+}
+
 export function readUiSettings(bridge: UiReadBridge): UiSettings {
   const config = bridge.getConfig() || {};
   const key = config.openCloudKey;
+  const token = config.bridgeToken;
   return {
     openCloudKeySet: typeof key === "string" && key.trim().length > 0,
     creatorId: positiveCreatorId(config.creatorId),
     creatorType: normalizeCreatorType(config.creatorType),
     autoUploadImages: config.autoUploadImages === true,
+    comfyUrl: optionalUrl(config.comfyUrl),
+    hunyuanUrl: optionalUrl(config.hunyuanUrl),
+    bridgeTokenSet: typeof token === "string" && token.length > 0,
+    autoQA: config.autoQA !== false,
   };
 }
 
@@ -105,6 +126,22 @@ function validateUiSettings(input: unknown): UiSettingsInput {
     if (typeof input.autoUploadImages !== "boolean") throw new Error("autoUploadImages must be boolean");
     out.autoUploadImages = input.autoUploadImages;
   }
+  if ("comfyUrl" in input) {
+    if (typeof input.comfyUrl !== "string" || input.comfyUrl.length > 2048) throw new Error("comfyUrl must be a string");
+    out.comfyUrl = input.comfyUrl;
+  }
+  if ("hunyuanUrl" in input) {
+    if (typeof input.hunyuanUrl !== "string" || input.hunyuanUrl.length > 2048) throw new Error("hunyuanUrl must be a string");
+    out.hunyuanUrl = input.hunyuanUrl;
+  }
+  if ("bridgeToken" in input) {
+    if (typeof input.bridgeToken !== "string" || input.bridgeToken.length > 2048) throw new Error("bridgeToken must be a string");
+    out.bridgeToken = input.bridgeToken;
+  }
+  if ("autoQA" in input) {
+    if (typeof input.autoQA !== "boolean") throw new Error("autoQA must be boolean");
+    out.autoQA = input.autoQA;
+  }
   return out;
 }
 
@@ -112,6 +149,7 @@ export async function updateUiSettings(bridge: UiSettingsBridge, input: unknown)
   const settings = validateUiSettings(input);
   const persisted = { ...settings };
   if (persisted.openCloudKey === "") delete persisted.openCloudKey;
+  if (persisted.bridgeToken === "") delete persisted.bridgeToken;
   try {
     if (!(await bridge.persistConfig(persisted))) throw new Error("save failed");
   } catch {

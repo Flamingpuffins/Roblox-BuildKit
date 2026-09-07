@@ -46,12 +46,14 @@ function report(message, warn = false) {
 }
 
 /* ---------- avatar state ---------- */
+const LAST_AVATAR_KEY = "buildkit.avatar.last.v1";
 const COLOR_PARTS = [["head", "headColor3", "Head"], ["torso", "torsoColor3", "Torso"], ["leftArm", "leftArmColor3", "Left arm"],
   ["rightArm", "rightArmColor3", "Right arm"], ["leftLeg", "leftLegColor3", "Left leg"], ["rightLeg", "rightLegColor3", "Right leg"]];
 const SCALE_FIELDS = [["height", "Height", 0.5, 1.5, 0.01], ["width", "Width", 0.5, 1.5, 0.01], ["head", "Head", 0.5, 1.5, 0.01],
   ["depth", "Depth", 0.5, 1.5, 0.01], ["proportion", "Proportion", 0, 1, 0.01], ["bodyType", "Body type", 0, 1, 0.01]];
 
 let outfit = new Outfit(), lastGood = outfit.clone(), renderer;
+let hideHead = false, hideFace = false;
 outfit.bodyColors.setAll($("skin").value.slice(1));
 
 /* ---------- render queue ---------- */
@@ -112,6 +114,7 @@ function finish() {
   if (settled) return;
   settled = true;
   clearInterval(poll);
+  persistLastAvatar();
   startNext();
 }
 
@@ -251,6 +254,41 @@ const LAYERED_TYPES = new Set([64, 65, 66, 67, 68, 69, 70, 71, 72]);
 const R6_INCOMPATIBLE_TYPES = new Set([27, 28, 29, 30, 31, 48, 49, 50, 51, 52, 53, 54, 55, 56, 61, 78, 79]);
 const onR6 = () => String(outfit.playerAvatarType) === "R6";
 
+function addAssetToOutfit(asset) {
+  outfit.addAsset(asset.id, asset.typeId ?? asset.type, asset.name || `Asset ${asset.id}`);
+  const added = outfit.getAssetId(asset.id);
+  if (added && asset.order != null) added.setOrder(asset.order);
+}
+
+function setOutfitFromPayload(payload) {
+  outfit = new Outfit();
+  const assets = Array.isArray(payload?.assets) ? payload.assets.filter((asset) => Number.isSafeInteger(asset?.id) && Number.isSafeInteger(asset?.typeId)) : [];
+  const requestedRig = payload?.rigType === "R6" ? "R6" : "R15";
+  const requiresR15 = requestedRig === "R6" && assets.some((asset) => R6_INCOMPATIBLE_TYPES.has(asset.typeId));
+  outfit.playerAvatarType = requiresR15 ? "R15" : requestedRig;
+  const scales = payload?.scales && typeof payload.scales === "object" ? payload.scales : {};
+  Object.assign(outfit.scale, Object.fromEntries(SCALE_FIELDS
+    .map(([key]) => [key, Number(scales[key])])
+    .filter(([, value]) => Number.isFinite(value))));
+  for (const [key, field] of COLOR_PARTS) {
+    if (typeof payload?.bodyColors?.[key] === "string") outfit.bodyColors[field] = payload.bodyColors[key];
+  }
+  for (const asset of assets) addAssetToOutfit(asset);
+  hideHead = payload?.hideHead === true;
+  hideFace = payload?.hideFace === true;
+}
+
+function readLastAvatar() {
+  try {
+    const value = JSON.parse(localStorage.getItem(LAST_AVATAR_KEY) || "null");
+    return value && Array.isArray(value.assets) && value.assets.length <= 64 ? value : null;
+  } catch { return null; }
+}
+
+function persistLastAvatar() {
+  try { localStorage.setItem(LAST_AVATAR_KEY, JSON.stringify(currentOutfitPayload())); } catch { /* storage is optional */ }
+}
+
 async function equip(item) {
   // Gear is browsable because Roblox lists it under Accessories, but it is a tool, not a worn slot.
   if (item.itemType === "Asset" && item.typeId === 19) throw new Error(`${item.name} is gear, which an avatar cannot wear`);
@@ -262,7 +300,7 @@ async function equip(item) {
     throw new Error(`${item.name} has no R6 version; switch the rig to R15 to wear it`);
   }
   const wearable = onR6() ? assets.filter((asset) => !R6_INCOMPATIBLE_TYPES.has(asset.type)) : assets;
-  change(`Equipping ${item.name}`, () => { for (const asset of wearable) outfit.addAsset(asset.id, asset.type, asset.name); });
+  change(`Equipping ${item.name}`, () => { for (const asset of wearable) addAssetToOutfit(asset); });
 
 }
 
@@ -299,13 +337,21 @@ function applyHeadReplacement() {
   const rig = renderer.currentRig;
   const head = rig?.FindFirstChild?.("Head");
   if (!head) return false;
-  const hidden = headCoveredBy(rig) !== null;
-  if (Boolean(head.PropOrDefault("Transparency", 0)) === hidden) return false;
-  head.setProperty("Transparency", hidden ? 1 : 0);
-  for (const child of head.GetChildren()) {
-    if (child.className === "Decal" || child.className === "Texture") child.setProperty("Transparency", hidden ? 1 : 0);
+  const hidden = hideHead || headCoveredBy(rig) !== null;
+  const faceHidden = hideFace || hidden;
+  let changed = false;
+  if (Boolean(head.PropOrDefault("Transparency", 0)) !== hidden) {
+    head.setProperty("Transparency", hidden ? 1 : 0);
+    changed = true;
   }
-  return true;
+  for (const child of head.GetDescendants()) {
+    if (child.className !== "Decal" && child.className !== "Texture") continue;
+    if (Boolean(child.PropOrDefault("Transparency", 0)) !== faceHidden) {
+      child.setProperty("Transparency", faceHidden ? 1 : 0);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 // R6 rigs never place their accessory handles: the renderer leaves each Handle at the CFrame it had
@@ -317,12 +363,19 @@ function placeR6Accessories() {
   for (const child of rig.GetChildren()) {
     if (child.className !== "Accessory") continue;
     const handle = child.FindFirstChild("Handle");
-    const weld = handle?.GetChildren().find((entry) => entry.className === "Weld");
-    const anchor = weld?.PropOrDefault("Part0", null);
-    if (!handle || !weld || !anchor?.HasProperty?.("CFrame")) continue;
-    const target = anchor.Prop("CFrame").multiply(weld.Prop("C0")).multiply(weld.Prop("C1").inverse());
+    const weld = handle?.GetChildren().find((entry) => entry.className === "Weld" || entry.className === "Motor6D");
+    const part0 = weld?.PropOrDefault("Part0", null), part1 = weld?.PropOrDefault("Part1", null);
+    if (!handle || !weld || !part0?.HasProperty?.("CFrame") || !part1?.HasProperty?.("CFrame")) continue;
+    const target = part1 === handle
+      ? part0.Prop("CFrame").multiply(weld.Prop("C0")).multiply(weld.Prop("C1").inverse())
+      : part0 === handle
+        ? part1.Prop("CFrame").multiply(weld.Prop("C1")).multiply(weld.Prop("C0").inverse())
+        : null;
+    if (!target) continue;
     const at = handle.Prop("CFrame").Position;
-    if (Math.hypot(at[0] - target.Position[0], at[1] - target.Position[1], at[2] - target.Position[2]) < 0.001) continue;
+    const orientation = handle.Prop("CFrame").Orientation, targetOrientation = target.Orientation;
+    if (Math.hypot(at[0] - target.Position[0], at[1] - target.Position[1], at[2] - target.Position[2]) < 0.001
+      && Math.hypot(orientation[0] - targetOrientation[0], orientation[1] - targetOrientation[1], orientation[2] - targetOrientation[2]) < 0.001) continue;
     handle.setProperty("CFrame", target);
     moved = true;
   }
@@ -465,6 +518,8 @@ function buildAppearanceControls() {
 // Pushes the outfit back into the controls after a reset, import or rollback changed it underneath.
 function syncControls() {
   $("rig").value = String(outfit.playerAvatarType) === "R6" ? "R6" : "R15";
+  $("hide-head").checked = hideHead;
+  $("hide-face").checked = hideFace;
   for (const [key] of SCALE_FIELDS) {
     const input = $(`scale-${key}`);
     if (!input) continue;
@@ -482,6 +537,13 @@ function syncControls() {
 // Animation and emote assets are played rather than worn; the renderer names them "id.<assetId>"
 // and "emote.<assetId>".
 const ANIMATION_TYPES = new Set([48, 49, 50, 51, 52, 53, 54, 55, 56, 78]);
+// roavatar-renderer ships the dance IDs in a legacy table but does not load them into
+// animNamesR15, so setMainAnimation("dance1") has no track to select. Load the final
+// default tracks explicitly when one of these controls is chosen.
+const DEFAULT_ANIMATION_IDS = {
+  R15: { mood: 7715096377, dance1: 507772104, dance2: 507776879, dance3: 507777623 },
+  R6: { dance1: 182491065, dance2: 182491277, dance3: 182491423 },
+};
 let playing = true;
 
 // Equipped emotes become playable poses, the way they are in Roblox's own editor.
@@ -502,7 +564,7 @@ function animationNameFor(asset) {
   return ANIMATION_TYPES.has(type) ? `id.${asset.id}` : null;
 }
 
-function playAnimation(name) {
+async function playAnimation(name) {
   if (!name) {
     renderer.stopAnimating();
     playing = false;
@@ -511,7 +573,21 @@ function playAnimation(name) {
     return;
   }
   renderer.startAnimating();
-  renderer.setMainAnimation(name);
+  const fallbackId = DEFAULT_ANIMATION_IDS[onR6() ? "R6" : "R15"][name];
+  const target = fallbackId ? `id.${fallbackId}` : name;
+  if (fallbackId && renderer.animatorW) {
+    try {
+      const id = BigInt(fallbackId);
+      const track = renderer.animatorW.data.animationTracks.get(id);
+      if (track) track.looped = true;
+      else await renderer.animatorW.loadAnimation(id, true);
+    } catch (error) {
+      report(`Could not load ${name}: ${error.message}`, true);
+      return;
+    }
+  }
+  const started = await renderer.setMainAnimation(target);
+  if (!started && name === "mood" && onR6()) report("Mood animation is unavailable on R6", true);
   playing = true;
   $("play").textContent = "Pause";
   $("play").setAttribute("aria-pressed", "true");
@@ -631,12 +707,11 @@ async function importAvatar(query = $("import-query").value.trim()) {
   report(`Looking up ${query}…`);
   try {
     const { avatar } = await api("/avatar/catalog/user", { query });
-    change(`Importing ${avatar.username}'s avatar`, () => {
-      outfit = new Outfit();
-      outfit.playerAvatarType = avatar.rigType;
-      Object.assign(outfit.scale, avatar.scales);
-      for (const [key, field] of COLOR_PARTS) if (avatar.bodyColors?.[key]) outfit.bodyColors[field] = avatar.bodyColors[key];
-      for (const asset of avatar.assets) outfit.addAsset(asset.id, asset.typeId, asset.name);
+    const requiresR15 = avatar.rigType === "R6" && avatar.assets.some((asset) => R6_INCOMPATIBLE_TYPES.has(asset.typeId));
+    change(`Importing ${avatar.username}'s avatar${requiresR15 ? " (using R15 for R15-only items)" : ""}`, () => {
+      // R6 cannot faithfully place dynamic heads or play avatar animation assets; keep those
+      // imported items instead of rendering a broken R6 head by promoting the imported outfit.
+      setOutfitFromPayload(avatar);
       rebuildRig(); // the imported body type and proportion morph the rig, so start from a clean one
       syncControls();
     });
@@ -658,6 +733,8 @@ function currentOutfitPayload() {
     bodyColors: Object.fromEntries(COLOR_PARTS.map(([key, field]) => [key, String(outfit.bodyColors[field] ?? "c08e6c").replace("#", "")])),
     scales: Object.fromEntries(SCALE_FIELDS.map(([key]) => [key, outfit.scale[key]])),
     rigType: onR6() ? "R6" : "R15",
+    hideHead,
+    hideFace,
   };
 }
 
@@ -703,11 +780,7 @@ function showOutfits(entries) {
 
 function loadOutfit(entry) {
   change(`Loading ${entry.name}`, () => {
-    outfit = new Outfit();
-    outfit.playerAvatarType = entry.outfit.rigType;
-    Object.assign(outfit.scale, entry.outfit.scales ?? {});
-    for (const [key, field] of COLOR_PARTS) if (entry.outfit.bodyColors?.[key]) outfit.bodyColors[field] = entry.outfit.bodyColors[key];
-    for (const asset of entry.outfit.assets) outfit.addAsset(asset.id, asset.typeId, asset.name || `Asset ${asset.id}`);
+    setOutfitFromPayload(entry.outfit);
     rebuildRig(); // a saved outfit can carry a different body type, which morphs the rig
     syncControls();
   });
@@ -768,6 +841,7 @@ async function insertIntoStudio() {
   $("insert").disabled = true;
   report("Inserting the avatar into Studio…");
   try {
+    persistLastAvatar();
     const response = await fetch("/avatar/insert", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -775,11 +849,34 @@ async function insertIntoStudio() {
         bodyColors: Object.fromEntries(COLOR_PARTS.map(([key, field]) => [key, String(outfit.bodyColors[field] ?? "c08e6c").replace("#", "")])),
         scales: Object.fromEntries(SCALE_FIELDS.map(([key]) => [key, outfit.scale[key]])),
         rigType: String(outfit.playerAvatarType) === "R6" ? "R6" : "R15",
+        hideHead,
+        hideFace,
       }),
     });
     const body = await response.json();
     if (!body.ok) throw new Error(body.error);
-    report("Inserted the avatar into Studio");
+    // Surface the assembly diagnostics the plugin reports: adapterParts/layeredPorted
+    // of 0 on an R6 layered outfit means the Studio fix-up never ran (stale plugin or
+    // donor failure), which is exactly the floating-garment symptom.
+    const result = body.result ?? {};
+    const notes = [];
+    if (result.rigAdjusted) notes.push(`built as ${result.rigType} (requested ${result.requestedRigType})`);
+    if (Number.isInteger(result.adapterParts) || Number.isInteger(result.layeredPorted)) {
+      notes.push(`adapter ${result.adapterParts ?? 0}, layered ${result.layeredPorted ?? 0}, refit ${result.refit ?? 0}, seated ${result.seated ?? 0}`);
+    }
+    if (Array.isArray(result.seatIssues) && result.seatIssues.length) {
+      notes.push(`seat issues: ${result.seatIssues.map((issue) => `${issue.accessory || "?"}=${issue.reason || "?"}`).join("; ")}`);
+    }
+    if (Array.isArray(result.seatDebug) && result.seatDebug.length) {
+      const fmt = (v) => Array.isArray(v) ? `[${v.join(",")}]` : (v ?? "?");
+      notes.push(`seat: ${result.seatDebug.map((d) => `${d.accessory || "?"} via=${d.via || "?"} anchor=${d.anchor || "?"} target=${fmt(d.targetPos)} handle=${fmt(d.handlePos)}`).join("; ")}`);
+    }
+    if (result.torsoPos || result.adapterPos) {
+      const fmt = (v) => Array.isArray(v) ? `[${v.join(",")}]` : "?";
+      notes.push(`torso=${fmt(result.torsoPos)} cage=${fmt(result.adapterPos)}`);
+    }
+    if (Array.isArray(result.skipped) && result.skipped.length) notes.push(`${result.skipped.length} skipped`);
+    report(`Inserted the avatar into Studio${notes.length ? ` (${notes.join("; ")})` : ""}`);
   } catch (error) {
     report(`Could not insert into Studio: ${error.message}`, true);
   } finally {
@@ -789,9 +886,15 @@ async function insertIntoStudio() {
 
 /* ---------- wiring ---------- */
 // Exposed before the first render so automated checks can drive the builder while it is still loading.
-window.avatarBuilder = { equip, search, importAvatar, fitLayeredOnR6, saveOutfit, refreshOutfits, get outfit() { return outfit; }, get renderer() { return renderer; } };
+window.avatarBuilder = {
+  equip, search, importAvatar, fitLayeredOnR6, saveOutfit, refreshOutfits,
+  get outfit() { return outfit; }, get renderer() { return renderer; },
+  get hideHead() { return hideHead; }, get hideFace() { return hideFace; },
+};
 
 applyWorkbenchNavigation(document, {});
+const lastAvatar = readLastAvatar();
+if (lastAvatar) setOutfitFromPayload(lastAvatar);
 buildAppearanceControls();
 syncControls();
 
@@ -805,6 +908,12 @@ $("skin").oninput = () => { for (const [, field] of COLOR_PARTS) $(`color-${fiel
 $("skin-all").onclick = () => change("Applying the skin tone", () => {
   outfit.bodyColors.setAll($("skin").value.slice(1));
   syncControls();
+});
+$("hide-head").onchange = () => change($("hide-head").checked ? "Hiding the head" : "Showing the head", () => {
+  hideHead = $("hide-head").checked;
+});
+$("hide-face").onchange = () => change($("hide-face").checked ? "Hiding the face texture" : "Showing the face texture", () => {
+  hideFace = $("hide-face").checked;
 });
 $("rig").onchange = () => {
   const rig = $("rig").value;
@@ -846,6 +955,8 @@ $("insert").onclick = () => insertIntoStudio();
 $("reset").onclick = () => change("Clearing the avatar", () => {
   outfit = new Outfit();
   outfit.bodyColors.setAll($("skin").value.slice(1));
+  hideHead = false;
+  hideFace = false;
   syncControls();
 });
 

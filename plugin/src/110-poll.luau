@@ -20,7 +20,7 @@ local r1 = require(script.Parent.Geometry).r1
 -- When set, the plugin sends it on every request AND only auto-pushes config after a
 -- poll answers X-BuildKit-Auth: ok — so secrets never go to an unverified listener.
 -- (BRIDGE_TOKEN itself is declared at the top of the chunk; reqHeaders is scoped here
--- because only the poll loop + settings panel need it.)
+-- because only the poll loop needs it.)
 local function reqHeaders()
 	local h = { ["Content-Type"] = "application/json" }
 	if BRIDGE_TOKEN ~= "" then
@@ -271,6 +271,31 @@ end
 -- rbx_live_sync_start/stop use the normal command path to control this plugin-side loop.
 handlers.live_sync = configureLiveSync
 
+-- Website-driven plugin settings. Studio no longer has a settings panel — the localhost
+-- website owns all settings UI — so the website pushes plugin-local keys over the bridge.
+-- Server-file keys (openCloudKey/comfyUrl/...) live in the MCP config file, never here.
+handlers.set_setting = function(args)
+	args = args or {}
+	local key = tostring(args.key or "")
+	if key == "bridgeToken" then
+		if type(args.value) ~= "string" or #args.value > 2048 then error("bridgeToken must be a short string") end
+		plugin:SetSetting("bk_bridgeToken", args.value)
+		return { key = key, applied = true, restart = "studio" }
+	elseif key == "autoQA" then
+		if type(args.value) ~= "boolean" then error("autoQA must be boolean") end
+		plugin:SetSetting("bk_autoQA", args.value)
+		return { key = key, applied = true, value = args.value }
+	elseif key == "liveSync" then
+		if type(args.value) ~= "boolean" then error("liveSync must be boolean") end
+		return configureLiveSync({ enabled = args.value })
+	elseif key == "liveSyncIntervalMs" then
+		local ms = tonumber(args.value)
+		if not ms then error("liveSyncIntervalMs must be a number") end
+		return configureLiveSync({ intervalMs = ms })
+	end
+	error("unknown plugin setting: " .. key)
+end
+
 local function pushMirror()
 	local ok, dump = pcall(function() return scopedSceneDump(liveSyncScope, true) end)
 	if not ok then return false end
@@ -303,42 +328,6 @@ task.spawn(function()
 	end
 end)
 
--- Config defaults so the Settings panel is pre-filled and the bridge gets seeded AUTOMATICALLY
--- on first connect — no manual Save needed. plugin:GetSetting overrides these once the user edits.
--- SECURITY: openCloudKey is intentionally BLANK here — never hardcode it. Paste it into the
--- BuildKit Settings panel (it lives only in plugin:SetSetting + the in-memory /config bridge,
--- never in this source, the .rbxmx artifact, or any place/game file).
-local CONFIG_FIELDS = { "openCloudKey", "creatorId", "creatorType", "comfyUrl", "hunyuanUrl" }
-local CONFIG_DEFAULTS = {
-	openCloudKey = "",
-	creatorId = "0",
-	creatorType = "User",
-	comfyUrl = "http://127.0.0.1:8000",
-	hunyuanUrl = "",
-}
-local CONFIG_MODES = { "primitives", "officialGen", "meshRef", "localImport", "autoQA" }
-local function cfgGet(k, d)
-	local v = plugin:GetSetting("bk_" .. k)
-	if v == nil or v == "" then return d end
-	return v
-end
-local function readSavedConfig()
-	local cfg = { modes = {} }
-	for _, k in ipairs(CONFIG_FIELDS) do
-		local v = cfgGet(k, CONFIG_DEFAULTS[k])
-		if v ~= nil then cfg[k] = v end
-	end
-	for _, m in ipairs(CONFIG_MODES) do
-		cfg.modes[m] = (plugin:GetSetting("bk_" .. m) ~= false)
-	end
-	return cfg
-end
-local configPushed = false
-local function pushSavedConfig()
-	configPushed = true
-	post("/config", readSavedConfig())
-end
-
 task.spawn(function()
 	local backoff = 1.0
 	while true do
@@ -355,10 +344,6 @@ task.spawn(function()
 		end)
 		if ok and res and res.Success then
 			backoff = 1.0 -- server answered; reset the failure backoff
-			local authed = BRIDGE_TOKEN == "" or tostring(res.Headers and res.Headers["x-buildkit-auth"]) == "ok"
-			if authed and not configPushed then
-				pushSavedConfig() -- seed the MCP bridge with saved/default creds once it's reachable
-			end
 			if res.Body and #res.Body > 0 then
 				local okd, cmd = pcall(function()
 					return HttpService:JSONDecode(res.Body)
@@ -388,9 +373,7 @@ task.spawn(function()
 				task.wait(0.1)
 			end
 		else
-			-- Server down: re-seed config the next time it answers (its in-memory config
-			-- died with the process), then back off exponentially to avoid hammering.
-			configPushed = false
+			-- Server down: back off exponentially to avoid hammering.
 			task.wait(backoff)
 			backoff = math.min(backoff * 2, 10)
 		end
@@ -398,5 +381,5 @@ task.spawn(function()
 end)
 
 --#region exports (generated — do not hand-edit)
-return { post = post, configureLiveSync = configureLiveSync, CONFIG_DEFAULTS = CONFIG_DEFAULTS }
+return { post = post, configureLiveSync = configureLiveSync }
 --#endregion

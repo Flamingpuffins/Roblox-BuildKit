@@ -26,8 +26,6 @@ const MODULES = [
 	["105-stage-commit.luau", "StageCommit"],
 	["110-poll.luau", "Poll"],
 	["120-toolbar.luau", "Toolbar"],
-	["130-settings.luau", "Settings"],
-	["140-mesh-cutter.luau", "MeshCutter"],
 ];
 
 const entrySource = `--!nocheck
@@ -48,8 +46,6 @@ require(Modules.StageCommit)
 require(Modules.Handlers)
 require(Modules.Poll)
 require(Modules.Toolbar)
-require(Modules.Settings)
-require(Modules.MeshCutter)
 `;
 
 function cdata(source, label) {

@@ -27,6 +27,27 @@ try {
   catch (error) { console.error(await statusText()); throw error; }
   await page.waitForFunction(() => document.querySelectorAll("#results .card").length > 0, { timeout: 60_000 });
 
+  const settle = async (label) => {
+    try { await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Avatar ready"), { timeout: 120_000 }); }
+    catch (error) { console.error(`${label} never settled - ${await statusText()}`); throw error; }
+  };
+  // Visibility is persisted with the last outfit and must affect the rendered rig, not only the controls.
+  await page.evaluate(() => document.getElementById("hide-head").click());
+  await page.waitForFunction(() => window.avatarBuilder.hideHead === true
+    && Number(window.avatarBuilder.renderer.currentRig.FindFirstChild("Head").PropOrDefault("Transparency", 0)) === 1, { timeout: 120_000 });
+  await page.evaluate(() => document.getElementById("hide-face").click());
+  await page.waitForFunction(() => window.avatarBuilder.hideFace === true, { timeout: 120_000 });
+  await settle("visibility toggles");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => document.body.dataset.avatarReady === "true", { timeout: 120_000 });
+  assert.equal(await page.evaluate(() => window.avatarBuilder.hideHead), true, "last avatar should restore hidden head state");
+  assert.equal(await page.evaluate(() => window.avatarBuilder.hideFace), true, "last avatar should restore hidden face state");
+  await page.evaluate(() => document.getElementById("hide-head").click());
+  await page.waitForFunction(() => window.avatarBuilder.hideHead === false, { timeout: 120_000 });
+  await page.evaluate(() => document.getElementById("hide-face").click());
+  await page.waitForFunction(() => window.avatarBuilder.hideFace === false, { timeout: 120_000 });
+  await settle("visibility reset");
+
   for (const [category, subcategory] of SLOTS) {
     const items = await page.evaluate(async (category, subcategory) => {
       const response = await fetch(`/avatar/catalog/search?${new URLSearchParams({ category, subcategory, sort: "popular" })}`);
@@ -56,10 +77,6 @@ try {
   }
 
   // Appearance controls and the import panel: each one must land on a rendered avatar, not just set state.
-  const settle = async (label) => {
-    try { await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Avatar ready"), { timeout: 120_000 }); }
-    catch (error) { console.error(`${label} never settled - ${await statusText()}`); throw error; }
-  };
   const setControl = async (id, value) => page.evaluate((id, value) => {
     const control = document.getElementById(id);
     control.value = value;
@@ -72,6 +89,12 @@ try {
     catch (error) { console.error(`${label} never applied - ${await statusText()}`); throw error; }
     await settle(label);
   };
+
+  for (const [name, target] of [["mood", "mood"], ["dance1", "id.507772104"], ["dance2", "id.507776879"], ["dance3", "id.507777623"]]) {
+    await setControl("animation", name);
+    await page.waitForFunction((target) => window.avatarBuilder.renderer.animatorW?.data.currentAnimation === target, { timeout: 120_000 }, target);
+    await settle(`${name} animation`);
+  }
 
   assert.ok(
     await page.evaluate(() => [...document.getElementById("animation").options].some((option) => option.value.startsWith("emote."))),

@@ -40,7 +40,7 @@ import { normalizeStageConnections } from "./stage-connections.js";
 import { scanStageIssues, compareStageGeometry } from "../viewer/seam-qa.js";
 import { applyStageReparent, parseStageReparentRequest } from "./stage-reparent.js";
 import { overlayMirrorTransforms, type MirrorTransform } from "./mirror-sync.js";
-import { configureMirrorMaxParts, getMirrorOptions, mirrorOptions, parseMirrorMaxParts } from "./mirror-options.js";
+import { configureMirrorSync, getMirrorOptions } from "./mirror-options.js";
 import { writeAtomicFile } from "./atomic-file.js";
 import { UiService } from "./ui-service.js";
 import { ReactWorkspace } from "./react-workspace.js";
@@ -3241,7 +3241,7 @@ if (HAS_PIPELINE)
       "Local AI-gen -> Roblox pipeline: a text PROMPT (or an existing IMAGE) becomes a 3D mesh inserted into Studio as a MeshPart. " +
       "Chain: ComfyUI (RealVisXL concept image) -> Hunyuan3D (shape, ~20s on the local GPU) -> Blender glb->fbx -> Roblox Open Cloud upload -> InsertService:LoadAsset. " +
       "Shape-only by default (gray/untextured — color it with rbx_edit material/recolor); texture:true bakes a texture (~60s, heavier on the GPU). " +
-      "REQUIRES the Open Cloud key + Creator ID in the BuildKit Settings panel (held server-side, never in a place file). Slow (~60-90s): it runs real generation locally.",
+      "REQUIRES the Open Cloud key + Creator ID in the website settings (held server-side, never in a place file). Slow (~60-90s): it runs real generation locally.",
     inputSchema: {
       prompt: z.string().optional().describe("What to generate, e.g. 'a wooden barrel with iron hoops'. Omit if using image."),
       image: z.string().optional().describe("Absolute path to an existing concept image (skips ComfyUI)."),
@@ -3258,7 +3258,7 @@ if (HAS_PIPELINE)
       if (!a.prompt && !a.image) return errResult("need a prompt or an image");
       const cfg = bridge.getConfig() as Record<string, string>;
       const key = cfg.openCloudKey || process.env.RBX_KEY;
-      if (!key) return errResult("Open Cloud key not set — enter it in the BuildKit Settings panel and hit Save.");
+      if (!key) return errResult("Open Cloud key not set — enter it in the website settings and hit Save.");
       const creator = cfg.creatorId || "0";
       const args: string[] = [
         "--name", a.name || "GenAsset",
@@ -3819,7 +3819,7 @@ function startViewerServer(): Promise<void> {
       }
       try {
         const data = await readViewerJson(req);
-        viewerJson(res, 200, await configureMirrorMaxParts(bridge, parseMirrorMaxParts(data?.maxParts), (dump, notify) => writeMirror(dump, notify)));
+        viewerJson(res, 200, await configureMirrorSync(bridge, { enabled: data?.enabled, intervalMs: data?.intervalMs, maxParts: data?.maxParts }, (dump, notify) => writeMirror(dump, notify)));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const status = message.includes("request body exceeds") ? 413 : message.includes("stale") ? 409 : 400;
@@ -3929,6 +3929,20 @@ function startViewerServer(): Promise<void> {
         const message = error instanceof Error ? error.message : String(error);
         const status = message.includes("request body exceeds") ? 413 : message.includes("UI changed") ? 409 : 400;
         viewerJson(res, status, { ok: false, error: message });
+      }
+      return;
+    }
+    // Website-owned plugin settings (the Studio Settings panel is gone): forwards
+    // plugin-local keys to the connected plugin's set_setting command.
+    if (eventPath === "/plugin/settings" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "Content-Type must be application/json" }); return; }
+      try {
+        const data = await readViewerJson(req, MAX_UI_SETTINGS_BODY_BYTES);
+        if (!data || typeof data.key !== "string") throw new Error("plugin setting needs a key");
+        viewerJson(res, 200, { ok: true, result: await bridge.sendCommand("set_setting", { key: data.key, value: data.value }, 30_000) });
+      } catch (error) {
+        viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
       }
       return;
     }

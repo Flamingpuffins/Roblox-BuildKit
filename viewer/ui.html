@@ -478,6 +478,14 @@
               </div>
             </div>
             <label class="check-row"><input id="auto-upload-images" type="checkbox" /> auto-upload embedded images on publish</label>
+            <label for="comfy-url">ComfyUI server URL</label>
+            <input id="comfy-url" type="text" inputmode="url" autocomplete="off" placeholder="http://127.0.0.1:8000" />
+            <label for="hunyuan-url">Hunyuan3D endpoint (optional)</label>
+            <input id="hunyuan-url" type="text" inputmode="url" autocomplete="off" placeholder="optional" />
+            <label for="bridge-token">Bridge token <span id="bridge-token-status" class="muted-readout"></span></label>
+            <input id="bridge-token" type="password" autocomplete="new-password" placeholder="Write-only; needs server + Studio restart" />
+            <p class="field-help">The token is saved to the local config and pushed to the connected Studio plugin. Changing it requires restarting the server and Studio.</p>
+            <label class="check-row"><input id="auto-qa" type="checkbox" /> auto-QA every build (report only)</label>
             <div class="card-actions">
               <button id="save-settings-button" class="button-primary" type="button">Save settings</button>
               <span id="settings-help" class="muted-readout">Key is write-only</span>

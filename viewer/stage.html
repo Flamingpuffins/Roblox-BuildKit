@@ -311,6 +311,11 @@
         <label for="mirror-max-parts">Maximum parts <output id="mirror-max-parts-value" for="mirror-max-parts">Loading…</output></label>
         <input id="mirror-max-parts" type="range" min="1" max="20000" step="1" value="1" disabled aria-describedby="mirror-max-parts-help mirror-options-state" />
         <div id="mirror-max-parts-help" class="hint">Higher limits show more Studio parts but may reduce Mirror responsiveness.</div>
+        <label class="options-check" for="mirror-autosync">
+          <input id="mirror-autosync" type="checkbox" aria-describedby="mirror-options-state" />
+          <span>Autosync live Studio changes</span>
+        </label>
+        <label class="options-row" for="mirror-interval"><span>Sync interval (ms)</span><input id="mirror-interval" type="number" min="100" max="60000" step="50" value="1500" style="width:76px" aria-describedby="mirror-options-state" /></label>
         <div id="mirror-options-state" class="hint" role="status" aria-live="polite">Loading authoritative Mirror options…</div>
       </section>
       <section class="options-section">
@@ -511,6 +516,8 @@ const groundSetButton = document.getElementById("ground-set");
 const groundClearButton = document.getElementById("ground-clear");
 const mirrorMaxPartsInput = document.getElementById("mirror-max-parts");
 const mirrorMaxPartsValue = document.getElementById("mirror-max-parts-value");
+const mirrorAutosyncInput = document.getElementById("mirror-autosync");
+const mirrorIntervalInput = document.getElementById("mirror-interval");
 const mirrorOptionsState = document.getElementById("mirror-options-state");
 // Stage-wide CSG budget. Any op that sets its own csgMax wins over this. Persisted
 // locally so it survives a reload, and pushed to the server which injects it at commit.
@@ -766,6 +773,10 @@ function renderMirrorOptions(data) {
   mirrorMaxPartsInput.value = String(maxParts);
   mirrorMaxPartsValue.textContent = String(maxParts);
   mirrorMaxPartsInput.disabled = mirrorOptionsPending;
+  if (typeof data?.enabled === "boolean") mirrorAutosyncInput.checked = data.enabled;
+  if (Number.isInteger(data?.intervalMs)) mirrorIntervalInput.value = String(data.intervalMs);
+  mirrorAutosyncInput.disabled = mirrorOptionsPending;
+  mirrorIntervalInput.disabled = mirrorOptionsPending;
   const interval = Number.isInteger(data?.intervalMs) ? ` Studio sync interval: ${data.intervalMs}ms.` : "";
   mirrorOptionsState.textContent = data?.enabled === false
     ? "Autosync paused; changing the limit refreshes this snapshot only."
@@ -819,6 +830,32 @@ mirrorMaxPartsInput?.addEventListener("change", async () => {
     mirrorMaxPartsInput.disabled = false;
   }
 });
+async function saveMirrorSyncOptions() {
+  if (!mirrorMode || mirrorOptionsPending) return;
+  const intervalMs = Number(mirrorIntervalInput.value);
+  if (!Number.isFinite(intervalMs)) return;
+  mirrorOptionsRequest += 1;
+  mirrorOptionsPending = true;
+  mirrorAutosyncInput.disabled = true;
+  mirrorIntervalInput.disabled = true;
+  setStatus("Mirror sync options…");
+  try {
+    const data = await postStage("/mirror/options", { enabled: mirrorAutosyncInput.checked, intervalMs }, "Mirror options");
+    renderMirrorOptions(data);
+    setStatus("Mirror sync options saved", "ok");
+  } catch (error) {
+    mirrorOptionsState.textContent = `Mirror options failed: ${error.message}${mirrorOptionsRestartHint(error.message)}`;
+    setStatus(`Mirror options failed: ${error.message}`, "error");
+    mirrorOptionsPending = false;
+    await loadMirrorOptions(true);
+  } finally {
+    mirrorOptionsPending = false;
+    mirrorAutosyncInput.disabled = false;
+    mirrorIntervalInput.disabled = false;
+  }
+}
+mirrorAutosyncInput?.addEventListener("change", () => void saveMirrorSyncOptions());
+mirrorIntervalInput?.addEventListener("change", () => void saveMirrorSyncOptions());
 
 function setOpCount(count) {
   opCount = count;

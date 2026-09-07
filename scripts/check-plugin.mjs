@@ -24,8 +24,6 @@ const MODULES = [
 	["105-stage-commit.luau", "StageCommit"],
 	["110-poll.luau", "Poll"],
 	["120-toolbar.luau", "Toolbar"],
-	["130-settings.luau", "Settings"],
-	["140-mesh-cutter.luau", "MeshCutter"],
 ];
 
 const HANDLERS = `align annotate apply attr avatar_insert batch build build_gui publish_ui cast checkpoint collision console constraint
@@ -51,8 +49,7 @@ const EDGES = [
 	["80-builders.luau", "00-header.luau", "HttpService recorded"],
 	["120-toolbar.luau", "00-header.luau", "RUNNING BASE"],
 	["100-handlers.luau", "30-parametric.luau", "watchBuildKit tagBuildKit"],
-	["140-mesh-cutter.luau", "30-parametric.luau", "watchBuildKit scanBuildKit"],
-	["130-settings.luau", "110-poll.luau", "post CONFIG_DEFAULTS"],
+	["120-toolbar.luau", "30-parametric.luau", "watchBuildKit scanBuildKit"],
 	["100-handlers.luau", "40-quality.luau", "prepSpec applyQuality"],
 	["100-handlers.luau", "105-stage-commit.luau", "StageCommit"],
 	["105-stage-commit.luau", "00-header.luau", "recorded"],
@@ -66,9 +63,7 @@ const EDGES = [
 	["100-handlers.luau", "50-fx-parts.luau", "buildWarnings"],
 	["80-builders.luau", "50-fx-parts.luau", "makePart"],
 	["80-builders.luau", "60-prop-regen.luau", "PROP_REGEN_SOURCE"],
-	["140-mesh-cutter.luau", "120-toolbar.luau", "toolbar"],
-	["130-settings.luau", "120-toolbar.luau", "toolbar"],
-	["140-mesh-cutter.luau", "100-handlers.luau", "CHEST_LID_SOURCE"],
+
 ].map(([consumer, provider, names]) => [consumer, provider, names.split(/\s+/)]);
 
 const KEYWORDS = new Set(`and break do else elseif end false for function if in local nil not or repeat return then true until while
@@ -250,16 +245,6 @@ function checkHandlers(records, errors) {
 	}
 }
 
-function checkBridgeToken(records, errors) {
-	const record = records.find(({ file }) => file === "130-settings.luau");
-	const start = record.source.indexOf("local function gather()");
-	const end = record.source.indexOf('post("/config"', start);
-	if (start >= 0 && end >= 0 && /bridgeToken/i.test(record.source.slice(start, end))) {
-		const line = record.source.slice(0, start).split("\n").length;
-		errors.push(`G7 bridgeToken appears in 130-settings.gather (line ${line})`);
-	}
-}
-
 function accessedFields(source, alias) {
 	const fields = [];
 	const pattern = new RegExp(`\\b${alias}\\.([A-Za-z_][A-Za-z0-9_]*)`, "g");
@@ -374,7 +359,6 @@ if (staticScanErrors.length) {
 if (cycles !== 0) errors.push(`G3 require graph cycles=${cycles}`);
 
 checkHandlers(records, errors);
-checkBridgeToken(records, errors);
 
 if (errors.length) {
 	for (const error of errors) console.error(error);

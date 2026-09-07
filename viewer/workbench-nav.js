@@ -32,7 +32,10 @@ export function applyWorkbenchNavigation(root, { mirrorMode, stageSession } = {}
   // The avatar builder has no session or mirror variants, so its link is always the same page.
   if (avatar) avatar.href = "./avatar.html";
 
-  for (const [link, current] of [[stage, !mirrorMode], [mirror, Boolean(mirrorMode)]]) {
+  // A page that already marks its own link current (avatar.html pre-marks Avatar) wins;
+  // otherwise a non-stage page calling this with no mirrorMode would also light up Stage.
+  const preMarked = [avatar, positioning, connections].some((link) => link?.getAttribute?.("aria-current") === "page");
+  for (const [link, current] of [[stage, !mirrorMode && !preMarked], [mirror, Boolean(mirrorMode) && !preMarked]]) {
     if (!link) continue;
     link.classList.toggle("active", current);
     if (current) link.setAttribute("aria-current", "page");
