@@ -20,7 +20,7 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "puppeteer": "^25.9.0",
     "roavatar-renderer": "1.6.5",
-    "zod": "^4.4.3"
+    "zod": "^4.5.4"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",
