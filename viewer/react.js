@@ -1,3 +1,4 @@
+import { applyWorkbenchNavigation } from './workbench-nav.js';
 import { clearPreviewAssets } from './react-visuals.js';
 import { renderTree } from './react-dom.js';
 const hostStyles=document.createElement('link');hostStyles.rel='stylesheet';hostStyles.href='./react-host.css';document.head.append(hostStyles);
@@ -61,3 +62,6 @@ $('apply').addEventListener('click',()=>{try{update({controls:JSON.parse($('over
 for(const id of ['width','height'])$(id).addEventListener('change',()=>{const size=Number($(id).value);if(size>=256&&size<=2000){$('canvas').style[id]=size+'px';if(snapshot)load(snapshot);}});
 await refresh();
 if(!capture)setInterval(()=>{if($('auto').checked)void refresh();},1500);
+
+// Same toolbar menus as the other workbenches, including one-at-a-time opening.
+applyWorkbenchNavigation(document, {});

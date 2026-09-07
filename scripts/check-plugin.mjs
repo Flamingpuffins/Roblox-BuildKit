@@ -28,7 +28,7 @@ const MODULES = [
 	["140-mesh-cutter.luau", "MeshCutter"],
 ];
 
-const HANDLERS = `align annotate apply attr batch build build_gui publish_ui cast checkpoint collision console constraint
+const HANDLERS = `align annotate apply attr avatar_insert batch build build_gui publish_ui cast checkpoint collision console constraint
 contrast cutaway describe diff distribute edit find frame frame_coords frame_dir frame_dir_coords
 ground group gui_preview insert insertAsset insertChest inspect isolate map measure navcheck
 optimize ping prop qa replace restore restore_all restore_camera runtime_install runtime_remove

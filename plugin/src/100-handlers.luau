@@ -4568,6 +4568,105 @@ pcall(function()
 	plugin.Unloading:Connect(restoreLightingIfStashed)
 end)
 
+-- ---------- avatar builder ---------------------------------------------------
+-- Rebuild an outfit assembled in the browser Avatar Builder as a real character rig.
+-- HumanoidDescription is Roblox's own avatar format, so the engine does the assembly
+-- (body parts, classic clothing and layered fitting) instead of the plugin faking it.
+local AVATAR_BODY_FIELDS = {
+	[17] = "Head", [79] = "Head", [18] = "Face",
+	[27] = "Torso", [28] = "RightArm", [29] = "LeftArm", [30] = "RightLeg", [31] = "LeftLeg",
+	[11] = "Shirt", [12] = "Pants", [2] = "GraphicTShirt",
+}
+local AVATAR_ACCESSORY_TYPES = {
+	[8] = "Hat", [41] = "Hair", [42] = "Face", [43] = "Neck", [44] = "Shoulder",
+	[45] = "Front", [46] = "Back", [47] = "Waist", [76] = "Eyebrow", [77] = "Eyelash",
+	[64] = "TShirt", [65] = "Shirt", [66] = "Pants", [67] = "Jacket", [68] = "Sweater",
+	[69] = "Shorts", [70] = "LeftShoe", [71] = "RightShoe", [72] = "DressSkirt",
+}
+local AVATAR_LAYERED_TYPES = {
+	[64] = true, [65] = true, [66] = true, [67] = true, [68] = true,
+	[69] = true, [70] = true, [71] = true, [72] = true,
+}
+local AVATAR_COLOR_FIELDS = {
+	head = "HeadColor", torso = "TorsoColor", leftArm = "LeftArmColor",
+	rightArm = "RightArmColor", leftLeg = "LeftLegColor", rightLeg = "RightLegColor",
+}
+local AVATAR_SCALE_FIELDS = {
+	height = "HeightScale", width = "WidthScale", head = "HeadScale",
+	depth = "DepthScale", proportion = "ProportionScale", bodyType = "BodyTypeScale",
+}
+
+function handlers.avatar_insert(args)
+	if type(args.assets) ~= "table" then
+		error("avatar_insert needs an assets array")
+	end
+	local rigType = (string.upper(tostring(args.rigType or "R15")) == "R6")
+		and Enum.HumanoidRigType.R6
+		or Enum.HumanoidRigType.R15
+	return recorded("BuildKit avatar", function()
+		local desc = Instance.new("HumanoidDescription")
+		local accessories = {}
+		for _, entry in ipairs(args.assets) do
+			local id, typeId = tonumber(entry.id), tonumber(entry.typeId)
+			if not id or not typeId then
+				error("avatar_insert: every asset needs a numeric id and typeId")
+			end
+			local field, accessoryType = AVATAR_BODY_FIELDS[typeId], AVATAR_ACCESSORY_TYPES[typeId]
+			if field then
+				desc[field] = id
+			elseif accessoryType then
+				accessories[#accessories + 1] = {
+					AssetId = id,
+					AccessoryType = Enum.AccessoryType[accessoryType],
+					IsLayered = AVATAR_LAYERED_TYPES[typeId] == true,
+					Order = tonumber(entry.order) or (#accessories + 1),
+				}
+			else
+				error("avatar_insert: asset type " .. typeId .. " is not a wearable slot")
+			end
+		end
+		if #accessories > 0 then
+			desc:SetAccessories(accessories, true)
+		end
+		for key, field in pairs(AVATAR_COLOR_FIELDS) do
+			local hex = type(args.bodyColors) == "table" and args.bodyColors[key] or nil
+			if type(hex) == "string" then
+				desc[field] = Color3.fromHex(hex)
+			end
+		end
+		for key, field in pairs(AVATAR_SCALE_FIELDS) do
+			local value = type(args.scales) == "table" and tonumber(args.scales[key]) or nil
+			if value then
+				desc[field] = value
+			end
+		end
+		local ok, model = pcall(function()
+			return game:GetService("Players"):CreateHumanoidModelFromDescriptionAsync(desc, rigType)
+		end)
+		if not ok or not model then
+			error("CreateHumanoidModelFromDescriptionAsync failed (Studio must be able to fetch these assets): " .. tostring(model))
+		end
+		model.Name = args.name or "BuildKitAvatar"
+		local p = args.position
+		if type(p) == "table" and #p == 3 then
+			model:PivotTo(CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0))
+		end
+		if args.anchored ~= false then
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("BasePart") then d.Anchored = true end
+			end
+		end
+		model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
+		local _, size = model:GetBoundingBox()
+		return {
+			model = model.Name,
+			rigType = rigType.Name,
+			accessories = #accessories,
+			size = { r1(size.X), r1(size.Y), r1(size.Z) },
+		}
+	end)
+end
+
 --#region exports (generated — do not hand-edit)
 return { handlers = handlers, CHEST_LID_SOURCE = CHEST_LID_SOURCE }
 --#endregion

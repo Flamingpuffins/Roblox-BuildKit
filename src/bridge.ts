@@ -206,7 +206,10 @@ export class Bridge {
   // Keys the plugin's Settings panel may push. Whitelist so a rogue caller can't
   // spray arbitrary junk into the config object (and so nothing beyond the known
   // settings survives a save).
-  private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken"];
+  private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "robloSecurity"];
+  // Keys an empty string may DELETE. The plugin's panel pushes blanks for untouched fields,
+  // so clearing is opt-in per key: only the avatar builder's explicit "forget cookie" uses it.
+  private static CLEARABLE_KEYS = ["robloSecurity"];
   // Merge a /config push into the in-memory config and persist to the local file.
   // Skip empty-string values so a blank panel field never WIPES a saved secret
   // (the plugin pushes openCloudKey:"" when the panel box is empty). Unknown keys
@@ -216,6 +219,13 @@ export class Bridge {
     let changed = false;
     for (const [k, v] of Object.entries(incoming)) {
       if (!Bridge.CONFIG_KEYS.includes(k)) continue;
+      if (v === "" && Bridge.CLEARABLE_KEYS.includes(k)) {
+        if (k in next) {
+          delete next[k];
+          changed = true;
+        }
+        continue;
+      }
       if (v === "" || v == null) continue;
       if (next[k] !== v) {
         next[k] = v;
@@ -225,6 +235,8 @@ export class Bridge {
     if (!changed) return true; // nothing new to persist — don't churn the file
     try {
       await saveConfig(next);
+      // Assign alone would leave a cleared key behind in memory while the file no longer has it.
+      for (const key of Object.keys(this.config)) if (!(key in next)) delete this.config[key];
       Object.assign(this.config, next);
       return true;
     } catch {

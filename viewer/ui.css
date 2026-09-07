@@ -1117,19 +1117,18 @@ html.capture-mode .renderer-pan-layer > .preview-root { top: 0; width: 100%; hei
 .explorer-actions .add-node-control select { flex: 1 1 auto; min-width: 0; }
 .explorer-actions > button { flex: 1 1 calc(50% - 4px); white-space: normal; line-height: 1.15; }
 
-/* Positioning is an organizer over the same document, so authoring surfaces
-   stay out of its default player-screen layout. */
+/* Positioning is an organizer over the same document, so most authoring surfaces stay out of its
+   default player-screen layout. The library is shared with Connections: the same saved documents
+   are what Positioning arranges. */
 html.positioning-mode #new-ui-button,
 html.positioning-mode #discard-button,
 html.positioning-mode #publish-button,
-html.positioning-mode #library,
 html.positioning-mode #images,
 html.positioning-mode #settings-card,
 html.positioning-mode #connections-view,
 html.positioning-mode .explorer-actions,
 html.positioning-mode #reparent-target,
 html.positioning-mode #reparent-node-button { display: none !important; }
-html.positioning-mode #panel-menu-list label:has(input[data-panel="library"]),
 html.positioning-mode #panel-menu-list label:has(input[data-panel="images"]),
 html.positioning-mode #panel-menu-list label:has(input[data-panel="settings"]),
 html.positioning-mode #panel-menu-list label:has(input[data-panel="connections-view"]) { display: none; }

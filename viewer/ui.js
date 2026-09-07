@@ -3488,10 +3488,6 @@ async function removeSelectedNode() {
   const placement = placementUnitFor(documentValue, node.id);
   const removalRoot = placement?.wrapper && placement.child.id === node.id ? placement.wrapper : node;
   const removed = new Set(descendantIds(documentValue, removalRoot.id));
-  const invalidInteraction = documentValue.interactions.some((interaction) => removed.has(interaction.nodeId));
-  const invalidBinding = documentValue.bindings.some((binding) => removed.has(binding.nodeId));
-  const invalidConnection = (documentValue.connections || []).some((connection) => removed.has(connection.fromPanelId) || removed.has(connection.toPanelId) || removed.has(connection.triggerNodeId));
-  if (invalidInteraction || invalidBinding || invalidConnection) return editorError("Cannot remove this node while authored interactions, bindings, or connections reference it");
   const relations = documentRelations(documentValue);
   const parent = relations.nodes.get(relations.parents.get(removalRoot.id));
   if (!parent?.children) return editorError("The selected node has no editable parent");
@@ -3501,9 +3497,35 @@ async function removeSelectedNode() {
   if (next.positioning?.panelIds) {
     next.positioning.panelIds = next.positioning.panelIds.filter((panelId) => !removed.has(panelId));
   }
+  // Anything authored against the removed nodes goes with them; one undo brings the whole set back.
+  const drops = { interactions: 0, bindings: 0, connections: 0 };
+  next.interactions = next.interactions.filter((interaction) => {
+    if (!removed.has(interaction.nodeId)) return true;
+    drops.interactions++;
+    return false;
+  });
+  next.bindings = next.bindings.filter((binding) => {
+    if (!removed.has(binding.nodeId)) return true;
+    drops.bindings++;
+    return false;
+  });
+  if (Array.isArray(next.connections)) {
+    next.connections = next.connections.filter((connection) => {
+      if (!removed.has(connection.fromPanelId) && !removed.has(connection.toPanelId) && !removed.has(connection.triggerNodeId)) return true;
+      drops.connections++;
+      return false;
+    });
+  }
+  const alsoRemoved = Object.entries(drops)
+    .filter(([, count]) => count > 0)
+    .map(([kind, count]) => `${count} ${count === 1 ? kind.slice(0, -1) : kind}`)
+    .join(", ");
   try {
     validateDocument(next);
-    await commitEditorDocument(next, { success: "Node removed" });
+    await commitEditorDocument(next, {
+      success: alsoRemoved ? `Node removed with ${alsoRemoved} — undo restores them` : "Node removed",
+      historyLabel: "Remove node",
+    });
     selectedNodeId = parent.id;
     selectedNodeIds = new Set([parent.id]);
     renderExplorer(serverDocument);
@@ -5147,7 +5169,27 @@ function handleKeyboardPan(event) {
   applyPreviewPan();
 }
 
+// The toolbar menus are plain <details>, so without this two of them can sit open at once. This page
+// keeps its own copy rather than importing workbench-nav.js: ui.js is served standalone in the
+// browser tests, and every extra module would have to be served with it.
+function wireExclusiveToolbarMenus() {
+  const menus = [...document.querySelectorAll("details.toolbar-menu")];
+  for (const menu of menus) {
+    if (menu.dataset.exclusiveMenu === "true") continue;
+    menu.dataset.exclusiveMenu = "true";
+    menu.addEventListener("toggle", () => {
+      if (!menu.open) return;
+      for (const other of menus) if (other !== menu) other.open = false;
+    });
+  }
+  // Passive: this only closes menus and must never interfere with a click on the renderer.
+  document.addEventListener("pointerdown", (event) => {
+    for (const menu of menus) if (menu.open && !menu.contains(event.target)) menu.open = false;
+  }, { passive: true });
+}
+
 function applyUiNavigation() {
+  wireExclusiveToolbarMenus(); // Builder, HUD and Panels open one at a time
   const stage = document.getElementById("mode-stage");
   const mirror = document.getElementById("mode-mirror");
   const positioning = document.getElementById("mode-ui");

@@ -24,6 +24,9 @@ import { StageHistory, type StageEditState } from "./stage-history.js";
 import { StageVisibilityStore } from "./stage-visibility.js";
 import { decodeStageArtifact, MAX_STAGE_ITEMS } from "./stage-share.js";
 import { loadAsset, parseAssetId } from "./assets.js";
+import { AvatarCatalog, avatarInsertRequest } from "./avatar-catalog.js";
+import { AvatarAssets, avatarCookie } from "./avatar-assets.js";
+import { AvatarLibrary } from "./avatar-library.js";
 import { liveSyncPayload, MAX_SYNC_PARTS, normalizeSyncScope, requireRegionEcho } from "./sync-scope.js";
 import { buildDetachedRestartCommand, findListenerPid, runDetachedRestart } from "./dev-reload.js";
 import { LibraryStore, libraryPreview, validateLibraryPreset, type LibraryEntry } from "./library.js";
@@ -69,6 +72,19 @@ const SERVER_VERSION = (await readFile(path.resolve(__dirname, "..", "package.js
   .match(/"version":\s*"([^"]+)"/)?.[1] ?? "0.0.0";
 
 const bridge = new Bridge();
+const avatarCatalog = new AvatarCatalog();
+const avatarAssets = new AvatarAssets();
+const avatarLibrary = new AvatarLibrary();
+// The saved .ROBLOSECURITY (if any) is the user's Roblox session; it stays server-side and is
+// only ever attached to Roblox asset requests. Re-read per request so saving takes effect at once.
+function syncAvatarCookie(): boolean {
+  try {
+    avatarAssets.setCookie(avatarCookie(bridge.getConfig().robloSecurity));
+  } catch {
+    avatarAssets.setCookie(null);
+  }
+  return avatarAssets.hasCookie();
+}
 const UI_DIR = path.resolve(process.env.BUILDKIT_UI_DIR || path.join(CONFIG_DIR, UI_WORKBENCH_DIRECTORY));
 const uiService = new UiService({ bridge, directory: UI_DIR, viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/ui.html` });
 const reactWorkspace = new ReactWorkspace(`http://127.0.0.1:${VIEWER_PORT}/react.html`);
@@ -228,6 +244,20 @@ registerTool(
       return errResult(e);
     }
   }
+);
+
+// --- Avatar: insert an outfit built in the browser Avatar Builder as a rig ----
+registerTool(
+  "rbx_avatar_insert",
+  {
+    title: "Insert avatar rig",
+    description:
+      "Insert a character rig assembled from avatar catalog assets (body parts, classic clothing, rigid and layered accessories, skin tone, scales) " +
+      "via Players:CreateHumanoidModelFromDescriptionAsync. Build the outfit visually at http://localhost:" + VIEWER_PORT + "/avatar.html, or pass asset ids directly. " +
+      "Studio must be able to fetch the assets; a few catalog items are account-restricted and will fail.",
+    inputSchema: avatarInsertRequest.shape,
+  },
+  async (a) => run("avatar_insert", a, 120_000)
 );
 
 // --- Insert a marketplace/toolbox asset by id (no official insert_model needed) ---
@@ -2888,6 +2918,7 @@ registerTool(
     const config = {
       path: bridge.configPath(),
       openCloudKeySet: !!cfg.openCloudKey, // never echo the key itself
+      robloSecuritySet: !!cfg.robloSecurity, // avatar-preview session cookie; never echoed either
       creatorId: cfg.creatorId ?? null,
       comfyUrl: cfg.comfyUrl ?? null,
     };
@@ -3684,6 +3715,89 @@ function startViewerServer(): Promise<void> {
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
     const requestedSession = () => stageRuntime(requestUrl.searchParams.get("session") ?? undefined);
+    if (eventPath.startsWith("/avatar/vendor/") && req.method === "GET") {
+      const files: Record<string, string> = { "renderer.js": "dist/index.js", "draco_decoder.js": "dist/draco_decoder.js", "LICENSE": "LICENSE" };
+      const file = files[eventPath.slice("/avatar/vendor/".length)];
+      if (!file) { viewerJson(res, 404, { ok: false, error: "Unknown renderer file" }); return; }
+      const bytes = await readFile(path.resolve(__dirname, "..", "node_modules", "roavatar-renderer", file));
+      res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript" : "text/plain", "x-content-type-options": "nosniff" });
+      res.end(bytes); return;
+    }
+    if (eventPath === "/avatar/library" && ["GET", "POST", "DELETE"].includes(req.method ?? "")) {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        if (req.method === "POST") {
+          if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+          const saved = await avatarLibrary.save(await readViewerJson(req, MAX_UI_SETTINGS_BODY_BYTES));
+          viewerJson(res, 200, { ok: true, saved, outfits: await avatarLibrary.list() });
+          return;
+        }
+        if (req.method === "DELETE") {
+          const removed = await avatarLibrary.remove(requestUrl.searchParams.get("id") ?? "");
+          viewerJson(res, removed ? 200 : 404, { ok: removed, ...(removed ? { outfits: await avatarLibrary.list() } : { error: "no saved outfit with that id" }) });
+          return;
+        }
+        viewerJson(res, 200, { ok: true, outfits: await avatarLibrary.list() });
+      } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/avatar/auth" && (req.method === "GET" || req.method === "POST")) {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        if (req.method === "POST") {
+          if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+          const body = await readViewerJson(req, MAX_UI_SETTINGS_BODY_BYTES);
+          const cookie = body.cookie === "" ? "" : avatarCookie(body.cookie);
+          if (cookie === null) throw new Error("cookie is required");
+          if (!(await bridge.persistConfig({ robloSecurity: cookie }))) throw new Error("the cookie could not be saved");
+        }
+        viewerJson(res, 200, { ok: true, signedIn: syncAvatarCookie() });
+      } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/avatar/asset" && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      syncAvatarCookie();
+      try {
+        const asset = await avatarAssets.get(requestUrl.searchParams.get("url") ?? "", requestUrl.searchParams.get("format") ?? "");
+        res.writeHead(200, { "content-type": asset.contentType, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff" });
+        res.end(asset.bytes);
+      } catch (error) { viewerJson(res, 502, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/avatar/insert" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      try {
+        const request = avatarInsertRequest.parse(await readViewerJson(req, MAX_UI_SETTINGS_BODY_BYTES));
+        viewerJson(res, 200, { ok: true, result: await bridge.sendCommand("avatar_insert", request, 120_000) });
+      } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath.startsWith("/avatar/catalog") && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      try {
+        let result;
+        if (eventPath === "/avatar/catalog/categories") result = { categories: await avatarCatalog.categories() };
+        else if (eventPath === "/avatar/catalog/search") result = await avatarCatalog.search(Object.fromEntries(requestUrl.searchParams));
+        else if (eventPath === "/avatar/catalog/bundle") result = await avatarCatalog.bundle(Number(requestUrl.searchParams.get("id")));
+        else if (eventPath === "/avatar/catalog/thumbnails") {
+          const kind = requestUrl.searchParams.get("kind") === "Bundle" ? "Bundle" : "Asset";
+          const ids = (requestUrl.searchParams.get("ids") ?? "").split(",").filter(Boolean).map(Number);
+          result = { thumbnails: await avatarCatalog.thumbnails(kind, ids) };
+        }
+        else if (eventPath === "/avatar/catalog/details") {
+          const ids = (requestUrl.searchParams.get("ids") ?? "").split(",").filter(Boolean).map(Number);
+          result = { details: await avatarCatalog.details(ids) };
+        }
+        else if (eventPath === "/avatar/catalog/user") result = { avatar: await avatarCatalog.user(requestUrl.searchParams.get("query")) };
+        else { viewerJson(res, 404, { ok: false, error: "Unknown avatar catalog route" }); return; }
+        viewerJson(res, 200, { ok: true, ...result });
+      } catch (error) {
+        viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
     if (eventPath === "/mirror/options" && req.method === "GET") {
       try {
         viewerJson(res, 200, await getMirrorOptions(bridge));
@@ -4343,7 +4457,12 @@ function startViewerServer(): Promise<void> {
     }
     try {
       const body = await readFile(filePath);
-      res.writeHead(200, { "content-type": VIEWER_MIME[path.extname(filePath)] || "application/octet-stream" });
+      const extension = path.extname(filePath);
+      res.writeHead(200, {
+        "content-type": VIEWER_MIME[extension] || "application/octet-stream",
+        // The workbench pages are edited constantly; a cached copy silently hides the newest build.
+        ...([".html", ".js", ".mjs", ".css"].includes(extension) ? { "cache-control": "no-store" } : {}),
+      });
       res.end(body);
     } catch {
       res.writeHead(404);
