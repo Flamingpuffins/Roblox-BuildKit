@@ -2,9 +2,9 @@ import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { CONFIG_DIR } from "./config.js";
+import { DATA_DIR } from "./data-paths.js";
 
-export const STAGE_VISIBILITY_PATH = path.join(CONFIG_DIR, "stage-visibility.json");
+export const STAGE_VISIBILITY_PATH = path.join(DATA_DIR, "stage-visibility.json");
 
 export type StageVisibilityState = Record<string, string[]>;
 type GeneratorStateLike = { name: string; enabled: boolean };
@@ -44,7 +44,7 @@ export async function loadStageVisibility(): Promise<StageVisibilityState> {
 }
 
 export function saveStageVisibility(state: StageVisibilityState): void {
-  mkdirSync(CONFIG_DIR, { recursive: true });
+  mkdirSync(DATA_DIR, { recursive: true });
   const target = path.resolve(STAGE_VISIBILITY_PATH);
   const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`);
   const data = `${JSON.stringify({ version: FORMAT_VERSION, sessions: state }, null, 2)}\n`;

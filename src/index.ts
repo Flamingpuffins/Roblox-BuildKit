@@ -8,7 +8,7 @@ import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFile, readdir, stat, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -26,7 +26,11 @@ import { decodeStageArtifact, MAX_STAGE_ITEMS } from "./stage-share.js";
 import { loadAsset, parseAssetId } from "./assets.js";
 import { AvatarCatalog, avatarInsertRequest } from "./avatar-catalog.js";
 import { AvatarAssets, avatarCookie } from "./avatar-assets.js";
-import { AvatarLibrary } from "./avatar-library.js";
+import { AvatarLibrary, avatarSaveRequest } from "./avatar-library.js";
+import { hudLayoutSchema } from "./ui-hud-layout.js";
+import { WORKBENCH_TOOLS, WORKBENCH_SKILLS, guidanceForTools } from "./workbench-catalog.js";
+import { GUIDANCE_INSTRUCTIONS, readGuidance } from "./guidance.js";
+import { textResult, mapToolResult, animationSummary, compactUiToolResult } from "./tool-results.js";
 import { liveSyncPayload, MAX_SYNC_PARTS, normalizeSyncScope, requireRegionEcho } from "./sync-scope.js";
 import { buildDetachedRestartCommand, findListenerPid, runDetachedRestart } from "./dev-reload.js";
 import { LibraryStore, libraryPreview, validateLibraryPreset, type LibraryEntry } from "./library.js";
@@ -39,13 +43,30 @@ import { applyStageConnection, previewStageConnection, type StageConnectionReque
 import { normalizeStageConnections } from "./stage-connections.js";
 import { scanStageIssues, compareStageGeometry } from "../viewer/seam-qa.js";
 import { applyStageReparent, parseStageReparentRequest } from "./stage-reparent.js";
-import { overlayMirrorTransforms, type MirrorTransform } from "./mirror-sync.js";
+import { applyStudioMirrorTransforms, type MirrorTransform } from "./mirror-sync.js";
 import { configureMirrorSync, getMirrorOptions } from "./mirror-options.js";
+import { terrainStreamRequest } from "./terrain-stream.js";
 import { writeAtomicFile } from "./atomic-file.js";
 import { UiService } from "./ui-service.js";
 import { ReactWorkspace } from "./react-workspace.js";
+import { createScriptTools, canOverwriteGeneratedMarkdown } from "./script-tools.js";
+import { DEFAULT_DIRECTOR_SCENE, directorSceneSchema, terrainRegionSchema, DirectorStore, handleDirectorRequest } from "./director.js";
+import { DirectorRenderer } from "./director-render.js";
+import { renderWorkbenchVideo, videoRequestSchema, readVideoArtifact } from "./video-render.js";
+import { DirectorStudioStore, handleDirectorStudioRequest } from "./director-studio.js";
+import { animationRequestSchema, animationToolHandler, animationHttpHandler, animationOperations } from "./animation.js";
+import { createVfxHttpHandler, VfxLibrary, saveVfxExport } from "./vfx.js";
+import { MeshImportService } from "./mesh-import.js";
+import { runInputQa } from "./input-qa.js";
+import { handlePlaytestRequest } from "./playtest-service.js";
+import { createTelemetryRouter, TelemetryStore, summarizeTelemetry } from "./telemetry.js";
+import { handleGenerateDataStore, handleGenerateMonetization, handleSimulateEconomy } from "./game-scaffolds.js";
 import { loadPreviewImage, readRobloxContent } from "./react-assets.js";
-import { CONFIG_DIR } from "./config.js";
+import { DATA_DIR } from "./data-paths.js";
+import { migrateLegacyData } from "./data-migration.js";
+import { saveGeneratedFiles } from "./generated-files.js";
+import { loadAnimation, saveAnimation, saveAnimationExport } from "./animation-store.js";
+import { validateAnimation } from "./animation-project.js";
 import { UI_WORKBENCH_DIRECTORY } from "./ui-workbench.js";
 import { diffMapRules, MapWatcher, type MapFileState, type MapPlacementRule } from "./map-workflow.js";
 import {
@@ -85,11 +106,59 @@ function syncAvatarCookie(): boolean {
   }
   return avatarAssets.hasCookie();
 }
-const UI_DIR = path.resolve(process.env.BUILDKIT_UI_DIR || path.join(CONFIG_DIR, UI_WORKBENCH_DIRECTORY));
+const UI_DIR = path.resolve(process.env.BUILDKIT_UI_DIR || path.join(DATA_DIR, UI_WORKBENCH_DIRECTORY));
 const uiService = new UiService({ bridge, directory: UI_DIR, viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/ui.html` });
-const reactWorkspace = new ReactWorkspace(`http://127.0.0.1:${VIEWER_PORT}/react.html`);
+const reactWorkspace = new ReactWorkspace(`http://127.0.0.1:${VIEWER_PORT}/react.html`, () => uiService.snapshot(true), uiService.library);
+const directorStore = new DirectorStore();
+const directorRenderer = new DirectorRenderer({ viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/director.html` });
+const directorStudio = new DirectorStudioStore({ captureView: options => captureView({ ...options, strictRestore: true }), sendCommand: (action, args) => bridge.sendCommand(action, args, 12000) });
+const vfxLibrary = new VfxLibrary();
+const vfxHttp = createVfxHttpHandler(vfxLibrary, request => bridge.sendCommand("vfx_insert", request, 120_000));
+let videoCapture: AbortController | undefined;
+async function captureVideo(input: unknown, signal?: AbortSignal) {
+  if (videoCapture) throw Error("A video is already rendering; wait for it to finish");
+  const controller = new AbortController(); videoCapture = controller;
+  const abort = () => controller.abort(); signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) controller.abort();
+  const timeout = setTimeout(abort, 15 * 60_000);
+  try {
+    const result = await renderWorkbenchVideo(input, `http://127.0.0.1:${VIEWER_PORT}/`, { signal: controller.signal });
+    const id = path.basename(result.directory);
+    return { ok: true, ...result, url: `/render/video/${id}/preview.${result.format}`, posterUrl: `/render/video/${id}/poster.png` };
+  } finally { clearTimeout(timeout); signal?.removeEventListener("abort", abort); videoCapture = undefined; }
+}
+const telemetryStore = new TelemetryStore();
+const telemetry = createTelemetryRouter(telemetryStore);
+bridge.setTelemetryHandler((req, res) => telemetry.handle(req, res, "/telemetry/ingest"));
+const readScriptSnapshot = async () => {
+  const result = await bridge.sendCommand("script", { mode: "snapshot" }, 30_000);
+  if (!Array.isArray(result?.scripts)) throw new Error("Studio plugin does not support script snapshots; reload the updated plugin");
+  return result.scripts.map((item: any) => ({ ...item, revision: createHash("sha256").update(item.source).digest("hex") }));
+};
+const scriptTools = createScriptTools({
+  getScripts: readScriptSnapshot,
+  applyEdit: async request => {
+    const matches = (await readScriptSnapshot()).filter((item: any) => item.path === request.path);
+    if (matches.length !== 1) throw new Error("Script target is missing or ambiguous");
+    const item = matches[0];
+    if (item.source !== request.expectedSource || (request.expectedRevision && item.revision !== request.expectedRevision)) throw new Error("Script changed after preview");
+    return bridge.sendCommand("sync", { select: false, items: [{ dmPath: item.dmPath, className: item.class, source: request.source, expectedSource: request.expectedSource }] }, 60_000);
+  },
+  writeDocs: async ({ path: target, content }) => {
+    if (typeof target !== "string" || !path.isAbsolute(target) || path.extname(target).toLowerCase() !== ".md") throw new Error("Choose an absolute .md path in your project");
+    const existing = await readFile(target, "utf8").catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+    if (!canOverwriteGeneratedMarkdown(existing)) throw new Error("Refusing to overwrite a hand-written document");
+    await writeAtomicFile(target, content);
+    return { path: target, bytes: Buffer.byteLength(content), generated: true };
+  },
+});
 const reactPreviewSchema = z.object({
-  action: z.enum(["state", "select", "render"]),
+  action: z.enum(["state", "select", "render", "libraryList", "librarySave", "libraryLoad"]),
+  id: z.string().optional().describe("libraryLoad: linked React item id from the shared Connections/React library."),
+  name: z.string().max(100).optional(), category: z.string().max(100).optional(), bucket: z.enum(["my", "ai"]).optional(),
+  source: z.enum(["workspace", "hud"]).optional().describe("hud previews the shared HUD builder document as a generated React story; edit it with rbx_ui, no workspace/source file changes."),
+  device: hudLayoutSchema.shape.device.optional().describe("render: target device for the returned HUD layout guidance."),
+  avoidDefaultHud: z.boolean().optional().describe("render: default true; false only when the user explicitly opts out of avoiding Roblox HUD."),
   root: z.string().optional(), story: z.string().optional(), expectedRevision: z.string().optional(),
   controls: z.record(z.string(), z.union([z.string().max(4096), z.number().finite(), z.boolean()])).optional(),
   width: z.number().int().min(256).max(2000).optional(), height: z.number().int().min(256).max(2000).optional(),
@@ -99,10 +168,6 @@ function imageResult(base64: string, note?: string) {
   const content: any[] = [{ type: "image" as const, data: base64, mimeType: "image/png" }];
   if (note) content.push({ type: "text" as const, text: note });
   return { content };
-}
-function textResult(obj: unknown) {
-  const text = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);
-  return { content: [{ type: "text" as const, text }] };
 }
 function errResult(e: unknown) {
   const text = "ERROR: " + (e instanceof Error ? e.message : String(e));
@@ -140,7 +205,10 @@ async function run(action: string, args: unknown, timeoutMs = 30_000) {
   }
 }
 
-const server = new McpServer({ name: "roblox-buildkit", version: SERVER_VERSION });
+const server = new McpServer({ name: "roblox-buildkit", version: SERVER_VERSION }, {
+  debouncedNotificationMethods: ["notifications/tools/list_changed"],
+  instructions: GUIDANCE_INSTRUCTIONS + " Stage is the prop/map construction workbench; Mirror is a read-only spatial preview of the current Studio place. Discover specialist tools and every workbench page's model entry points with rbx_list_tools, then rbx_enable_tools. Before HUD layout, call rbx_ui action=hudLayout for the target device and avoid default Roblox HUD unless the user explicitly opts out. React Stories supports source=hud from the shared rbx_ui document. For existing-place layout use rbx_map for paths/transforms and rbx_mirror_render for images without foregrounding Studio. Check snapshot coverage; terrain voxels and unsupported assets are not faithfully rendered. Use Studio capture for final appearance/runtime verification. Stage saves do not publish: rbx_stage_commit is explicit.",
+});
 
 const configuredShutdownTimeout = Number(process.env.BUILDKIT_SHUTDOWN_TIMEOUT_MS || 5_000);
 const SHUTDOWN_TIMEOUT_MS = Number.isFinite(configuredShutdownTimeout)
@@ -176,7 +244,7 @@ const sharedUiTools = new Map<string, { schema: z.ZodType; run: (args: any) => P
 const nativeRegisterTool = server.registerTool.bind(server);
 const registerTool = ((name: string, config: any, callback: any) => {
   const shared = ["rbx_stage_build", "rbx_stage_clear", "rbx_stage_commit", "rbx_stage_status", "rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_qa", "rbx_stage_render", "rbx_stage_verify", "rbx_stage_connect", "rbx_socket_align"].includes(name);
-  const sharedUi = name === "rbx_ui" || name === "rbx_react_preview";
+  const sharedUi = name === "rbx_ui" || name === "rbx_avatar_library" || name === "rbx_react_preview" || name === "rbx_mirror_render" || /^rbx_(animation|vfx|director|script_|system_inspect|onboarding_docs|telemetry)/.test(name);
   if (shared) sharedStageTools.set(name, { schema: z.object(config.inputSchema), run: callback });
   if (sharedUi) sharedUiTools.set(name, { schema: z.object(config.inputSchema), run: callback });
   const handle = nativeRegisterTool(name, config, async (...args: any[]) => {
@@ -199,9 +267,117 @@ const registerTool = ((name: string, config: any, callback: any) => {
 }) as McpServer["registerTool"];
 
 const VIEWS = ["front", "back", "left", "right", "iso", "top"] as const;
+const scriptEditFields = {
+  path: z.string().min(1).max(2048), expectedSource: z.string().max(2 * 1024 * 1024),
+  expectedRevision: z.string().optional(), oldSource: z.string().min(1).max(2 * 1024 * 1024), newSource: z.string().max(2 * 1024 * 1024),
+};
+registerTool("rbx_script_search", { title: "Search place scripts", description: "Ranked literal search over an editor-source snapshot of the selected Studio place.", inputSchema: { query: z.string().min(1).max(256), limit: cap(500).optional() } }, async args => {
+  try { return textResult(await scriptTools.tools.rbx_script_search(args)); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_system_inspect", { title: "Inspect script systems", description: "Report client/server scripts, service usage, requires and remote references; dynamic references remain unresolved.", inputSchema: {} }, async () => {
+  try { return textResult(await scriptTools.tools.rbx_system_inspect()); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_script_edit_preview", { title: "Preview a script edit", description: "Preview one exact snippet replacement against current editor source, rejecting stale or ambiguous matches.", inputSchema: scriptEditFields }, async args => {
+  try { return textResult(await scriptTools.tools.rbx_script_edit_preview(args)); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_script_edit_apply", { title: "Apply a previewed script edit", description: "Confirm one previewed script edit through sync, with an editor-source compare at the Studio write boundary.", inputSchema: { ...scriptEditFields, confirm: z.literal(true) } }, async args => {
+  try { return textResult(await scriptTools.tools.rbx_script_edit_apply(args)); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_onboarding_docs", { title: "Generate script architecture documentation", description: "Write fully generated Markdown at an absolute project .md path. Refuses to overwrite hand-written files.", inputSchema: { path: z.string().min(1).max(2048) } }, async args => {
+  try { return textResult(await scriptTools.tools.rbx_onboarding_docs(args)); } catch (error) { return errResult(error); }
+});
+async function insertAnimation(args: any) {
+  const document = validateAnimation(args.document);
+  const parent = z.string().trim().min(1).max(512).parse(args.parent ?? "ReplicatedStorage");
+  const { command } = animationOperations(document, parent);
+  const saved = await saveAnimation(document);
+  return { ok: true, result: await bridge.sendCommand(command.action, command.args, 60_000), saved };
+}
+registerTool("rbx_animation", { title: "Author Roblox animations", description: "Read/save/validate v2 multi-avatar projects with per-body-part eased/commented tracks and camera quaternion/FOV keys; v1 imports remain supported. Export per-avatar native .rbxmx assets, source JSON and camera companion, or insert KeyframeSequences into Studio. Exports are local files, not published asset IDs. state returns the saved document; other actions return summaries/file paths unless details=true. Reloading the page loads saved changes; preserve unsaved browser edits first.", inputSchema: { ...animationRequestSchema.shape, document: z.unknown().optional(), action: z.enum(["state", "save", "validate", "export", "insert"]), details: z.boolean().optional().describe("Include full normalized documents and generated pose trees. Default false; export files always contain full data.") } }, async args => {
+  try {
+    if (args.action === "state") return textResult({ document: await loadAnimation() });
+    const document = validateAnimation(args.document), summary = animationSummary(document);
+    if (args.action === "save") {
+      const saved = await saveAnimation(document);
+      return textResult(args.details ? saved : { ok: true, summary, directory: saved.directory, paths: saved.paths });
+    }
+    if (args.action === "export") {
+      const saved = await saveAnimationExport(document);
+      return textResult(args.details ? { ...animationToolHandler(args), saved } : { ok: true, summary, saved });
+    }
+    if (args.action === "insert") {
+      const result = await insertAnimation(args);
+      return textResult(args.details ? result : { ...result, summary, saved: { directory: result.saved.directory, paths: result.saved.paths } });
+    }
+    return textResult(args.details ? animationToolHandler(args) : { ok: true, summary });
+  } catch (error) { return errResult(error); }
+});
+registerTool("rbx_vfx", { title: "Author Roblox effects", description: "List/save reusable VFX presets, export or insert ParticleEmitter, Beam and Trail effects.", inputSchema: { action: z.enum(["list", "save", "export", "insert"]), effect: z.unknown().optional(), name: z.string().max(80).optional(), id: z.string().optional(), parent: z.string().max(512).optional() } }, async args => {
+  try {
+    if (args.action === "list") return textResult({ presets: await vfxLibrary.list() });
+    if (args.action === "save") return textResult({ preset: await vfxLibrary.save(args) });
+    const { request, saved } = await saveVfxExport(args.effect, args.parent);
+    return textResult(args.action === "insert" ? { result: await bridge.sendCommand("vfx_insert", request, 60_000), saved } : { request, saved });
+  } catch (error) { return errResult(error); }
+});
+registerTool("rbx_render_video", { title: "Capture shared renderer video", description: "Render exact-timed MP4/WebM/GIF with the universal viewport. VFX/animation documents are copied into an isolated preview (unsaved editor work and Studio are untouched); Director scenes, Avatar outfits and shared Stage sessions also work. Supports portrait/square/landscape/1080p, frame rate, trim range and turntable. Requires local FFmpeg. Returns absolute video/poster paths. Browser preview, not native Studio footage.", inputSchema: videoRequestSchema.shape }, async args => {
+  try { return textResult(await captureVideo(args)); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_director", {
+  title: "Validate and capture Director scenes",
+  description: "Get defaults, validate an explicit scene, capture a saved PNG, or list/get/delete saved shots. Uses the same 3D renderer and shot store as Director; never changes Studio or an open browser's unsaved scene. Joint pose rotations are radians (renderer convention); skybox takes a 2:1 panorama in lighting.backdrop. List/capture return compact metadata; get includes the scene for editing and recapture.",
+  inputSchema: {
+    action: z.enum(["defaults", "validate", "capture", "captureTerrain", "captureEnvironment", "list", "get", "delete"]),
+    region: terrainRegionSchema.optional().describe('captureTerrain: bounded Studio terrain min/max in studs. Read-only smooth preview; put returned terrain in scene.terrain for capture/save. Chunked capture: up to 1048576 sampled / 262144 occupied voxels.'),
+    scene: directorSceneSchema.optional(),
+    name: z.string().trim().min(1).max(80).optional(),
+    id: z.string().regex(/^[a-z0-9-]{8,80}$/).optional(),
+  },
+}, async args => {
+  try {
+    if (args.action === "defaults") return textResult({ scene: DEFAULT_DIRECTOR_SCENE });
+    if (args.action === "captureTerrain") return textResult({ terrain: await directorStudio.captureTerrain(args.region), limitations: 'Bounded smooth occupancy-isosurface approximation; not native renderer parity. Studio is unchanged.' });
+    if (args.action === 'captureEnvironment') return textResult({ environment:await directorStudio.captureEnvironment(), limitations:'Put environment into scene.environment. Browser approximation, not Roblox rendering parity.' });
+    if (args.action === "validate") return textResult({ scene: directorSceneSchema.parse(args.scene) });
+    const summary = ({ scene, ...shot }: Awaited<ReturnType<DirectorStore["add"]>>) => ({ ...shot, image: `/director/${shot.image}` });
+    if (args.action === "list") return textResult({ shots: (await directorStore.list()).map(summary) });
+    if (args.action === "capture") {
+      const shot = await directorStore.add(args.name ?? "Director shot", args.scene, directorRenderer.capture.bind(directorRenderer));
+      return { content: [{ type: "image" as const, data: (await readFile(directorStore.imagePath(shot))).toString("base64"), mimeType: "image/png" }, ...textResult({ shot: summary(shot) }).content] };
+    }
+    if (!args.id) throw new Error("id is required for get/delete");
+    if (args.action === "delete") return textResult({ ok: await directorStore.remove(args.id) });
+    const shot = await directorStore.get(args.id);
+    if (!shot) throw new Error("shot not found");
+    return textResult({ shot: { ...summary(shot), scene: shot.scene } });
+  } catch (error) { return errResult(error); }
+});
+const telemetrySettingsSchema = z.object({ enabled: z.boolean().optional(), intervalSeconds: z.number().finite().min(.1).max(60).optional(), maxSamples: z.number().int().min(1).max(100000).optional() });
+const inputQaSchema = z.object({ document: z.unknown(), compiledOps: z.unknown().optional(), target: z.object({ width: z.number().finite().positive().max(16384), height: z.number().finite().positive().max(16384) }).optional(), failOnWarnings: z.boolean().optional() });
+registerTool("rbx_input_qa", { title: "Check touch and gamepad UI readiness", description: "Read-only static checks of a UiDocument at a target resolution. Reports unsupported or unresolved checks explicitly; does not simulate touch or gamepad input.", inputSchema: inputQaSchema.shape }, async args => {
+  try { return textResult(runInputQa(args, args)); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_playtest", { title: "Run bounded Studio keyboard and mouse tests", description: "Run ordered inputs and Luau assertions against an explicitly selected studioId through the configured official Studio MCP. Requires an already running test session. Releases held inputs on failure/cancellation; no touch or gamepad simulation.", inputSchema: { studioId: z.string().min(1).max(256), steps: z.array(z.unknown()).min(1).max(128), defaultTimeoutMs: z.number().int().min(1).max(300000).optional(), maxDurationMs: z.number().int().min(1).max(600000).optional() } }, async (args, extra) => {
+  try { return textResult(await handlePlaytestRequest(args, { signal: extra.signal })); } catch (error) { return errResult(error); }
+});
+registerTool("rbx_telemetry", { title: "Configure and read test-session telemetry", description: "List/read local Studio test-session performance samples and custom analytics events; configure persisted test-only logging. Sampled Stats, not raw MicroProfiler traces.", inputSchema: { action: z.enum(["list", "read", "status", "configure"]).optional(), sessionId: z.string().min(1).max(96).optional(), ...telemetrySettingsSchema.shape } }, async args => {
+  try {
+    if (args.action === "status" || args.action === "configure") return textResult(await bridge.sendCommand("telemetry", { ...telemetrySettingsSchema.parse(args), action: args.action }, 12000));
+    return textResult(args.sessionId ? summarizeTelemetry(await telemetryStore.read(args.sessionId)) : { sessions: await telemetryStore.sessions() });
+  } catch (error) { return errResult(error); }
+});
+registerTool("rbx_game_scaffold", { title: "Generate player-data and purchase scaffolds", description: "Generate a versioned DataStore module or separate developer-product/gamepass flows from a shared game schema. Returns source for review and sync.", inputSchema: { kind: z.enum(["datastore", "monetization"]), schema: z.record(z.string(), z.unknown()) } }, async args => {
+  try {
+    const result = args.kind === "datastore" ? handleGenerateDataStore(args.schema) : handleGenerateMonetization(args.schema);
+    return textResult({ ...result, saved: await saveGeneratedFiles("scaffolds", [{ name: `${args.kind}.json`, source: JSON.stringify(result, null, 2) }]) });
+  } catch (error) { return errResult(error); }
+});
+registerTool("rbx_economy_simulate", { title: "Simulate game economy", description: "Run a bounded seeded simulation using the same currency, item and drop-table schema as the player-data scaffold.", inputSchema: { schema: z.record(z.string(), z.unknown()), options: z.record(z.string(), z.unknown()).optional() } }, async args => {
+  try { return textResult(handleSimulateEconomy(args)); } catch (error) { return errResult(error); }
+});
 registerTool("rbx_react_preview", {
   title: "Preview React Lua stories in browser",
-  description: "Run existing .story.luau modules in a browser-only Luau preview subset. No Studio calls. Pass action=render with an absolute Synced root and a service-relative story path to connect and capture in one call. Later renders reuse the selection and read fresh files. Returns a screenshot and fidelity diagnostics; effects, Roblox services and 3D require final Studio verification. action=state lists stories, action=select changes preview-only scalar controls. Scripts remain the source of truth; no source writes.",
+  description: "Run .story.luau modules in a browser-only Luau preview subset. No Studio calls. Pass source=hud with select/render to preview the shared HUD document as a generated React story; build/customize panels using rbx_ui or the embedded HUD builder on React Stories. HUD edits refresh the generated preview without modifying handwritten Luau. Missing uploaded images use labeled placeholders. For existing files, pass source=workspace and an absolute Synced root and service-relative story path. Later renders reuse selection and read fresh files. Returns a screenshot and fidelity diagnostics; effects, Roblox services and 3D require final Studio verification. state lists stories; select changes preview-only scalar controls. Use rbx_ui hudLayout for the intended target device before HUD positioning.",
   inputSchema: reactPreviewSchema.shape,
 }, async args => {
   try {
@@ -261,6 +437,14 @@ registerTool(
 );
 
 // --- Insert a marketplace/toolbox asset by id (no official insert_model needed) ---
+registerTool("rbx_avatar_library", {
+  title: "Edit Avatar workbench outfits",
+  description: "List or save outfits in the Avatar page's shared saved-outfit library. Same-name saves replace the saved outfit, not unsaved browser edits. Refresh/load the outfit in Avatar; use rbx_avatar_insert only for explicit Studio insertion.",
+  inputSchema: { action: z.enum(["list", "save"]), name: avatarSaveRequest.shape.name.optional(), outfit: avatarSaveRequest.shape.outfit.optional() },
+}, async args => {
+  try { return textResult(args.action === "list" ? { outfits: await avatarLibrary.list() } : { saved: await avatarLibrary.save({ name: args.name, outfit: args.outfit }) }); }
+  catch (error) { return errResult(error); }
+});
 registerTool(
   "rbx_insert",
   {
@@ -353,12 +537,17 @@ registerTool(
   {
     title: "Edit UI workbench",
     description:
-      "Inspect and edit the shared declarative UI workbench, save/load portable documents, interact with its bounded preview state, render the actual browser UI, upload retained PNG/JPEG sources, or publish the current document to the selected Studio Edit plugin. " +
-      "Mutating actions require expectedRevision from the latest state snapshot; state/document summaries omit image bytes. A redacted document may be submitted again at the same document id and expectedRevision: retained source bytes are hydrated for matching image ids and mime types. New or mismatched documents must provide their own sources. importImage is MCP-only and accepts one explicitly chosen absolute local file. " +
-      "publish uses the compiled UI runtime and document.initialState by default, not the current preview state; set includePreviewState=true only when that override is intentional. UI documents may declare connections:[{id,fromPanelId,toPanelId,triggerNodeId,hideStartingPanel}] for runtime panel transitions and positioning:{panelIds:string[]} for the shared positioning view. importPositioning derives starting panel IDs from the current canonical document and requires expectedRevision. MCP setDocument automatically records durable AI and Recent UI generation history; browser edits are not recorded. list exposes My Library, AI Library, and Recent UI generations; Studio Play-mode publication is refused by the plugin. " +
-      "exportReact generates React Lua source (a visual component plus a standalone React.useReducer demo wrapper, and by default a mount/unmount example) for the current supported document schema; it is read-only, never uploads assets, and the output is a plain-text artifact that is never run on this server -- use it alongside export/publish, not instead of them. exportSettings/updateExportSettings hold only the browser/MCP's preselected default export format (json or react); this preference never mutates the document, runs a conversion, or affects publish, and is unrelated to the openCloud/creator upload settings.",
+      "Inspect and edit the shared declarative UI workbench, save/load portable documents, interact with its bounded preview state, render the actual browser UI, upload retained PNG/JPEG sources, or publish the current document to the selected Studio Edit plugin. Before positioning, use hudLayout(device,width,height) for reserved Roblox HUD rectangles and optional placement overlap checks. Avoid these by default; avoidDefaultHud=false requires an explicit user opt-out. state/document include guidance. These are preview estimates, not measured Roblox CoreGui bounds. " +
+      "Mutating actions require expectedRevision from the latest snapshot. state/mutations return revision, preview state and history without echoing the document; use document for editable JSON or details=true for full responses. Export defaults to saved file metadata. State/document readbacks omit image bytes. A redacted document may be submitted again at the same document id and expectedRevision: retained source bytes are hydrated for matching image ids and mime types. New or mismatched documents must provide their own sources. importImage is MCP-only and accepts one explicitly chosen absolute local file. " +
+      "Nodes support shape:{kind:rectangle|ellipse|triangle|diamond|star|polygon|path,points?,path?}, texture:{kind:image|checker|dots|stripes|diamonds|studs,image?,tint?,opacity?,size?,offset?,fit?}, rotation, opacity, clip, mask, locked, textStroke, dropShadow, highlight, and animations. Animation clips use {id,trigger:mount|show|hide|hover|press|state|action,sourceId?,stateKey?,stateValue?,delay?,repeat?,direction?,easing?,fill?,reducedMotion?,keyframes:[{time,values}]}; times start at zero, share properties, and are seconds. Tracks include offset/size vectors, rotation/opacity, RGB bg/color/strokeColor, strokeThickness/cornerRadius, textureOffset/textureOpacity and gradientRotation. Source/state/image references are validated; hide clips must finish. The inspector exposes these fields and a non-saving timeline preview. " +
+      "publish uses the compiled UI runtime and document.initialState by default, not the current preview state; set includePreviewState=true only when that override is intentional. UI documents may declare connections:[{id,fromPanelId,toPanelId,triggerNodeId,hideStartingPanel}] for runtime panel transitions and positioning:{panelIds:string[]} for the shared positioning view. Positioning automatically derives layers from all connection chains; positioningLayers reports depths, with the deepest UI determining the total. importLibrary appends a saved HUD with collision-safe IDs and requires expectedRevision. Legacy importPositioning remains supported but is not needed in the viewer. MCP setDocument automatically records durable AI and Recent UI generation history; browser edits are not recorded. list exposes HUD and linked React items across My Library, AI Library, and Recent; use rbx_react_preview libraryLoad for React entries; Studio Play-mode publication is refused by the plugin. " +
+      "exportReact generates React Lua source (a visual component plus a standalone React.useReducer demo wrapper, and by default a mount/unmount example) for the current supported document schema; it saves local source files without changing the document or uploading assets, and the output is a plain-text artifact that is never run on this server -- use it alongside export/publish, not instead of them. exportSettings/updateExportSettings hold only the browser/MCP's preselected default export format (json or react); this preference never mutates the document, runs a conversion, or affects publish, and is unrelated to the openCloud/creator upload settings.",
     inputSchema: {
-      action: z.enum(["state", "document", "interact", "setDocument", "setState", "reset", "undo", "redo", "restoreHistory", "save", "load", "list", "listImages", "libraryImage", "reuseImage", "createCategory", "setCategory", "export", "exportReact", "exportSettings", "updateExportSettings", "importPositioning", "publish", "upload", "importImage", "render"]),
+      action: z.enum(["state", "document", "hudLayout", "positioningLayers", "interact", "setDocument", "setState", "reset", "undo", "redo", "restoreHistory", "save", "load", "importLibrary", "list", "listImages", "libraryImage", "reuseImage", "createCategory", "setCategory", "export", "exportReact", "exportSettings", "updateExportSettings", "importPositioning", "publish", "upload", "importImage", "render"]),
+      details: z.boolean().optional().describe("Include full snapshots and inline export source. Default false; document always returns editable JSON, and saved exports are complete."),
+      device: hudLayoutSchema.shape.device.optional().describe("hudLayout/state/document: target HUD device; default pc."),
+      avoidDefaultHud: z.boolean().optional().describe("Default true. Set false only if the user explicitly says to ignore/replace Roblox HUD. ignoreInset does not opt out."),
+      placements: hudLayoutSchema.shape.placements.optional().describe("hudLayout: optional full-screen pixel bounding boxes to check against reserved Roblox HUD regions."),
       expectedRevision: z.number().int().nonnegative().optional().describe("Required for every mutating action; use the revision from the latest state snapshot."),
       historyLabel: z.string().trim().min(1).max(120).optional().describe("setDocument: short label for the authoring history entry."),
       index: z.number().int().nonnegative().optional().describe("restoreHistory: history entry index."),
@@ -377,6 +566,7 @@ registerTool(
       includePreviewState: z.boolean().optional().describe("save/export/exportReact/publish: explicitly include current preview state; default false."),
       placeholderImages: z.boolean().optional().describe("exportReact: render a labeled gray placeholder for image:<id> refs missing an approved asset id, instead of blocking the export."),
       includeMountExample: z.boolean().optional().describe("exportReact: emit a <Name>.example.client.luau mount/unmount example alongside the component; default true."),
+      includeStory: z.boolean().optional().describe("exportReact: include a .story.luau wrapper alongside the generated HUD component for React Stories; default false."),
       defaultExportFormat: z.enum(["json", "react"]).optional().describe("updateExportSettings: the browser/MCP's preselected export format. Preference only -- never mutates the document, runs a conversion, or affects publish."),
       width: z.number().int().min(256).max(1600).optional().describe("render width in pixels."),
       height: z.number().int().min(256).max(1600).optional().describe("render height in pixels."),
@@ -384,7 +574,7 @@ registerTool(
   },
   async (a) => {
     try {
-      const result = await uiService.action(a as any, { allowLocalImport: true, includeImageData: false, source: "ai" });
+      const result = compactUiToolResult(a.action, await uiService.action(a as any, { allowLocalImport: true, includeImageData: false, source: "ai" }), a.details === true);
       if (a.action === "render") {
         return imageResult(result.imageBase64, `UI render at revision ${result.revision}; this is browser simulation only and has no Studio side effects.`);
       }
@@ -654,6 +844,7 @@ type StagedOp = StageOp;
 const stageSessions = new StageSessionRegistry();
 const stageVisibility = new StageVisibilityStore();
 const libraryStore = new LibraryStore(LIBRARY_DIR);
+const meshImports = new MeshImportService(bridge, libraryStore);
 const stageRenderer = new StageRenderer({
   viewerUrl: `http://127.0.0.1:${VIEWER_PORT}/stage.html`,
   maxPages: 6,
@@ -1829,7 +2020,7 @@ registerTool(
         images.push(...captured.map((image) => ({ type: "image" as const, data: image.toString("base64"), mimeType: "image/png" })));
       }
       if (inspection.render?.stale) inspection.renderNote = `STALE focused Stage render: captured at revision ${inspection.render.revision}, current revision ${inspection.render.currentRevision}; rerun inspection before relying on it.`;
-      return { content: [...images, { type: "text" as const, text: JSON.stringify(inspection, null, 2) }] };
+      return { content: [...images, ...textResult(inspection).content] };
     } catch (error) {
       return errResult(error);
     }
@@ -1947,7 +2138,7 @@ registerTool(
             : `Stage render captured at revision ${render.revision}; visual fidelity is not certified.`,
         });
       }
-      content.push({ type: "text" as const, text: JSON.stringify(result.summary, null, 2) });
+      content.push(...textResult(result.summary).content);
       return { content };
     } catch (e) {
       return errResult(e);
@@ -1965,7 +2156,6 @@ const DEFAULT_LIVE_SYNC_INTERVAL_MS = 1_500;
 let mirrorContentJson: string | null = null;
 let mirrorDump: Record<string, unknown> | null = null;
 let mirrorRevision = 0;
-const mirrorClientOverrides = new Map<string, MirrorTransform>();
 let mirrorWriteTail: Promise<void> = Promise.resolve();
 
 function withoutMirrorRevision(value: unknown): Record<string, unknown> | null {
@@ -1991,27 +2181,26 @@ async function loadMirrorFromDisk() {
   }
 }
 
-async function writeMirror(dump: unknown, notify: boolean, acknowledge = notify) {
+async function writeMirror(dump: unknown, notify: boolean) {
   if (shutdownStarted) return false;
-  const overlay = overlayMirrorTransforms(dump, [...mirrorClientOverrides.values()], acknowledge);
-  for (const target of [...overlay.acknowledged, ...overlay.missing]) mirrorClientOverrides.delete(target);
-  const candidate = withoutMirrorRevision(overlay.dump);
+  const candidate = withoutMirrorRevision(dump);
   if (!candidate || !Array.isArray(candidate.parts)) return false;
   const contentJson = JSON.stringify(candidate) ?? "null";
-  if (contentJson === mirrorContentJson) return false;
-  mirrorRevision += 1;
-  const published = { ...candidate, _buildkitMirrorRevision: mirrorRevision };
-  const json = JSON.stringify(published) ?? "null";
-  mirrorDump = published;
-  mirrorContentJson = contentJson;
   const write = mirrorWriteTail.then(async () => {
+    if (contentJson === mirrorContentJson) return false;
+    const revision = mirrorRevision + 1;
+    const published = { ...candidate, _buildkitMirrorRevision: revision };
+    const json = JSON.stringify(published) ?? "null";
     await mkdir(VIEWER_DIR, { recursive: true });
     await writeAtomicFile(path.join(VIEWER_DIR, "scene.json"), json);
+    mirrorRevision = revision;
+    mirrorDump = published;
+    mirrorContentJson = contentJson;
     if (notify) liveBroadcast("mirror-sync", published);
+    return true;
   });
-  mirrorWriteTail = write.catch(() => {});
-  await write;
-  return true;
+  mirrorWriteTail = write.then(() => {}, () => {});
+  return write;
 }
 
 function currentMirrorSnapshot(): Record<string, unknown> | null {
@@ -2021,30 +2210,64 @@ function currentMirrorSnapshot(): Record<string, unknown> | null {
 bridge.setMirrorHandler(async (place, dump) => {
   const activePlace = bridge.getActivePlace();
   if (activePlace && !place.toLowerCase().includes(activePlace.toLowerCase())) return false;
-  await writeMirror(dump, true, true);
+  await writeMirror(dump, true);
   return true;
 });
+
+const mirrorScopeFields = {
+  target: z.string().optional().describe("Instance full path preferred; an unambiguous name is also accepted. Omit = whole workspace."),
+  region: z.union([
+    z.object({ center: z.array(z.number()).length(3), radius: z.number().positive() }),
+    z.object({ min: z.array(z.number()).length(3), max: z.array(z.number()).length(3) }),
+  ]).optional().describe("Optional world scope: center/radius or min/max."),
+  lod: z.enum(["parts", "bbox"]).optional().describe("parts sends leaves; bbox sends only the scope bounds, not detailed geometry."),
+  maxParts: z.number().int().min(1).max(MAX_SYNC_PARTS).optional().describe("Maximum parts in the snapshot (cap 20000; default 800). Check truncation before claiming whole-place coverage."),
+};
+
+registerTool(
+  "rbx_mirror_render",
+  {
+    title: "Inspect the current Studio place through Mirror",
+    description: "Read a fresh Studio scene snapshot and return chrome-free Mirror images plus coverage. Preferred for existing-place spatial layout and where objects are, without foregrounding Studio. Uses one pinned snapshot for all angles; does not change live-sync settings, Stage, or Studio. Pair with rbx_map for instance paths and transforms. Includes captured lighting, sky, glow and progressively streamed four-stud voxel terrain when the updated plugin supplies them. Automatic terrain bounds expand toward Studio's cell-count estimate; explicit bounds constrain capture. Images await terrain loading; budget/stream errors are reported. Unsupported assets and effects remain approximations; this is not Roblox renderer parity. Use Studio capture for final fidelity or runtime tests.",
+    inputSchema: {
+      ...mirrorScopeFields,
+      focusPath: z.string().min(1).max(512).optional().describe("Exact full instance/model path to frame within the captured scope; surrounding geometry stays visible."),
+      angles: z.array(z.object({ azimuth: z.number(), elevation: z.number() })).min(1).max(8).optional(),
+      cameras: z.array(z.object({
+        position: z.array(z.number().finite()).length(3).describe("Camera world position [x,y,z] in Roblox studs; Y is up."),
+        lookAt: z.array(z.number().finite()).length(3).describe("World point to look toward; must differ from position."),
+        fov: z.number().min(10).max(120).optional().describe("Vertical field of view in degrees; default 60."),
+      }).refine(c => Math.hypot(...c.position.map((v, i) => v - c.lookAt[i])) >= 0.001, "Camera position and lookAt must be distinct")).min(1).max(8).optional().describe("Explicit model-controlled Mirror cameras, one image per camera. Use instead of angles/focusPath. Does not move Studio's camera."),
+      width: z.number().int().min(256).max(1600).optional(),
+      height: z.number().int().min(256).max(1600).optional(),
+    },
+  },
+  async (a) => {
+    try {
+      if (a.cameras && (a.angles !== undefined || a.focusPath !== undefined)) throw new Error("cameras cannot be combined with angles or focusPath");
+      const scope = normalizeSyncScope({ target: a.target, region: a.region, lod: a.lod, maxParts: a.maxParts });
+      const place = bridge.getActivePlace();
+      const dump = await bridge.sendCommand("scene_dump", scope, 30_000);
+      if (!dump || !Array.isArray(dump.parts)) throw new Error("Studio returned an invalid Mirror snapshot");
+      const capturedAt = new Date().toISOString();
+      const images = await stageRenderer.renderMirror(dump, a.angles, a);
+      return { content: [
+        ...textResult({ place, capturedAt, scope, coverage: dump.coverage ?? (dump.truncated ? "truncated" : "unknown"), dumped: dump.dumped ?? dump.parts.length, totalParts: dump.totalParts, omittedTerrain: dump.omittedTerrain ?? dump.parts.filter((part: any) => part.class === "Terrain").length, terrain: dump.terrainStream ? { resolution:4, estimatedCells:dump.terrainStream.estimatedCells, initialRegion:dump.terrainStream.region, coverage:dump.terrainStream.autoBounds?'automatic bounds; native cell-count estimate, not exact whole-world coverage':'explicit bounds' } : dump.terrain ? { origin:dump.terrain.origin, dimensions:dump.terrain.dimensions, resolution:4, voxels:dump.terrain.cells.length, coverage:'bounded region only' } : { error:dump.terrainError??'not captured' }, lightingCaptured:dump.environment?.version===1, warnings:dump.environment?.warnings??[], limitations: "Browser approximation. Smooth terrain reconstruction, unsupported assets, CSG, atmosphere and light/shadow models may differ from Studio. Coverage applies to parts in the requested scope, not every visual surface." }).content,
+        ...images.map(image => ({ type: "image" as const, data: image.toString("base64"), mimeType: "image/png" })),
+      ] };
+    } catch (error) { return errResult(error); }
+  },
+);
 
 registerTool(
   "rbx_scene_dump",
   {
     title: "Dump scene for the local three.js mirror viewer",
     description:
-      "Writes an exact flat part dump (position/rotation/shape/color/material, NOT just AABB) to viewer/scene.json. " +
+      "Refreshes the read-only Mirror viewer with Studio part transforms, hierarchy, lighting/sky and bounded voxel terrain. Approximate browser preview, not native rendering parity. " +
       `Open http://localhost:${VIEWER_PORT}/stage.html?mirror=1 for a free-camera local render — cheaper than a screenshot, no Studio foreground needed. ` +
-      "The mirror supports move/rotate/scale on dumped BaseParts; those transforms are sent to Studio as one undoable edit.",
-    inputSchema: {
-      target: z.string().optional().describe("Instance full path preferred; an unambiguous name is also accepted. Omit = whole workspace."),
-      region: z
-        .union([
-          z.object({ center: z.array(z.number()).length(3), radius: z.number().positive() }),
-          z.object({ min: z.array(z.number()).length(3), max: z.array(z.number()).length(3) }),
-        ])
-        .optional()
-        .describe("Optional world scope: center/radius or min/max."),
-      lod: z.enum(["parts", "bbox"]).optional().describe("parts sends leaves; bbox sends one box for the scope."),
-      maxParts: z.number().int().min(1).max(MAX_SYNC_PARTS).optional().describe("Maximum parts in the snapshot (cap 20000; default 800)."),
-    },
+      "Returns confirmation, not an image: use rbx_mirror_render for AI visual inspection, rbx_map for structured spatial data. Copy to Stage to construct edits; publishing to Studio requires an explicit commit.",
+    inputSchema: mirrorScopeFields,
   },
   async (a) => {
     try {
@@ -2223,13 +2446,13 @@ registerTool(
       lod: z.enum(["parts", "bbox"]).optional().describe("parts sends leaves; bbox sends one box per target."),
       maxParts: z.number().int().min(1).max(800).optional().describe("Map-specific maximum parts (cap 800)."),
       detail: z.enum(["summary", "parts"]).optional().describe("summary returns samples; parts returns every matched part."),
+      includeTree: z.boolean().optional().describe("Include the instance hierarchy. Default false; counts, coverage and samples remain available."),
     },
   },
   async (a) => {
     try {
       const result = await getMapDump(a);
-      const sample = result.parts.slice(0, 20).map(({ name, class: className, material, path, pos, size }: DumpPart) => ({ name, class: className, material, path, pos, size }));
-      return textResult({ ...result, parts: a.detail === "parts" ? result.parts : undefined, sample });
+      return textResult(mapToolResult(result, a.detail, a.includeTree));
     } catch (e) {
       return errResult(e);
     }
@@ -2272,12 +2495,16 @@ async function captureView(options: any) {
     return { content };
   } finally {
     if (options.restore !== false) {
-      await teardown([
+      const restoreOps = [
         saved ? { action: "restore_camera", args: saved } : null,
         isolateToken ? { action: "restore", args: { token: isolateToken } } : null,
         options.annotate && target ? { action: "annotate", args: { mode: "off" } } : null,
         options.contrast && target ? { action: "contrast", args: { mode: "off" } } : null,
-      ]);
+      ];
+      if (options.strictRestore) {
+        const results = await Promise.allSettled(restoreOps.filter(op => op !== null).map(op => bridge.sendCommand(op.action, op.args, TEARDOWN_MS)));
+        if (results.some(result => result.status === "rejected")) throw new Error(`Studio capture restoration failed; reconnect Studio and restore visibility token ${isolateToken ?? "none"}. Camera restore may also be needed.`);
+      } else await teardown(restoreOps);
     }
   }
 }
@@ -3302,6 +3529,7 @@ if (HAS_PIPELINE)
 
 const ALWAYS_ENABLED_TOOLS = new Set([
   "rbx_map",
+  "rbx_mirror_render",
   "rbx_view",
   "rbx_apply",
   "rbx_dev_reload",
@@ -3310,7 +3538,22 @@ const ALWAYS_ENABLED_TOOLS = new Set([
   "rbx_checkpoint",
   "rbx_enable_tools",
   "rbx_list_tools",
+  "rbx_guidance",
 ]);
+
+registerTool(
+  "rbx_guidance",
+  {
+    title: "Read BuildKit authoring guidance",
+    description: GUIDANCE_INSTRUCTIONS + " Omit path for the feature-to-skill index. Read full skill files and linked references with repo-relative skills/.../*.md paths. Read-only; always available.",
+    inputSchema: { path: z.string().max(300).optional().describe("Repo-relative Markdown path under skills/. Omit for the routing index.") },
+    annotations: { readOnlyHint: true },
+  },
+  async (a) => {
+    try { return textResult(await readGuidance(a.path)); }
+    catch (e) { return errResult(e); }
+  }
+);
 
 registerTool(
   "rbx_enable_tools",
@@ -3333,7 +3576,7 @@ registerTool(
       if (!entry.handle.enabled) entry.handle.enable();
       enabled.push(name);
     }
-    return textResult({ enabled, unknown });
+    return textResult({ enabled, unknown, skills: guidanceForTools(enabled), guidance: "Read these skill paths with rbx_guidance before first use; reuse guidance already read in this context." });
   }
 );
 
@@ -3341,17 +3584,27 @@ registerTool(
   "rbx_list_tools",
   {
     title: "Search BuildKit tools",
-    description: "Search all BuildKit tools, including lazy-loaded tools that are not currently in tools/list. Search by name, title, or description.",
+    description: "Search all BuildKit tools, including lazy-loaded tools. Returns a compact page of names/titles and workbench entry points. Search by page, tool name, title or description; use nextOffset for more, details=true for full descriptions.",
     inputSchema: {
-      query: z.string().optional().describe("Case-insensitive substring to match against tool name, title, or description. Omit to list the full catalog."),
+      query: z.string().max(256).optional().describe("Case-insensitive search. Omit to browse the catalog."),
+      offset: z.number().int().min(0).optional().describe("Result offset; default 0."),
+      limit: z.number().int().min(1).max(100).optional().describe("Page size; default 20, maximum 100."),
+      details: z.boolean().optional().describe("Include full descriptions and workbench notes. Default false."),
     },
   },
   async (a) => {
     const query = a.query?.trim().toLowerCase() ?? "";
+    const workbenches = WORKBENCH_TOOLS.filter(page => !query || `${page.page} ${page.title} ${page.tools.join(" ")}`.toLowerCase().includes(query))
+      .map(page => ({ ...page, skills: WORKBENCH_SKILLS[page.page].map(name => `skills/${name}/SKILL.md`) }));
+    const pageTools = new Set<string>(workbenches.flatMap(page => [...page.tools]));
     const tools = [...toolCatalog.entries()]
-      .filter(([name, entry]) => !query || `${name} ${entry.title ?? ""} ${entry.description ?? ""}`.toLowerCase().includes(query))
-      .map(([name, entry]) => ({ name, title: entry.title, description: entry.description, enabled: entry.handle.enabled }));
-    return textResult({ tools });
+      .filter(([name, entry]) => !query || pageTools.has(name) || `${name} ${entry.title ?? ""} ${entry.description ?? ""}`.toLowerCase().includes(query))
+      .map(([name, entry]) => ({ name, title: entry.title, skills: guidanceForTools([name]), ...(a.details ? { description: entry.description } : {}), enabled: entry.handle.enabled }));
+    const rank = (name: string) => name === query ? 0 : pageTools.has(name) ? 1 : name.includes(query) ? 2 : 3;
+    tools.sort((left, right) => rank(left.name) - rank(right.name) || left.name.localeCompare(right.name));
+    const offset = a.offset ?? 0, limit = a.limit ?? 20, page = tools.slice(offset, offset + limit);
+    return textResult({ tools: page, total: tools.length, offset, limit, nextOffset: offset + page.length < tools.length ? offset + page.length : null,
+      workbenches: a.details ? workbenches : workbenches.map(({ page, tools, skills }) => ({ page, tools, skills })), guidance: "rbx_guidance" });
   }
 );
 
@@ -3384,12 +3637,13 @@ function viewerJson(res: import("node:http").ServerResponse, status: number, val
 function readViewerJson(req: import("node:http").IncomingMessage, maxBytes = MAX_VIEWER_BODY_BYTES): Promise<any> {
   return new Promise((resolve, reject) => {
     let body = "";
+    let bytes = 0;
     let tooLarge = false;
     req.setEncoding("utf8");
     req.on("data", (chunk) => {
       if (tooLarge) return;
-      const next = Buffer.byteLength(body) + Buffer.byteLength(chunk);
-      if (next > maxBytes) {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > maxBytes) {
         tooLarge = true;
         return;
       }
@@ -3670,19 +3924,7 @@ async function applyClientMirrorTransforms(
   meta: { clientRevision?: number; requestId?: string },
 ) {
   await loadMirrorFromDisk();
-  for (const transform of transforms) {
-    mirrorClientOverrides.set(transform.target, {
-      ...transform,
-      // Browser/plugin edit requests use YXZ degrees; scene dumps use YXZ radians.
-      rotation: transform.rotation.map((value) => value * Math.PI / 180),
-    });
-  }
-  if (mirrorDump) await writeMirror(mirrorDump, true, false);
-
-  const ops = transforms.map((transform) => ({ action: "edit" as const, args: { ...transform, op: "transform" } }));
-  const result = ops.length === 1
-    ? await bridge.sendCommand("edit", ops[0].args, 60_000)
-    : await bridge.sendCommand("batch", { ops }, 120_000);
+  const result = await applyStudioMirrorTransforms(bridge, transforms, dump => writeMirror(dump, true));
   return {
     ok: true,
     count: transforms.length,
@@ -3707,6 +3949,7 @@ function startViewerServer(): Promise<void> {
   };
   const server = createServer((req, res) => {
     const handler = (async () => {
+    if (!guardUiRequest(req, res)) return;
     if (shutdownStarted) {
       viewerJson(res, 503, { ok: false, error: "BuildKit is shutting down" });
       return;
@@ -3715,6 +3958,100 @@ function startViewerServer(): Promise<void> {
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
     const requestedSession = () => stageRuntime(requestUrl.searchParams.get("session") ?? undefined);
+    if (eventPath.startsWith("/mesh/")) {
+      if (!guardUiRequest(req, res)) return;
+      if (eventPath === "/mesh/imports" && req.method === "GET") { viewerJson(res, 200, { ok: true, imports: await meshImports.list() }); return; }
+      if (req.method !== "POST") { viewerJson(res, 405, { ok: false, error: "method not allowed" }); return; }
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      if (eventPath === "/mesh/import") {
+        const body = await readViewerJson(req, 32 * 1024 * 1024);
+        const name = z.string().min(1).max(160).parse(body.name);
+        if (typeof body.base64 !== "string" || body.base64.length > 28 * 1024 * 1024 || body.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.base64)) throw new Error("invalid FBX base64 payload");
+        viewerJson(res, 200, { ok: true, result: await meshImports.import({ name, bytes: Buffer.from(body.base64, "base64"), preview: body.preview }) }); return;
+      }
+      if (eventPath === "/mesh/resume") {
+        const body = await readViewerJson(req, 4096);
+        viewerJson(res, 200, { ok: true, result: await meshImports.resume(z.string().regex(/^[a-f0-9]{64}$/).parse(body.hash)) }); return;
+      }
+      viewerJson(res, 404, { ok: false, error: "unknown mesh route" }); return;
+    }
+    if (await handleDirectorStudioRequest(req, res, { store: directorStudio, guardUiRequest, isJsonRequest, readJson: readViewerJson, json: viewerJson })) return;
+    if (await handleDirectorRequest(req, res, {
+      guardUiRequest, isJsonRequest, readJson: readViewerJson, json: viewerJson,
+      store: directorStore, capture: directorRenderer.capture.bind(directorRenderer),
+    })) return;
+    if (eventPath.startsWith("/scripts/")) {
+      if (!guardUiRequest(req, res)) return;
+      if (req.method === "POST" && !isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      try {
+        const result = await scriptTools.route(req.method ?? "GET", eventPath, req.method === "POST" ? await readViewerJson(req, 8 * 1024 * 1024) : {});
+        if (result === null || result === undefined) viewerJson(res, 404, { ok: false, error: "Unknown Scripts route" });
+        else viewerJson(res, 200, result);
+      } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/animation/saved" && (req.method === "GET" || req.method === "POST")) {
+      if (!guardUiRequest(req, res)) return;
+      if (req.method === "GET") { viewerJson(res, 200, { ok: true, document: await loadAnimation() }); return; }
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      const input = await readViewerJson(req);
+      let document;
+      try { document = validateAnimation(input.document); }
+      catch (error) { viewerJson(res, 400, { ok: false, error: String(error) }); return; }
+      viewerJson(res, 200, { ok: true, ...await saveAnimation(document) }); return;
+    }
+    if (eventPath === "/animation/insert" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      viewerJson(res, 200, await insertAnimation(await readViewerJson(req))); return;
+    }
+    if (eventPath === "/animation/action" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      const result = animationHttpHandler(req.method, await readViewerJson(req));
+      if (result.status === 200 && "sequence" in result.body && "document" in result.body) {
+        viewerJson(res, result.status, { ...result.body, saved: await saveAnimationExport(result.body.document) }); return;
+      }
+      viewerJson(res, result.status, result.body); return;
+    }
+    if (eventPath === "/render/video" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      const controller = new AbortController();
+      const disconnected = () => { if (!res.writableEnded) controller.abort(); }; res.on("close", disconnected);
+      try { viewerJson(res, 200, await captureVideo(await readViewerJson(req, 8 * 1024 * 1024), controller.signal)); }
+      catch (error) { if (!res.destroyed) viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      finally { res.removeListener("close", disconnected); }
+      return;
+    }
+    if (eventPath.startsWith("/render/video/") && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      const match = /^\/render\/video\/([^/]+)\/([^/]+)$/.exec(eventPath);
+      try {
+        if (!match) throw Error("Invalid video URL");
+        const bytes = await readVideoArtifact(DATA_DIR, match[1], match[2]);
+        const mime: Record<string, string> = { mp4: "video/mp4", webm: "video/webm", gif: "image/gif", png: "image/png" };
+        res.writeHead(200, { "content-type": mime[match[2].split(".").pop()!], "content-length": bytes.length, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" }); res.end(bytes);
+      } catch { viewerJson(res, 404, { ok: false, error: "Video artifact not found" }); }
+      return;
+    }
+    if (eventPath.startsWith("/vfx/")) {
+      if (!guardUiRequest(req, res)) return;
+      if (req.method === "POST" && !isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      await vfxHttp({ method: req.method, path: eventPath, query: requestUrl.searchParams, readJson: () => readViewerJson(req, MAX_UI_SETTINGS_BODY_BYTES), json: (status, value) => viewerJson(res, status, value) });
+      return;
+    }
+    if (eventPath === "/analytics/settings" && (req.method === "GET" || req.method === "POST")) {
+      if (!guardUiRequest(req, res)) return;
+      if (req.method === "POST" && !isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      const settings = req.method === "POST" ? telemetrySettingsSchema.parse(await readViewerJson(req, 4096)) : {};
+      viewerJson(res, 200, await bridge.sendCommand("telemetry", { ...settings, action: req.method === "GET" ? "status" : "configure" }, 12000)); return;
+    }
+    if (eventPath.startsWith("/analytics/")) {
+      if (!guardUiRequest(req, res)) return;
+      if (!(await telemetry.handle(req, res, eventPath))) viewerJson(res, 404, { ok: false, error: "Unknown analytics route" });
+      return;
+    }
     if (eventPath.startsWith("/avatar/vendor/") && req.method === "GET") {
       const files: Record<string, string> = { "renderer.js": "dist/index.js", "draco_decoder.js": "dist/draco_decoder.js", "LICENSE": "LICENSE" };
       const file = files[eventPath.slice("/avatar/vendor/".length)];
@@ -3755,11 +4092,16 @@ function startViewerServer(): Promise<void> {
       } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
       return;
     }
+    if (eventPath === "/avatar/local-only" && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      viewerJson(res, 200, { ok: true, localOnly: true });
+      return;
+    }
     if (eventPath === "/avatar/asset" && req.method === "GET") {
       if (!guardUiRequest(req, res)) return;
       syncAvatarCookie();
       try {
-        const asset = await avatarAssets.get(requestUrl.searchParams.get("url") ?? "", requestUrl.searchParams.get("format") ?? "");
+        const asset = await avatarAssets.get(requestUrl.searchParams.get("url") ?? "", requestUrl.searchParams.get("format") ?? "", requestUrl.searchParams.get("localOnly") === "1");
         res.writeHead(200, { "content-type": asset.contentType, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff" });
         res.end(asset.bytes);
       } catch (error) { viewerJson(res, 502, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
@@ -3795,6 +4137,16 @@ function startViewerServer(): Promise<void> {
         viewerJson(res, 200, { ok: true, ...result });
       } catch (error) {
         viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+    if (eventPath === "/mirror/terrain" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok:false, error:"expected application/json" }); return; }
+      try {
+        viewerJson(res, 200, { ok:true, result:await terrainStreamRequest(bridge, await readViewerJson(req, 8192)) });
+      } catch (error) {
+        viewerJson(res, 400, { ok:false, error:error instanceof Error ? error.message : String(error) });
       }
       return;
     }
@@ -3848,6 +4200,18 @@ function startViewerServer(): Promise<void> {
       } catch (error) { viewerJson(res, 400, { error: error instanceof Error ? error.message : String(error) }); }
       return;
     }
+    if (eventPath.startsWith('/mirror/texture/') && req.method === 'GET') {
+      if (!guardUiRequest(req, res)) return;
+      const match = /^\/mirror\/texture\/([1-9][0-9]{0,15})\/([012])$/.exec(eventPath);
+      if (!match) { viewerJson(res, 400, { error: 'Invalid local texture request' }); return; }
+      try {
+        const { readStudioTexture } = await import('./studio-textures.js');
+        const asset = await readStudioTexture(Number(match[1]), Number(match[2]));
+        res.writeHead(200, { 'content-type': 'image/vnd-ms.dds', 'cache-control': 'private, max-age=3600', 'x-buildkit-image-source': 'studio-local-cache' });
+        res.end(asset.bytes);
+      } catch { viewerJson(res, 404, { error: 'Texture unavailable in Studio local cache; no texture was downloaded' }); }
+      return;
+    }
     if ((eventPath.startsWith("/react/image/") || eventPath.startsWith("/react/content/")) && req.method === "GET") {
       if (!guardUiRequest(req, res)) return;
       try {
@@ -3876,6 +4240,15 @@ function startViewerServer(): Promise<void> {
       try {
         const args = reactPreviewSchema.parse(await readViewerJson(req, 64 * 1024));
         viewerJson(res, 200, { ok: true, ...(await reactWorkspace.action(args)) });
+      } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === "/ui/input-qa" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "Content-Type must be application/json" }); return; }
+      try {
+        const args = inputQaSchema.parse(await readViewerJson(req, 4 * 1024 * 1024));
+        viewerJson(res, 200, { report: runInputQa(args, args) });
       } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
       return;
     }
@@ -3972,8 +4345,12 @@ function startViewerServer(): Promise<void> {
         const data = await readViewerJson(req, MAX_UI_BODY_BYTES);
         const tool = sharedUiTools.get(data?.name);
         if (!tool) { viewerJson(res, 404, { ok: false, error: "unknown shared UI tool" }); return; }
-        if (data.name === "rbx_ui" && data.args?.action === "publish" && data.place !== bridge.getActivePlace()) {
-          viewerJson(res, 409, { ok: false, error: "agent and viewer owner have different active Studio place filters; align them before publishing UI" });
+        const studioTool = data.name.startsWith("rbx_script_") || data.name === "rbx_system_inspect" || data.name === "rbx_onboarding_docs" || data.name === "rbx_mirror_render"
+          || (["rbx_animation", "rbx_vfx"].includes(data.name) && data.args?.action === "insert")
+          || (data.name === "rbx_telemetry" && ["status", "configure"].includes(data.args?.action))
+          || (data.name === "rbx_ui" && data.args?.action === "publish");
+        if (studioTool && (data.place ?? null) !== (bridge.getActivePlace() ?? null)) {
+          viewerJson(res, 409, { ok: false, error: "agent and viewer owner have different active Studio place filters; align them before using shared tools" });
           return;
         }
         viewerJson(res, 200, await tool.run(tool.schema.parse(data.args ?? {})));
@@ -4593,11 +4970,14 @@ async function performShutdown(): Promise<void> {
   }
 
   stopPipelineChildren();
+  videoCapture?.abort();
   const viewerClose = closeViewerServer();
   const watcherClose = Promise.allSettled([generatorWatcher.close(), mapWatcher.close()]);
   const bridgeClose = bridge.stop();
   const uiClose = uiService.close();
   const stageClose = stageRenderer.close();
+  const directorClose = directorRenderer.close();
+  const reactClose = reactWorkspace.close();
   const libraryDrain = libraryStore.drain();
 
   await Promise.allSettled([
@@ -4607,6 +4987,8 @@ async function performShutdown(): Promise<void> {
     bridgeClose,
     uiClose,
     stageClose,
+    directorClose,
+    reactClose,
     libraryDrain,
   ]);
   await Promise.allSettled([mapApplyTail, mirrorWriteTail, mirrorTransformTail]);
@@ -4687,6 +5069,9 @@ async function main() {
   const transport = new StdioServerTransport();
   installLifecycle(transport);
   try {
+    const migratedData = await migrateLegacyData();
+    if (migratedData.copied.length) console.error(`[buildkit] generated data copied into ${DATA_DIR}; original files preserved`);
+    if (migratedData.existing.length) console.error(`[buildkit] existing generated stores kept: ${migratedData.existing.join(", ")}`);
     await bridge.start(PORT);
     ensureRunning();
     await stageVisibility.load();

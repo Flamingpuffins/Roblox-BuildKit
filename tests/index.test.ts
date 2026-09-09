@@ -6,6 +6,13 @@ import { describe, it, expect } from "vitest";
 import { BUILD_SPEC, EDIT_ARGS, targetReference, targetReferences, validateBatchOps } from "../src/schemas.js";
 
 describe("BUILD_SPEC (shared by rbx_build and rbx_batch)", () => {
+  const nonUniformMesh = {
+    kind: "prop",
+    center: [0, 0, 0],
+    parts: [{ id: "mesh-bounds", shape: "box", pos: [0, 0, 0], size: [2, 4, 7] }],
+    meshImport: { version: 1, assetId: 123, originalBounds: { size: [2, 4, 6] } },
+  };
+
   it("accepts a valid chair spec", () => {
     const r = BUILD_SPEC.safeParse({ kind: "chair", center: [0, 0, 0], size: [1, 2, 3], seats: 3 });
     expect(r.success).toBe(true);
@@ -76,6 +83,11 @@ describe("BUILD_SPEC (shared by rbx_build and rbx_batch)", () => {
       parts: [{ size: [1, 1, 1], op: "separate" }],
     });
     expect(r.success).toBe(false);
+  });
+
+  it("rejects nonuniform imported-mesh scaling before a build can be sent", () => {
+    expect(BUILD_SPEC.safeParse(nonUniformMesh).success).toBe(false);
+    expect(() => validateBatchOps([{ action: "build", args: nonUniformMesh }])).toThrow(/uniform scaling/);
   });
 });
 

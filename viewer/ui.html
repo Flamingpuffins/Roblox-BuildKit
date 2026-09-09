@@ -11,7 +11,7 @@
 </head>
 <body>
   <main class="workbench" id="workbench">
-    <header class="topbar">
+    <header id="toolbar">
       <div class="brand-lockup">
         <p class="eyebrow">BUILDKIT / DECLARATIVE UI</p>
         <h1>UI Workbench</h1>
@@ -65,6 +65,12 @@
                 </dl>
               </details>
               <p id="document-errors" class="error-text" role="alert" aria-live="polite"></p>
+              <details>
+                <summary>Input readiness checks</summary>
+                <p class="field-help">Check this draft at the selected device resolution. Static checks only; touch and gamepad simulation are not supported.</p>
+                <button id="input-qa-button" type="button">Check touch / gamepad readiness</button>
+                <pre id="input-qa-report" class="field-help" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite"></pre>
+              </details>
               <div class="card-actions">
                 <button id="apply-document-button" class="button-primary" type="button">Apply document</button>
                 <span id="document-size" class="muted-readout">empty</span>
@@ -121,6 +127,15 @@
                 <option value="button">Button</option>
                 <option value="label">Label</option>
                 <option value="icon">Icon</option>
+                <optgroup label="Shapes">
+                  <option value="shape:rectangle">Rectangle</option>
+                  <option value="shape:ellipse">Ellipse / circle</option>
+                  <option value="shape:triangle">Triangle</option>
+                  <option value="shape:diamond">Diamond</option>
+                  <option value="shape:star">Star</option>
+                  <option value="shape:polygon">Polygon</option>
+                  <option value="shape:path">Custom path</option>
+                </optgroup>
               </select>
             </label>
             <button id="add-panel-button" type="button">Add node</button>
@@ -324,12 +339,6 @@
                <span>Use a starter template or paste JSON into the Data menu.</span>
               <button id="starter-template-button" type="button">Starter template</button>
             </div>
-            <div id="positioning-empty" class="positioning-empty" hidden>
-              <span class="empty-mark" aria-hidden="true">◎</span>
-              <strong>Nothing imported into Positioning</strong>
-              <span>Open Connections and import the starting panels from this same UI document.</span>
-              <button id="positioning-empty-import" type="button">Import starting panels</button>
-            </div>
           </div>
         </div>
         <p id="preview-note" class="surface-note">The preview uses native buttons and inputs. Interactions are sent to the canonical simulation server.</p>
@@ -342,6 +351,7 @@
             <span id="explorer-selection" class="muted-readout">No selection</span>
           </div>
           <section id="explorer-panel" class="explorer-surface" aria-label="Explorer" aria-description="Ctrl/Cmd+X then V moves the selected node into a container; Escape cancels.">
+            <label id="positioning-explorer-mode-label" hidden>Explorer mode<select id="positioning-explorer-mode"><option value="layers">UIs and layers</option><option value="nodes">Node hierarchy</option></select></label>
             <div id="explorer-tree" class="explorer-tree tree" role="tree" aria-label="UI node hierarchy"></div>
           </section>
         </section>
@@ -354,9 +364,12 @@
             </div>
             <span class="muted-readout">Same project</span>
           </div>
-          <p class="field-help">Arrange imported starting panels at their in-game positions. Positioning never deletes or copies the canonical document.</p>
+          <p class="field-help">Arrange panels by connection depth. All imported UIs share the same layers; the deepest UI determines the total.</p>
           <p class="field-help hud-reference-note">UI approximation. PC: ` / ~ opens Inventory.</p>
-          <button id="import-positioning-button" class="button-primary" type="button">Import from Connections</button>
+          <label for="positioning-layer">Editing layer</label>
+          <div class="positioning-layer-controls"><button id="positioning-layer-previous" type="button" aria-label="Previous layer">←</button><select id="positioning-layer" aria-label="Editing layer"></select><button id="positioning-layer-next" type="button" aria-label="Next layer">→</button></div>
+          <p class="field-help">Only the previous layer is translucent. Other layers are hidden. Explorer eye controls affect this editor view only.</p>
+          <button id="positioning-library-button" type="button">Open UI library</button>
           <div class="positioning-options">
             <strong>Reference overlays</strong>
             <label class="check-row"><input id="positioning-overlay-topbar" type="checkbox" checked /> Top bar</label>
@@ -366,7 +379,7 @@
             <label class="check-row"><input id="positioning-overlay-hotbar" type="checkbox" checked /> Quick-access bar</label>
             <label class="check-row"><input id="positioning-overlay-touchpad" type="checkbox" /> Show movement guide</label>
           </div>
-          <p id="positioning-status" class="muted-readout" aria-live="polite">No starting panels imported.</p>
+          <p id="positioning-status" class="muted-readout" aria-live="polite">Load or add a HUD from the UI library.</p>
         </section>
 
         <section id="history" class="card workbench-panel history-panel" data-panel="history" aria-label="History">
@@ -405,54 +418,7 @@
             <ul id="react-export-diagnostics" class="react-export-diagnostics"></ul>
             <div id="react-export-files" class="react-export-files"></div>
           </div>
-          <div id="library-tabs" class="library-tabs" role="tablist" aria-label="Library buckets">
-            <button type="button" role="tab" data-library-bucket="my" aria-selected="true">My Library</button>
-            <button type="button" role="tab" data-library-bucket="ai" aria-selected="false">AI Library</button>
-            <button type="button" role="tab" data-library-bucket="recent" aria-selected="false">Recent</button>
-            <button type="button" role="tab" data-library-bucket="images" aria-selected="false">Images</button>
-          </div>
-          <div class="library-layout">
-            <aside class="library-sidebar" aria-label="Library categories">
-              <div class="library-section-title">Categories</div>
-              <div id="library-category-list" class="library-category-list"></div>
-              <div class="library-category-row">
-                <input id="new-category-name" type="text" maxlength="80" placeholder="New category" />
-                <button id="create-category-button" type="button">Add</button>
-              </div>
-              <label class="library-filter-compat" for="library-category-filter">Category<select id="library-category-filter"><option value="">All categories</option></select></label>
-            </aside>
-            <div class="library-main">
-              <div id="library-documents-view" class="library-view">
-                <div id="library-items" class="library-items" aria-live="polite"></div>
-                <div class="library-save">
-                  <input id="save-name" type="text" maxlength="100" placeholder="Optional library name" />
-                  <button id="save-button" type="button">Save</button>
-                  <select id="save-category" aria-label="Save category"><option value="">Uncategorized</option></select>
-                </div>
-                <details class="library-more-options">
-                  <summary>More options</summary>
-                  <label for="save-bucket">Save bucket<select id="save-bucket"><option value="my">My Library</option><option value="ai">AI Library</option></select></label>
-                  <label class="check-row"><input id="include-preview-state" type="checkbox" /> include preview state</label>
-                  <button id="move-category-button" type="button">Move selected to category</button>
-                </details>
-                <div class="load-row library-legacy-load" hidden>
-                  <label for="library-select">Saved documents</label>
-                  <select id="library-select" aria-label="Saved UI documents"><option value="">No documents loaded</option></select>
-                  <button id="load-button" type="button" disabled>Load</button>
-                </div>
-              </div>
-              <div id="library-images-view" class="library-view" role="tabpanel" aria-label="Reusable images" hidden>
-                <label class="file-drop library-image-drop" for="image-file">
-                  <span class="file-drop-title">Choose PNG or JPEG</span>
-                  <span class="file-drop-help">Embed a source in the current document.</span>
-                  <input id="image-file" type="file" accept="image/png,image/jpeg" />
-                </label>
-                <p id="image-guidance" class="field-help">Use the resulting <code>image:&lt;id&gt;</code> reference on an icon or root icon node.</p>
-                <div id="image-list" class="image-list" aria-live="polite"></div>
-                <div id="reusable-image-list" class="reusable-image-list" aria-live="polite"></div>
-              </div>
-            </div>
-          </div>
+          <div id="shared-ui-library"></div>
         </section>
 
         <details class="card settings-card workbench-panel" id="settings-card" data-panel="settings" aria-label="Settings">

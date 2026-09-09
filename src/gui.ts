@@ -3,6 +3,7 @@
 // actual instance construction; this file just validates the tree and resolves the
 // theme to a full token table before sending it over the bridge.
 import { z } from "zod";
+import { validateNodeEffects } from "../viewer/ui-effects.js";
 
 // Keep this deliberately smaller than the full Roblox enum: these are the
 // built-in faces exposed by the editor picker and the plugin renderer.
@@ -138,12 +139,24 @@ export const guiNode: z.ZodType<any> = z.lazy(() =>
       zindex: z.number().optional(),
       visible: z.boolean().optional(),
       shadow: z.boolean().optional().describe("panel: drop shadow override"),
+      shape: z.object({ kind: z.enum(["rectangle", "ellipse", "triangle", "diamond", "star", "polygon", "path"]), points: z.array(z.tuple([z.number(), z.number()])).optional(), path: z.string().optional() }).strict().optional().describe("Editable silhouette; polygon points / absolute closed M L Q C Z path use a 0..100 view box"),
+      texture: z.object({ kind: z.enum(["image", "checker", "dots", "stripes", "diamonds", "studs"]), image: z.string().optional(), tint: rgb.optional(), opacity: z.number().optional(), size: z.tuple([z.number(), z.number()]).optional(), offset: z.tuple([z.number(), z.number()]).optional(), fit: z.enum(["tile", "stretch", "fit", "crop"]).optional() }).strict().optional(),
+      rotation: z.number().optional().describe("degrees around the element center"),
+      opacity: z.number().optional().describe("whole-element opacity 0..1"),
+      clip: z.boolean().optional(),
+      mask: z.enum(["none", "rectangle", "rounded", "ellipse"]).optional(),
+      locked: z.boolean().optional().describe("editor transform lock, does not change runtime visibility"),
+      textStroke: z.object({ color: rgb.optional(), opacity: z.number().optional(), thickness: z.number().optional() }).strict().optional(),
+      dropShadow: z.object({ color: rgb.optional(), opacity: z.number().optional(), offset: z.tuple([z.number(), z.number()]).optional(), blur: z.number().optional() }).strict().optional(),
+      highlight: z.object({ color: rgb.optional(), opacity: z.number().optional(), thickness: z.number().optional() }).strict().optional(),
+      animations: z.array(z.object({ id: z.string(), name: z.string().optional(), trigger: z.enum(["mount", "show", "hide", "hover", "press", "state", "action"]), sourceId: z.string().optional(), stateKey: z.string().optional(), stateValue: z.union([z.string(), z.number(), z.boolean()]).optional(), delay: z.number().optional(), repeat: z.number().optional(), direction: z.enum(["normal", "alternate"]).optional(), easing: z.enum(["linear", "easeIn", "easeOut", "easeInOut"]).optional(), fill: z.enum(["restore", "forwards"]).optional(), reducedMotion: z.enum(["finish", "skip"]).optional(), keyframes: z.array(z.object({ time: z.number(), values: z.record(z.string(), z.union([z.number(), z.array(z.number())])) }).strict()) }).strict()).optional().describe("Per-node clips; times in seconds, increasing from 0; each frame uses the same properties: offset,size,rotation,opacity,bg,color,strokeColor,strokeThickness,cornerRadius,textureOffset,textureOpacity,gradientRotation"),
       ignoreInset: z.boolean().optional().describe("root only: ScreenGui.IgnoreGuiInset"),
       button: z.boolean().optional().describe("icon: make it an ImageButton"),
       children: z.array(guiNode).optional(),
     })
     .passthrough()
     .superRefine((node, ctx) => {
+      try { validateNodeEffects(node); } catch (error) { ctx.addIssue({ code: z.ZodIssueCode.custom, message: error instanceof Error ? error.message : String(error) }); }
       if (node.manualLayout !== undefined && node.type !== "panel" && node.type !== "list" && node.type !== "grid") {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

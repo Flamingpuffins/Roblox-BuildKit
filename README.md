@@ -10,10 +10,10 @@ of raw Studio commands.
   tools load on demand, keeping irrelevant schemas out of the agent's context.
 - **More work per call.** `rbx_apply`, `rbx_batch`, and `rbx_place` combine edits, placement
   patterns, and undoable operations, reducing round trips.
-- **Visual truth, not blind generation.** `rbx_map` reads the live place as data, `rbx_view`
-  composes inspection views, and `rbx_qa` catches gaps, overlaps, z-fights, and loose geometry.
-- **A real editing loop.** Build in isolated Stage sessions, sync to Mirror, inspect from multiple
-  angles, then apply verified changes to Studio.
+- **Visual and measured feedback.** `rbx_map` reads the live place as data, `rbx_view`
+  composes inspection views, and `rbx_qa` reports supported geometry checks with coverage limits.
+- **A real editing loop.** Build and inspect in isolated Stage sessions, explicitly commit to
+  Studio, then use Mirror and native readback to check the result. Mirror reads Studio, not Stage.
 - **Repeatable and portable.** Deterministic placement seeds, scoped reads, atomic edits, history,
   and portable setup keep large scenes manageable.
 - **Create interactive UI.** Design HUDs and menus in the browser UI Creator, connect
@@ -27,13 +27,26 @@ Windows tooling for building Roblox scenes with an AI agent. The repository cont
 - a Roblox Studio plugin;
 - a browser Stage editor and read-only Studio Mirror;
 - a browser Avatar builder that previews outfits and inserts character rigs;
+- Director shot composition, multi-avatar Animation authoring, and layered VFX workbenches;
 - a browser UI Creator with Connections, Positioning, and a personal UI/image library;
+- React-Lua story previews and Insights for local Studio test-session telemetry;
 - generator files, reusable library presets, and agent skills.
+
+## Compact MCP responses
+
+Tool JSON is compact by default. `rbx_list_tools` returns 20 matches per page; follow
+`nextOffset` with `offset`, or request `limit` (up to 100). Use `details:true` for tool descriptions.
+`rbx_animation` saves/exports return summaries and artifact paths; `details:true` includes
+full payloads, while `action:"state"` still returns the editable document.
+`rbx_ui` omits repeated document/runtime trees by default; use `details:true` for full
+responses or `action:"document"` for the document. Browser state and saved artifacts stay full.
+`rbx_map` omits the hierarchy unless `includeTree:true`; `detail:"parts"` returns the
+captured part list rather than its compact sample. Scope and truncation still apply.
 
 ## Requirements
 
 - Windows 10 or 11
-- Node.js 22 or newer
+- Node.js 22.12+ (22 LTS) or 24 LTS
 - Roblox Studio
 - An MCP-compatible AI agent that can register a local stdio server
 - the official Roblox Studio MCP separately installed when using its clean
@@ -42,9 +55,9 @@ Windows tooling for building Roblox scenes with an AI agent. The repository cont
 ## Install
 
 ```powershell
-git clone https://github.com/zouploop/Roblox-BuildKit.git
-cd Roblox-BuildKit
-npm install
+git clone https://github.com/zouploop/BuildkitMCP.git
+cd BuildkitMCP
+npm ci
 npm run build
 npm run setup
 ```
@@ -55,23 +68,29 @@ folder exists. If automatic installation is skipped, copy
 `plugin/BuildKitPlugin.rbxmx` into the folder opened by Studio's **Plugins → Plugins
 Folder** command.
 
-`npm run setup` resolves this checkout's absolute `dist/index.js` path and registers the
-`roblox-buildkit` stdio server with the local agent integration at user scope. It replaces a
-stale user-scoped BuildKit entry after the checkout moves. If that integration is unavailable,
-it prints the exact command to adapt for your agent instead. Use `npm run setup -- --print` to
-print without changing configuration. This command does not install or modify the separate
-official Roblox Studio MCP.
+`npm run setup` registers this checkout's absolute `dist/index.js` path with **Claude Code**
+at user scope. It replaces a stale user-scoped BuildKit entry after the checkout moves.
+If the `claude` command is unavailable, it prints that registration command without changing
+configuration. Use `npm run setup -- --print` for print-only mode. For Codex or another MCP
+client, configure a local stdio server using `node` and the absolute path to `dist/index.js`
+through that client's MCP settings. Setup does not install the separate official Studio MCP.
 
 Restart Studio after the first build. The **BuildKit** toolbar button starts enabled; its
 highlighted state means the plugin is polling. The plugin and MCP server may start in
 either order and reconnect automatically.
+
+After updating, rebuild and restart the BuildKit server to load backend changes, restart
+Studio to load the regenerated plugin, and refresh browser pages after saving unsaved drafts.
+For build verification without installing the plugin, use `npx tsc`,
+`node scripts/gen-rbxmx.mjs --no-install`, `node scripts/check-plugin.mjs`, and
+`node scripts/postbuild.mjs`.
 
 ## Architecture
 
 ```text
 Agent --stdio--> MCP server --HTTP long-poll--> BuildKitPlugin --edits--> Studio
                          |
-                         +--SSE/HTTP--> browser Stage, Mirror, and UI Creator
+                         +--SSE/HTTP--> browser workbenches
 ```
 
 The bridge listens on `127.0.0.1:44760`; the browser viewer listens on
@@ -84,11 +103,64 @@ starts the server process itself.
 
 ## Browser workflow
 
-Open <http://localhost:8642/stage.html> while the MCP server is running.
+Stage, Mirror, Director, Avatar, and Animation/VFX use `viewer/viewport.js` for
+their 3D viewport lifecycle. Director's studio lighting and material conversion
+are shared by Avatar and Animation; Stage/Mirror retain their workbench lighting.
+`viewer/avatar-model.js` owns the common character-loading boundary. RoAvatar
+remains an isolated asset assembler, not a second visible preview. Animation edits
+the actual dressed R6/R15 character; choose Current Avatar, Base character, or a
+saved outfit. HUD and React use 2D previews; React Stories also embeds the shared HUD builder.
+
+Animation's timeline has Play/Pause, an editable **Duration (s)** field, and frame-level
+zoom. Arrow keys step the playhead; focus a keyframe diamond to move it one frame at a
+time. Clicking empty viewport space clears the selected track; dragging the camera does not.
+
+The shared toolbar also opens Director, VFX, Animation, React stories, and test-session
+Analytics. Mirror includes script-system tools; NPC behavior authoring has been removed
+from the workbench and model API (previously saved NPC exports are preserved).
+Stage accepts FBX imports into the shared prop library. FBX upload uses your configured
+Open Cloud creator/key, waits for approval, and retains pending operations for retry.
+Other mesh formats require conversion to FBX before import.
+
+Specialist tools are discoverable through `rbx_list_tools` and `rbx_enable_tools`:
+
+`rbx_list_tools` includes a `workbenches` map covering every toolbar page. Search a page
+name, such as `positioning` or `avatar`, to find its model entry points. Shared documents,
+saved libraries and explicit scene inputs are accessible; unsaved browser-only drafts
+are not silently overwritten.
+
+- `rbx_animation` reads/saves the current saved animation and validates/exports/inserts it.
+- `rbx_avatar_library` lists/saves Avatar outfits; `rbx_vfx` lists/saves effects and exports/inserts them.
+- `rbx_render_video` lets models check their own VFX, animation, Director, Avatar or
+  shared Stage session as MP4, WebM or looping GIF. There is no editor capture UI.
+- `rbx_script_search`, `rbx_system_inspect`, and `rbx_onboarding_docs` inspect the connected
+  place. Script edits use separate preview and confirmation tools with stale-source checks.
+- `rbx_game_scaffold` generates versioned player-data or purchase-flow source;
+  `rbx_economy_simulate` runs a bounded seeded simulation from the same schema.
+  Review generated migrations and grants before syncing them into a game.
+- `rbx_telemetry` configures Studio-test-only sampling and reads locally stored sessions.
+  These are sampled Stats/custom events, not MicroProfiler traces or production analytics.
+  In Insights, each test session has a red delete button with an in-page confirmation.
+  Deletion removes its local samples/events; an active collector may create new records afterward.
+- `rbx_input_qa` checks a UI document at a target resolution. The UI Creator's Data menu
+  also checks the current draft. Unresolved layout and gamepad readback are reported;
+  this is not touch/gamepad emulation or a device compatibility certification.
+- `rbx_playtest` runs bounded keyboard/mouse steps and Luau assertions in an already
+  running Studio test session. Pass an explicit `studioId`. `STUDIO_MCP_CONFIG` may point
+  to a JSON client config containing `mcpServers.Roblox_Studio` with `command`/`args` or
+  `url`; otherwise the harness checks the documented Claude/Cursor config locations.
+  It requires the official Studio MCP input tools and attempts held-input cleanup on exit.
+
+Browser previews do not establish Studio rendering or gameplay parity. Reload the generated
+plugin after building, then verify insertion, captures, and gameplay in a connected test place.
+
+Open [Stage](http://localhost:8642/stage.html) while the MCP server is running.
 
 The colored dot at the upper left shows the connection state. Use **Builder** to
-switch between **Stage**, **Mirror**, and the **Avatar** builder, or **HUD** for UI
-**Connections** and **Positioning**. Options shows the last successful sync time.
+switch between **Stage**, **Mirror**, **Avatar**, **Director**, **VFX creator**, and
+**Animation authoring**. **HUD** contains **Connections**, **Positioning**, and
+**React stories**; **Insights** opens **Test-session analytics**. The Stage/Mirror toolbar
+has separate **Options**, **Panels**, and **Force sync** controls.
 
 ### Stage
 
@@ -96,7 +168,7 @@ Stage is the editable construction bench. Every `generators/*.js` file exports a
 synchronous `generate(args)` function that returns validated build operations. The server
 watches those files, keeps the last good result after a bad edit, and broadcasts updates
 to the page. Generator visibility overrides are persisted per Stage session in the
-user-local `BUILDKIT_CONFIG_DIR`; new generator files default enabled, and clearing Stage
+project-local `BUILDKIT_DATA_DIR`; new generator files default enabled, and clearing Stage
 removes manual ops while keeping enabled generator source outputs live.
 
 #### Camera and selection
@@ -174,7 +246,7 @@ Library panel and can be enabled or disabled there.
 
 #### Panels and options
 
-Open **Options → Panels → Issues** for Stage seam checks. Stage changes automatically
+Open **Panels → Issues** for Stage seam checks. Stage changes automatically
 rescan facing box surfaces, cylinder endcaps, and optional authored joints. Select an issue to
 highlight both parts and frame its measured endpoints. **Preview repair** shows a proposed
 translation; **Apply repair** changes Stage and can be undone. Nothing is moved just by
@@ -220,17 +292,24 @@ Stage stores canonical rules on their owning parts with stable IDs and reference
 preserving them through grouping, library round-trips, rotation, and resizing. Missing or
 ambiguous endpoints are errors rather than guessed matches. Use `buildkit.beamBetween`,
 `buildkit.railingPath`, and `buildkit.bridgeBetween` in generators for endpoint-driven
-geometry; see `generators/README.md` for their arguments.
+geometry; see their signatures in [build-primitives.js](viewer/build-primitives.js).
 
 Drag any panel by its title. Drop it on the highlighted left, right, top, or bottom docking
 area; dropping another panel into the same area creates tabs. Drag a highlighted resize
 edge to resize the panel, or leave it floating and resize it from its edges. Close panels
-with **×**, then restore them from **Options → Panels**. The renderer automatically uses
+with **×**, then restore them from **Panels**. The renderer automatically uses
 the space left by docked panels, and the same layout is reused in Stage and Mirror.
 
-**Options** also controls editable-versus-solid CSG rendering, Smart select, panel
-visibility, and **Force sync**. Force sync reloads the latest accepted Stage state and
+**Options** controls editable-versus-solid CSG rendering, grid/terrain rendering, and
+Smart select. The separate **Force sync** button reloads the latest accepted Stage state and
 library data; it refuses to overwrite a newer transform that is still being applied.
+
+Stage saves each edit promptly without republishing to Studio. Routine transforms
+update existing meshes, matching save acknowledgements do not rebuild them, and
+material/structural changes retain unaffected props where possible. Auto-build
+replay does not restart for ordinary same-operation-count edits. Bursts of heavier
+external snapshots wait for a 200 ms quiet interval; saves and explicit refreshes
+do not wait for an edit count or for the page to close.
 
 Headless prop workers use separate Stage sessions (maximum six) through
 `rbx_stage_build`, `rbx_stage_status`, `rbx_stage_inspect`, `rbx_stage_render`, and `rbx_stage_clear`, then save
@@ -239,11 +318,24 @@ committed.
 
 ### Mirror
 
-Choose **Builder > Mirror**, or open <http://localhost:8642/stage.html?mirror=1>. Mirror is a
-read-only reflection of the live Studio place and exposes only its hierarchy Explorer.
+For AI inspection, use `rbx_map` for instance paths/transforms and
+`rbx_mirror_render` for fresh, chrome-free images of the current Studio place.
+`focusPath` frames an instance/model while keeping its surroundings visible.
+Each render pins one Studio snapshot across all angles without changing autosync
+or the interactive viewer. Updated plugins include captured lighting/sky and streamed
+four-stud terrain voxels; images wait for terrain loading. Check returned part coverage,
+terrain bounds, and warnings: automatic discovery uses a cell-count estimate, not proof
+of whole-world coverage. Terrain, assets, materials, and lighting remain browser
+approximations rather than native renderer parity. Install the
+packaged `buildkit-mirror` skill for this workflow. `rbx_scene_dump` refreshes the
+interactive viewer but returns confirmation, not an image.
+
+Choose **Builder > Mirror**, or open [Mirror](http://localhost:8642/stage.html?mirror=1).
+Mirror's geometry view is read-only and includes Explorer, Issues, and script-system tools.
 Camera and selection controls are the same as Stage, but Mirror intentionally has no
 Properties, Library, History, transform gizmos, or preview/edit toggle. Use Studio or
-`rbx_apply` to edit live instances.
+`rbx_apply` to edit live geometry. Script tools separately support inspection and explicit
+preview/confirmation of source edits; Mirror itself is not a blanket no-write boundary.
 
 Select a part, union, or Model in Explorer and click **Copy to stage** to append the entire
 selection at the center of Stage. In **Options → Map ground**, **Use selected** marks the
@@ -253,11 +345,18 @@ the sync interval (100–60000 ms), and the authoritative maximum parts
 limit (1–20000); higher limits may reduce responsiveness. Changes are pushed to the connected Studio plugin and
 take effect on the next normal Mirror sync. If an options request reports a stale plugin,
 restart Studio. When autosync is paused, changing the limit refreshes only the current snapshot.
-Use **Options → Force sync** to request an immediate refresh.
+Use the toolbar's **Force sync** button to request an immediate refresh.
+
+**Options → Terrain rendering → Chunk loading** selects nearby loading with distant
+mesh release. Turning it off progressively loads the scan region; automatic bounds may
+expand toward Studio's cell-count estimate. Explicit min/max bounds constrain the region.
+Refresh terrain invalidates its cache without editing Studio or changing part autosync.
+Full-region loading needs memory proportional to the region; budget exhaustion is reported
+as partial coverage. Saved terrain snapshots remain bounded to their captured region.
 
 ### Avatar builder
 
-Choose **Builder > Avatar**, or open <http://localhost:8642/avatar.html> while the MCP
+Choose **Builder > Avatar**, or open [Avatar](http://localhost:8642/avatar.html) while the MCP
 server is running. Search the avatar catalog, equip clothing, accessories, and animations,
 then tune the rig (R15/R6), body scales, and skin tone in the Appearance panel while the
 3D preview updates. **Import** copies what any Roblox user is wearing into the editor;
@@ -267,15 +366,75 @@ Click **Insert into Studio** to build the outfit as a real character rig in the 
 place (via `rbx_avatar_insert`). The Visibility toggles hide the head and face texture in
 both the preview and the inserted rig. The editor remembers your last avatar between visits.
 
+### Animation
+
+Choose **Builder > Animation** to edit R6/R15 joint tracks, multiple avatars, and
+camera keyframes. Use the timeline **Play/Pause** button, drag the playhead, or use
+Left/Right arrows on the timeline to step frames. Select a key to move it with the
+arrow keys; zoom in for precise dragging. Clicking empty renderer background clears
+selection without treating a camera drag as a click.
+
+**Duration (s)** sets the whole animation's length, not the playhead time. Shortening
+past existing keys is rejected so tracks are not silently lost. **Save** stores the
+editable project locally. **Export Roblox assets** writes per-avatar sequences and
+companion files; **Insert into Studio** inserts sequences into ReplicatedStorage.
+Neither action publishes Roblox animation asset IDs; publish those in Studio.
+
+### Director and VFX
+
+Choose **Builder > Director** to compose shots with avatars, poses, props, camera,
+and lighting. Save shots locally and capture PNG images. Browser captures are preview
+renders, not native Studio screenshots.
+
+Choose **Builder > VFX** to author ParticleEmitter, Beam, and Trail presets, adjust
+curves, and inspect playback in the renderer. Local preset saving, export, and Studio
+insertion are separate actions; verify exported effects in Roblox before shipping.
+
+### Insights
+
+Choose **Insights > Analytics** to inspect locally collected test sessions and their
+sampled performance data. These samples are not MicroProfiler traces or proof of a
+causal bottleneck. Use the red **X** beside a session name to open the matching in-page
+confirmation dialog. Cancel leaves it intact; confirming permanently deletes that
+local session's stored data. An active collector can recreate its session on the next
+sample. This does not delete Roblox production analytics, and the `rbx_telemetry`
+MCP tool does not expose session deletion.
+
 ## UI Creator
 
 ### React Lua stories (browser preview)
 
 Open **HUD → React stories** or [React stories](http://localhost:8642/react.html).
+The renderer stays centered between shared dock stacks. Stories/HUD builder/Library default
+to the left; Controls/Diagnostics default to the right. Drag panel titles to lock
+them into another edge, resize, close, or reopen them from **Panels**. Layout persists.
+**Fit** scales the visible preview without changing its logical rendering resolution.
 This mode reads existing `.story.luau` files and renders an approximate 2D preview
 in the browser. It makes **no Studio/MCP round-trips for rendering**. Agents edit
 the original synced scripts; the browser detects content changes and reloads.
 Use Studio for final visual and interaction verification.
+
+Connections, Positioning, and React Stories use one **Library** panel and store.
+HUD entries open in Connections or preview as generated React stories. React entries
+save a link to the workspace/story plus preview controls; reopening reads the latest
+synced source, not a frozen copy. Moving/deleting that workspace breaks the link without
+deleting the library entry. Arbitrary React source is not converted to editable HUD JSON.
+Both types share buckets and categories; use the UI-type filter to narrow the list.
+
+For new HUD work, choose **Build / customize HUD** to edit the shared Connections document
+inside React Stories. **Preview HUD as React story** generates a live preview from that
+document; it does not reverse-engineer or overwrite handwritten stories. Edits refresh
+the generated story, and its demo interactions do not change the canonical HUD state.
+**Export HUD React story** saves the generated component and `.story.luau` wrapper locally;
+put both beside one another under a synced service folder and point their React imports
+at your project's package. Preview-only missing images are labeled placeholders; source
+export still requires approved image assets unless placeholder export is explicitly requested.
+
+Models use `rbx_ui` to build/customize panels, then
+`rbx_react_preview({action:"render",source:"hud",device:"mobile",width:736,height:414})`.
+`rbx_ui({action:"exportReact",includeStory:true})` includes the same story wrapper.
+Pass a workspace `root` (or `source:"workspace"` with a previously connected root) to
+return to handwritten stories. No source files are changed by selecting either source.
 
 1. Connect an absolute **Synced directory containing service folders**, such as
    `StarterPlayerScripts` and `ReplicatedStorage`. Files are read, never rewritten.
@@ -337,7 +496,7 @@ scripts are excluded. No UI Labs source is incorporated. This is a compatible
 story workflow with an independent preview implementation. The worker is stopped
 after 12 seconds if compilation/rendering stalls. Module and node counts are bounded.
 
-Run `npm run test:react-browser` for the browser-only integration check. To also
+Run `npm run test:react-browser` for browser and isolated HTTP/MCP integration checks. To also
 exercise a local project, set `BUILDKIT_REACT_TEST_ROOT` to its Synced directory and
 optionally `BUILDKIT_REACT_TEST_STORY` to comma-separated story paths. This test
 does not run Studio, install the plugin, or request real asset images.
@@ -358,9 +517,33 @@ editing a UI document does not change your staged models or publish to Studio.
 3. Use **Try** to exercise buttons and inputs. Interactions update preview state
    with set, increment, and toggle actions; bindings drive supported text, value,
    and visibility properties. **Reset preview** restores the starting state.
-4. Use **Positioning** and **Import from Connections** to arrange starting panels
-   at their in-game positions without duplicating or deleting the underlying UI.
+4. Use **Positioning** to arrange panels by their connection depth, automatically.
+   Starting panels occupy layer 1; their connected destinations occupy layer 2, and so on.
+   The deepest imported UI determines the total: 2-layer and 4-layer UIs share four layers,
+   not six. Shared destinations use their deepest forward path; cyclic return links do not
+   add infinite layers. Only the immediately previous layer is translucent; all others are hidden.
+   **Explorer mode → UIs and layers** groups each UI and its panels by depth. Its eye buttons
+   hide panels only in the current editor view, never in the document, exported UI, or Try mode.
+   Use **Open UI library → Add to Positioning** to append another HUD without replacing existing
+   UIs. IDs/state/image references are remapped on collision; the saved library source is unchanged.
+   The destination workspace theme applies (explicit node styles remain); differing themes warn.
    Review narrow and wide layouts, scroll overflow, and long text before publishing.
+
+Models can inspect `rbx_ui({action:"positioningLayers"})`, list the shared library, and
+use revision-guarded `importLibrary` to append a saved HUD. React linked entries use
+`rbx_react_preview` actions `libraryList`, `librarySave`, and `libraryLoad`.
+
+The **Show movement guide** control is available only for the selected **Mobile** preset,
+not PC or Console. These presets describe the target player device, not the browser host.
+Models should call `rbx_ui({action:"hudLayout",device:"mobile"})` before positioning.
+The response gives full-screen pixel reservations for basic Roblox HUD and can check
+`placements:[{id,x,y,width,height}]` for overlaps. `state`/`document` include default
+guidance too. Set `avoidDefaultHud:false` only when the user explicitly requests ignoring
+or replacing the default HUD; `ignoreInset` alone does not opt out. Leave a gap around
+interactive controls. Preview rectangles and the 42px editor content offset are estimates,
+not runtime measurements. Use Roblox's [screen insets](https://create.roblox.com/docs/ui/on-screen-containers)
+and client-side `GuiService:GetInsetArea(Enum.ScreenInsets.CoreUISafeInsets)` for real
+device bounds, then verify chat, inventory, health, optional menus and touch controls in Play mode.
 
 The **Data** menu exposes the document and preview state for direct editing.
 Undo/redo and History support iteration; server revision checks prevent stale
@@ -379,6 +562,36 @@ an **Images** collection. Save reusable UIs locally or export selected work:
   Export does not install dependencies or import arbitrary React source back into
   the editor. The selected default export format is saved separately from upload
   credentials and does not change how **Send to Studio** publishes.
+
+### Shapes, textures, depth, and animation
+
+The selected node's inspector includes **Transform & compositing**, **Shape &
+background texture**, **Outline, shadow & highlight**, and **Animation timeline**.
+Controls appear only for relevant node types. Shape presets include circles,
+triangles, diamonds, stars, polygons, and closed absolute `M/L/Q/C/Z` paths in a
+0–100 coordinate box. Backgrounds accept imported images or editable checker,
+dots, stripes, diamonds, and studs patterns. Color controls reuse the color wheel.
+
+Animation clips share keyframe times across property tracks. Animate position
+offset, size, rotation, opacity, colors, border width, corner radius, texture
+offset/opacity, or gradient angle. Triggers include mount, show, hide, hover/focus,
+press, action clicks, and scalar state changes. Use delays to sequence clips,
+easing for interpolation, and repeat/alternate for loops. Hide clips cannot loop
+forever: Connections blocks input immediately and hides the panel after its exit
+clips finish. Scrub, Play, Stop/reset, and reduced-motion preview do not save
+sampled values into the document. Locks prevent moving/resizing a node or its
+descendants in the editor; they are not a security boundary for model edits.
+
+These fields survive JSON/library/history and are accepted by `rbx_ui` document
+edits. Native publication and React export share `UiEffects`; exported effects
+include a companion `.effects.luau` module. React browser stories paint static
+effects and preserve state bindings; run motion in HUD Try/timeline or Studio.
+Native vectors use 128 scanlines, soft shadows use expanded silhouettes, and
+native opacity multiplies individual descendants rather than flattening a group.
+An ellipse container mask uses Roblox rounded clipping (circular on square
+containers, capsule-shaped otherwise). Native procedural surfaces are capped at
+8192 pieces per node; increase tile size or use an uploaded image for dense art.
+Browser and native rendering are separate verification targets.
 
 ### Send to Studio
 
@@ -463,6 +676,51 @@ remember that multiple images still cost image tokens. Savings depend on the mod
 image processing and harness—PNG compression and fewer tool calls do not by themselves
 guarantee lower token usage. Keep a final whole-map and Studio verification pass.
 
+### Universal renderer video
+
+Video capture is model-only, with no editor button or dialog. Models can choose MP4/WebM/GIF,
+landscape, portrait, square or 1080p, FPS, start and duration. It captures the renderer,
+not editor chrome. Grid/selection helpers are hidden by default; turntable is optional.
+Animation camera tracks take precedence over an explicitly supplied camera.
+
+Agents can call `rbx_render_video` with `source:"vfx"|"animation"|"director"|"avatar"|"stage"`.
+Pass `document` for an explicit effect/project/scene/outfit; Stage requires `session`
+and reads that shared session. An omitted VFX document uses the starting composition;
+an omitted animation document loads the saved project. Studio is never changed.
+
+```sh
+npm run render:video -- --source vfx --input effect.json --format mp4 --duration 4.5
+node scripts/render-video.mjs --source animation --input idle.json --fps 30
+node scripts/render-video.mjs --source stage --session my-stage --turntable --duration 6
+node scripts/render-video.mjs --format-input preview.mp4 --format gif --layout square --fit contain
+```
+
+For a custom scene or an already-prepared Puppeteer page, reuse the same encoder:
+
+```js
+import { captureViewportVideo, formatVideo } from "./dist/video-render.js";
+const clip = await captureViewportVideo(page, { duration: 6, fps: 30, width: 960, height: 540 });
+const gif = await formatVideo(clip.video, { format: "gif", fps: 15, width: 640, height: 360 });
+```
+
+Every `createViewport()` instance exposes `captureFrames(options, async frame => …)`.
+Use `view.setCaptureSource({duration:()=>seconds, snapshot, renderAt, ready, restore})`
+for custom timelines; `options.renderAt(time)` can also override sampling. The encoder
+finds the view on `canvas.buildkitViewport`; pass `selector` when a page has multiple
+canvases. `frame` contains `index`, exact `time`, `width`, `height`, and a PNG `dataUrl`.
+Mark custom editor adornments with `object.userData.captureExclude = true`.
+
+Frames are sampled at `start + index / fps`, with backpressure and no dropped frames.
+Capture waits for VFX textures and fails if they cannot load; it restores the viewport,
+camera, playback and playhead even after an error. It writes unique directories under
+`.buildkit/exports/videos/` with the video, midpoint poster and capture settings.
+Requires **FFmpeg** on PATH (or `BUILDKIT_FFMPEG`); no new npm dependency.
+Clips are silent, capped at 120 seconds, 60 FPS and 1080p total pixels. Fractional
+durations round up to a whole frame; the returned `encodedDuration` reports that length.
+GIF timestamps have centisecond precision; use MP4/WebM for exact playback timing.
+`formatVideo` can letterbox (`contain`) or crop (`cover`) existing local files.
+This is browser-preview footage, not native Roblox runtime verification.
+
 ## Settings and local files
 
 The website settings UI stores accepted server configuration in
@@ -471,8 +729,15 @@ keys are never written into a place file. Creator ID and local generation endpoi
 user settings and have no machine-specific account defaults. The Studio plugin itself
 has no settings UI — its toolbar button only toggles the bridge connection.
 
-UI documents and the UI library default to user-local storage under that config
-directory. `BUILDKIT_UI_DIR` can relocate the UI workspace. Keys are not included
+Generated data defaults to the checkout's Git-ignored `.buildkit/` directory, separate
+from private configuration: avatar/VFX libraries, Director shots, UI documents, saved
+animations, telemetry, exports, and captures. Generators and existing asset/library
+folders remain inside the checkout. `BUILDKIT_DATA_DIR` explicitly overrides the data
+root; `BUILDKIT_UI_DIR` can relocate the UI workspace. On first startup, known legacy
+stores are copied from the private config directory without overwriting existing data;
+originals are retained. Credentials, environment files, and links are excluded.
+Browser exports save here; an explicit download is an additional user-selected copy.
+Keys are not included
 in UI exports, and settings reads report whether a key is set rather than its value.
 
 Personal generators, library/spec data, drafts, exports, and local tooling artifacts
@@ -498,30 +763,40 @@ tool discovery and do not require a personal checkout path.
 
 | Skill | Focus |
 |---|---|
+| `buildkit` | Portable entrypoint and feature-to-specialist routing. |
 | `roblox-building` | Generator/Stage building, scoped Studio edits, geometry and traversal QA. |
 | `roblox-gui` | UI Workbench documents and export/publication, plus native Roblox GUI reference. |
 | `buildkit-ui-design` | Visual hierarchy, responsive layout, interaction states, and preview review. |
 | `buildkit-studio-mcp` | Tool discovery, place targeting, Stage/Studio boundaries, and readback. |
+| `buildkit-mirror` | Fresh Studio spatial previews, object locations, scoped coverage, and fidelity limits. |
 | `buildkit-tooling` | Portable setup, file/Studio source of truth, script sync, and React-Lua integration. |
+| `buildkit-character-animation` | Avatar outfits, joint/camera tracks, project export, and sequence insertion. |
+| `buildkit-director` | Cast, poses, props, shot composition, and image capture. |
+| `buildkit-vfx` | Emitter/Beam/Trail presets, curves, export, and integration. |
+| `buildkit-react` | Workspace/HUD stories, linked library entries, and preview limits. |
+| `buildkit-testing` | Input QA, bounded Studio tests, telemetry, and release evidence. |
+| `buildkit-gameplay` | Guarded script edits, lifecycle/authority, and gameplay scaffolds. |
 | `roblox-extreme-quality` | Reference-driven, specification-based visual iteration. |
 | `roblox-build-subagents` | Isolated Stage workers, library handoff, and coordinator-only integration. |
 
-The building and GUI skills are updated in place; the three `buildkit-*` skills
+The building and GUI skills are updated in place; the `buildkit-*` skills
 are additional focused workflows, not replacement copies of those skills.
 
 ## Development
 
 ```powershell
-npm install
+npm ci
 npm run build
 npm test
 ```
 
 `plugin/src/*.luau` is the plugin source of truth. `plugin/BuildKitPlugin.rbxmx` is the
-generated install artifact and CI verifies that it matches. The tracked core tests cover
-the TypeScript bridge, configuration, capture invocation, GUI schemas, sync mapping, and
-tool registration. CI also type-checks TypeScript, audits dependencies, checks plugin
-scope/contracts, and runs Selene; live Studio behavior still requires Studio verification.
+generated install artifact and CI verifies that it matches. The tracked tests cover
+the bridge and HTTP/MCP server, stores and schemas, Studio contracts, and real-browser
+workbench interactions, including animation, telemetry deletion, and renderer cleanup.
+CI builds TypeScript, runs tests on Windows and Linux, exercises React JSPI and Asyncify,
+audits dependencies, checks plugin scope/artifacts, and runs Selene. Live Studio behavior
+still requires Studio verification; browser previews do not establish native parity.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the installable skills under [skills/](skills/).
 
@@ -546,9 +821,3 @@ and validates original-image as well as thumbnail redirects. Browser image cache
 are limited to 256 images / 64 MiB, revoke object URLs and abort loads on story
 reload, and bound retained gradient variants to 32 entries / 32 MiB. These are
 resource guards, not a security-sandbox guarantee.
-
-The external Assets catalogue's earlier fixed-WASM-heap failure is resolved: it
-loads 1,737 hosts with the custom runtime. Automatic sizing, fallback fonts, and
-text truncation still affect its appearance. The original 102-test count included
-six pre-existing local Vitest files; the two distributable React Vitest files now
-contain ten tests. Browser/server regressions run separately.

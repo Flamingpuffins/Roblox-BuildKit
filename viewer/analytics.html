@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BuildKit analytics</title>
+  <link rel="stylesheet" href="./analytics.css">
+  <link rel="stylesheet" href="./toolbar.css">
+  <link rel="stylesheet" href="./panel-layout.css">
+</head>
+<body>
+  <header id="toolbar" aria-label="Workbench navigation">
+    <span class="brand-lockup">Analytics</span>
+    <nav class="mode-actions" aria-label="Workbench navigation">
+    <details id="builder-menu" class="toolbar-menu"><summary>Builder</summary><div class="toolbar-menu-popover">
+      <a id="mode-stage" href="./stage.html">Stage</a><a id="mode-mirror" href="./stage.html?mirror=1">Mirror</a><a id="mode-avatar" href="./avatar.html">Avatar</a>
+    </div></details>
+    <details id="hud-menu" class="toolbar-menu"><summary>HUD</summary><div class="toolbar-menu-popover"><a id="mode-ui" href="./ui.html">UI</a><a id="mode-connections" href="./ui.html?mode=connections">Connections</a></div></details>
+    <details id="insights-menu" class="toolbar-menu"><summary>Insights</summary><div class="toolbar-menu-popover"><a id="mode-analytics" href="./analytics.html" aria-current="page">Analytics</a></div></details>
+    </nav>
+    <span class="spacer"></span><span id="status" role="status">Loading sessions…</span>
+  </header>
+  <section id="settings" class="panel" aria-label="Telemetry settings"><div class="panel-title">Play telemetry</div><div class="panel-body telemetry-settings">
+    <label><input id="telemetry-enabled" type="checkbox"> Enable during Studio Play/Run</label>
+    <label>Interval (seconds) <input id="telemetry-interval" type="number" min="0.25" max="60" step="0.25"></label>
+    <label>Maximum samples <input id="telemetry-max-samples" type="number" min="1" max="100000" step="1"></label>
+    <button id="telemetry-save" type="button">Save settings</button><span id="telemetry-status" class="note" role="status"></span>
+  </div></section>
+  <main class="analytics-grid">
+    <aside id="sessions" class="panel" aria-label="Test sessions"><div class="panel-title">Test sessions</div><div class="panel-body"><div id="session-list" class="session-list"></div><p id="empty" class="empty" hidden>No session yet. Start an explicitly enabled Studio test session to populate this page.</p></div></aside>
+    <section id="overview" class="panel" aria-label="Session overview"><div class="panel-title">Session overview</div><div class="panel-body"><p id="session-label" class="note">No session selected.</p><div id="cards" class="cards"></div><h2>Sampled performance</h2><svg id="perf-chart" class="chart" role="img" aria-label="Sampled frame time chart" viewBox="0 0 640 180"></svg><p class="note">Stats samples are not raw MicroProfiler dumps. Named custom timings are shown separately when the collector sends them.</p></div></section>
+    <section id="events" class="panel" aria-label="Events and economy"><div class="panel-title">Events, funnel, economy</div><div class="panel-body"><h2>Event funnel</h2><svg id="funnel-chart" class="chart" role="img" aria-label="Event funnel chart" viewBox="0 0 640 180"></svg><h2>Economy events</h2><svg id="economy-chart" class="chart" role="img" aria-label="Economy event chart" viewBox="0 0 640 180"></svg><div id="timings" class="timings"></div></div></section>
+  </main>
+  <dialog id="delete-session-dialog" aria-labelledby="delete-session-title" aria-describedby="delete-session-description">
+    <h2 id="delete-session-title">Delete test session?</h2>
+    <p id="delete-session-description">Permanently delete the local samples and events for <strong id="delete-session-name"></strong>? This cannot be undone. If collection is still running, new samples may recreate this session.</p>
+    <p id="delete-session-error" role="alert"></p>
+    <div class="dialog-actions"><button id="delete-session-cancel" type="button" autofocus>Cancel</button><button id="delete-session-confirm" class="danger" type="button">Delete session</button></div>
+  </dialog>
+  <script type="module" src="./analytics.js"></script>
+</body>
+</html>

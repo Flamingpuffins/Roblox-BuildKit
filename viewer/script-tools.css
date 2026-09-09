@@ -1,0 +1,21 @@
+#script-tools-panel { min-width: 230px; max-width: 520px; overflow: auto; color: var(--ink); background: var(--chrome-hi); }
+#script-tools-panel .script-tools-body { display: grid; gap: var(--s2, 8px); padding: 10px; }
+#script-tools-panel input, #script-tools-panel button { max-width: 100%; box-sizing: border-box; }
+#script-tools-panel .script-tools-search { display: flex; gap: 6px; }
+#script-tools-panel .script-tools-search input { flex: 1; min-width: 0; }
+#script-tools-panel .script-tools-status { color: var(--ink-3); font-size: 11px; }
+#script-tools-panel .script-tools-status.error { color: var(--warn); }
+#script-tools-panel .script-tools-section { border-top: 1px solid var(--seam-soft); padding-top: 7px; }
+#script-tools-panel .script-tools-heading { color: var(--ink-3); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
+#script-tools-panel .script-tools-list { display: grid; gap: 5px; margin-top: 5px; }
+#script-tools-panel .script-tools-result { border: 1px solid var(--seam); border-radius: var(--r-sm, 3px); padding: 6px; background: var(--control); }
+#script-tools-panel .script-tools-result code { display: block; overflow-wrap: anywhere; color: var(--ink); }
+#script-tools-panel .script-tools-result small { color: var(--ink-3); }
+#script-tools-panel .script-tools-table { width: 100%; border-collapse: collapse; font-size: 10px; margin-top: 6px; }
+#script-tools-panel .script-tools-table caption { color: var(--ink-3); text-align: left; text-transform: uppercase; letter-spacing: .06em; padding: 4px 0; }
+#script-tools-panel .script-tools-table th, #script-tools-panel .script-tools-table td { border-bottom: 1px solid var(--seam-soft); padding: 4px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+#script-tools-panel .script-tools-table th { color: var(--ink-3); font-weight: 600; }
+#script-tools-panel label { display: grid; gap: 3px; color: var(--ink-3); font-size: 10px; margin-top: 6px; }
+#script-tools-panel textarea { width: 100%; box-sizing: border-box; resize: vertical; font: 11px var(--mono); background: var(--control); color: var(--ink); border: 1px solid var(--seam); }
+#script-tools-panel .script-tools-result-button { width: 100%; text-align: left; cursor: pointer; }
+#script-tools-panel .script-tools-result-button:hover { border-color: var(--select); background: var(--control-hi); }

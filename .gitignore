@@ -9,6 +9,7 @@
 !/LICENSE
 !/README.md
 !/CONTRIBUTING.md
+!/AGENTS.md
 
 !/vitest.config.ts
 !/selene.toml
@@ -27,6 +28,10 @@
 !/generators/
 /generators/*
 !/generators/README.md
+!/generators/facade-modules.js
+!/generators/street-modules.js
+!/generators/street-tree.js
+!/generators/streetlamp.js
 !/viewer/
 !/viewer/**
 /viewer/scene.json
@@ -56,8 +61,10 @@ dist/
 /tests/
 !/tests/
 /tests/*
-!/tests/react-workspace.test.ts
-!/tests/react-assets.test.ts
+!/tests/*.test.ts
+!/tests/fixtures/
+/tests/fixtures/*
+!/tests/fixtures/scene-build-boundary.json
 
 # Machine-local tools and disposable output, including nested project folders.
 .playwright-mcp/
@@ -95,3 +102,35 @@ secrets.json
 !/viewer/vendor/luau-web/package.json
 
 !/viewer/vendor/luau-web/BUILD.json
+
+# Local working notes and personal authoring exercises are not release source.
+/tasks/
+/docs/
+/buildkit4plans.md
+/scripts/caravan-*
+/scripts/metro-district.mjs
+/scripts/check-metro-district.mjs
+/scripts/olive-court-*
+/scripts/transit-*
+/scripts/skill-lab.mjs
+/scripts/skill-quality-*
+/scripts/map-quality-*
+/scripts/verify-map-*
+/scripts/verify-quality-prop.luau
+/scripts/create-duel-animation.mjs
+/scripts/render-duel-preview.mjs
+/scripts/render-idle-vfx.mjs
+/scripts/playback-showcase-stage.mjs
+/scripts/PlaybackShowcase.client.luau
+# One-off native capture/calibration probes depend on private, unshipped evidence.
+/scripts/check-island-illumination.mjs
+/scripts/check-lighting-probes.mjs
+/scripts/check-material-ramp.mjs
+/scripts/check-mirror-lighting.mjs
+/scripts/check-renderer-calibration.mjs
+/scripts/check-sky-diffuse.mjs
+/scripts/check-terrain-height.mjs
+/scripts/lighting-material-probe.luau
+/scripts/check-renderer-fidelity.mjs
+/scripts/check-material-textures.mjs
+/scripts/check-playtest-live.mjs

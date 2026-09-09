@@ -20,10 +20,18 @@ const MODULES = [
 	["70-prop-presets.luau", "PropPresets"],
 	["80-builders.luau", "Builders"],
 	["90-gui.luau", "Gui"],
+	["92-ui-effects.luau", "UiEffects"],
 	["100-handlers.luau", "Handlers"],
 	["105-stage-commit.luau", "StageCommit"],
 	["110-poll.luau", "Poll"],
+	["112-terrain-stream.luau", "TerrainStream"],
 	["120-toolbar.luau", "Toolbar"],
+	["130-telemetry.luau", "Telemetry"],
+	["135-animation.luau", "Animation"],
+	["140-vfx.luau", "Vfx"],
+	["../../viewer/vfx-runtime.luau", "VfxRuntime"],
+	["145-mesh-import.luau", "MeshImport"],
+	["150-avatar-preview.luau", "AvatarPreview"],
 ];
 
 const HANDLERS = `align annotate apply attr avatar_insert batch build build_gui publish_ui cast checkpoint collision console constraint
@@ -35,6 +43,8 @@ optimize ping prop qa replace restore restore_all restore_camera runtime_install
 // These are the file edges measured in the approved plan. Keeping the list here
 // makes the baseline graph a regression oracle without pretending this is a parser.
 const EDGES = [
+	["100-handlers.luau", "145-mesh-import.luau", "build"],
+	["80-builders.luau", "145-mesh-import.luau", "build"],
 	["100-handlers.luau", "80-builders.luau", "buildSeating buildRoom buildStairs buildSlab buildCabinet buildTable buildShelf buildBed buildChair buildDesk buildNightstand buildDresser buildWardrobe buildFridge buildStove buildToilet buildBathtub buildProp"],
 	["100-handlers.luau", "10-geometry.luau", "colorOf matOf r1 findInst bboxOf camera getBBox partsOf pivotWorld describeInst sceneDump"],
 	["80-builders.luau", "20-detail.luau", "getOrMakeModel makeCyl makeBall roundLeg _regenTarget barPull roundKnob"],
@@ -52,6 +62,9 @@ const EDGES = [
 	["120-toolbar.luau", "30-parametric.luau", "watchBuildKit scanBuildKit"],
 	["100-handlers.luau", "40-quality.luau", "prepSpec applyQuality"],
 	["100-handlers.luau", "105-stage-commit.luau", "StageCommit"],
+	["100-handlers.luau", "150-avatar-preview.luau", "AvatarPreview"],
+	["150-avatar-preview.luau", "10-geometry.luau", "bboxOf pivotWorld"],
+	["20-detail.luau", "10-geometry.luau", "makeBox"],
 	["105-stage-commit.luau", "00-header.luau", "recorded"],
 	["105-stage-commit.luau", "20-detail.luau", "_buildParent _buildCreated _buildThread"],
 	["80-builders.luau", "105-stage-commit.luau", "enter leave"],
@@ -68,11 +81,11 @@ const EDGES = [
 
 const KEYWORDS = new Set(`and break do else elseif end false for function if in local nil not or repeat return then true until while
 continue type export declare`.split(/\s+/));
-const GLOBALS = new Set(`_G Enum Instance Color3 BrickColor CFrame Vector2 Vector3 Vector3int16 Vector2int16 UDim UDim2
+const GLOBALS = new Set(`_G Enum Instance DateTime Color3 BrickColor CFrame Vector2 Vector3 Vector3int16 Vector2int16 UDim UDim2
 Rect NumberRange NumberSequence NumberSequenceKeypoint ColorSequence ColorSequenceKeypoint TweenInfo RaycastParams OverlapParams PhysicalProperties
 Faces Axes Region3 Ray Font CatalogSearchParams DockWidgetPluginGuiInfo Content debug game workspace script plugin task coroutine math string table os utf8 bit32 buffer
 type typeof tostring tonumber select pairs ipairs next pcall xpcall error warn assert require setmetatable getmetatable rawget rawset
-rawequal unpack print time tick wait spawn delay elapsedTime shared settings UserSettings`.split(/\s+/));
+rawequal unpack print time tick wait spawn delay elapsedTime shared settings UserSettings getfenv`.split(/\s+/));
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/g;
 const S2_TABLES = new Set(["Core", "Detail", "Parametric", "FxParts"]);
 

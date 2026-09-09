@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { loadPreviewImage, readRobloxContent } from "../src/react-assets.js";
@@ -27,6 +27,21 @@ describe('React preview assets',()=>{
   }finally{await rm(cacheDir,{recursive:true,force:true});}
  });
  it('rejects arbitrary built-in file paths',async()=>{await expect(readRobloxContent('../config.json')).rejects.toThrow('Unknown');await expect(readRobloxContent('__proto__')).rejects.toThrow('Unknown');});
+ it('reads installed Studio DDS files, ignores Player-only versions, and never fetches missing content',async()=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),'studio-content-'));
+  const fetcher=vi.fn(()=>{throw Error('Network must not be used');});
+  vi.stubGlobal('fetch',fetcher);vi.stubEnv('LOCALAPPDATA',root);vi.stubEnv('BUILDKIT_ROBLOX_CONTENT_DIR',path.join(root,'absent'));
+  try{
+   const versions=path.join(root,'Roblox','Versions'),studio=path.join(versions,'version-studio'),player=path.join(versions,'version-player');
+   for(const dir of [studio,player])await mkdir(path.join(dir,'PlatformContent','pc','textures','plastic'),{recursive:true});
+   await writeFile(path.join(studio,'RobloxStudioBeta.exe'),'fixture');
+   const relative=path.join('PlatformContent','pc','textures','plastic','diffuse.dds');
+   await writeFile(path.join(studio,relative),'DDS studio');await writeFile(path.join(player,relative),'DDS player');
+   if(process.platform==='win32')expect((await readRobloxContent('PlasticColor')).bytes.toString()).toBe('DDS studio');
+   await expect(readRobloxContent('PlasticNormal')).rejects.toThrow('not installed');
+   expect(fetcher).not.toHaveBeenCalled();
+  }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();await rm(root,{recursive:true,force:true});}
+ });
 });
 
 it('bounds original streams without Content-Length and refuses foreign redirects',async()=>{

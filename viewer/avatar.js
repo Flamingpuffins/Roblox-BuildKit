@@ -3,6 +3,11 @@
 import { API, CFrame, FLAGS, Instance, RBXRenderer, Outfit, OutfitRenderer, Authentication, Vector3 } from "./avatar/vendor/renderer.js";
 import { setupPanelLayout } from "./panel-layout.js";
 import { applyWorkbenchNavigation } from "./workbench-nav.js";
+import * as THREE from "three";
+import { createViewport } from "./viewport.js";
+import { parseAvatarModel, disposeAvatarModel, avatarMatrix, invertAvatarPose } from "./avatar-model.js";
+import { avatarMeshSources, bindLiveAvatarModel, exportAvatarStageModel } from "./avatar-stage-export.js";
+import { setupDirectorCamera } from "./director-camera.js";
 
 // Upstream throws when a load label is stopped twice (happens when a body swap supersedes a pending load),
 // which aborts the render. The label list is only a loading indicator, so dropping the duplicate is safe.
@@ -11,7 +16,25 @@ API.Misc.stopCurrentlyLoadingAssets = (label) => { try { stopLoading(label); } c
 
 const $ = (id) => document.getElementById(id);
 const status = $("status"), catalogStatus = $("catalog-status"), viewport = $("viewport");
-const assetUrl = (url, format = "") => `/avatar/asset?${new URLSearchParams({ url: String(url), format })}`;
+const captureQuery = new URLSearchParams(location.search);
+const captureMode = captureQuery.get("capture") === "1";
+const animationPreviewMode = captureQuery.get("animation-preview") === "1";
+let capturePayload = null;
+if (captureQuery.has("outfit")) {
+    try {
+      const binary = atob(captureQuery.get("outfit").replace(/-/g, "+").replace(/_/g, "/"));
+      capturePayload = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))));
+    } catch {
+      window.__buildkitAvatarError = "Invalid avatar outfit payload";
+      throw new Error(window.__buildkitAvatarError);
+    }
+}
+if (captureMode) {
+  document.documentElement.classList.add("capture-mode");
+  for (const element of document.body.children) if (element.id !== "viewport" && element.tagName !== "SCRIPT") element.hidden = true;
+  Object.assign(viewport.style, { position: "fixed", inset: "0", width: "100vw", height: "100vh", zIndex: "1" });
+}
+const assetUrl = (url, format = "") => `/avatar/asset?${new URLSearchParams({ url: String(url), format, ...(captureQuery.get('localOnly') === '1' ? { localOnly: '1' } : {}) })}`;
 const storeUrl = (id, itemType) => `https://www.roblox.com/${itemType === "Bundle" ? "bundles" : "catalog"}/${id}/`;
 
 // Upstream's online rig IDs require account auth; use its pinned public base assets instead.
@@ -34,6 +57,7 @@ FLAGS.FETCH_FUNC = async (url, options = {}) => {
 FLAGS.IMAGE_FUNC = async (url) => assetUrl(url);
 
 async function api(path, params) {
+  if (captureQuery.get('localOnly') === '1') throw new Error('Catalog requests are disabled for cache-only Mirror avatars');
   const response = await fetch(`${path}?${new URLSearchParams(params ?? {})}`);
   const body = await response.json();
   if (!body.ok) throw new Error(body.error || `Request failed (HTTP ${response.status})`);
@@ -53,7 +77,10 @@ const SCALE_FIELDS = [["height", "Height", 0.5, 1.5, 0.01], ["width", "Width", 0
   ["depth", "Depth", 0.5, 1.5, 0.01], ["proportion", "Proportion", 0, 1, 0.01], ["bodyType", "Body type", 0, 1, 0.01]];
 
 let outfit = new Outfit(), lastGood = outfit.clone(), renderer;
+let view, visibleModel, navigation, modelGeneration = 0;
 let hideHead = false, hideFace = false;
+let pendingPreviewPose = null;
+let authoredJointState = new Map();
 outfit.bodyColors.setAll($("skin").value.slice(1));
 
 /* ---------- render queue ---------- */
@@ -121,6 +148,11 @@ function finish() {
 function rollback(reason) {
   settled = true;
   clearInterval(poll);
+  if (captureMode) {
+    window.__buildkitAvatarError = `Avatar load failed: ${reason}`;
+    report(window.__buildkitAvatarError, true);
+    return;
+  }
   // The rollback render succeeds, so keep the failure visible instead of letting "Avatar ready" hide it.
   notice = `Change failed (${reason}); kept the previous avatar`;
   report(notice, true);
@@ -572,7 +604,7 @@ async function playAnimation(name) {
     $("play").setAttribute("aria-pressed", "false");
     return;
   }
-  renderer.startAnimating();
+  if (view) renderer.stopAnimating(); else renderer.startAnimating();
   const fallbackId = DEFAULT_ANIMATION_IDS[onR6() ? "R6" : "R15"][name];
   const target = fallbackId ? `id.${fallbackId}` : name;
   if (fallbackId && renderer.animatorW) {
@@ -593,48 +625,37 @@ async function playAnimation(name) {
   $("play").setAttribute("aria-pressed", "true");
 }
 
-/* ---------- camera ---------- */
-// WASD flies the camera the way Stage does: W towards what you are looking at, S back, A and D
-// strafe along the camera's own right, Q down and E up in world space. Held keys move every frame.
-const held = new Set();
-const CAMERA_SPEED = 7;
-const CAMERA_KEYS = new Set(["w", "a", "s", "d", "q", "e"]);
-const typing = (target) => target instanceof HTMLElement
-  && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName));
-
-addEventListener("keydown", (event) => {
-  const key = event.key.toLowerCase();
-  if (!CAMERA_KEYS.has(key) || typing(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
-  held.add(key);
-  event.preventDefault();
-});
-addEventListener("keyup", (event) => held.delete(event.key.toLowerCase()));
-addEventListener("blur", () => held.clear());
-
-let lastFrame = performance.now();
-function flyCamera(now) {
-  requestAnimationFrame(flyCamera);
-  const delta = Math.min(0.1, (now - lastFrame) / 1000);
-  lastFrame = now;
-  const camera = RBXRenderer.camera, controls = RBXRenderer.controls;
-  if (!camera || !held.size) return;
-  // three.js is not exported by the renderer, so vectors are cloned from ones it already owns.
-  const forward = camera.getWorldDirection(camera.position.clone());
-  const right = forward.clone().cross(camera.up).normalize();
-  const move = camera.position.clone().set(0, 0, 0);
-  if (held.has("w")) move.add(forward);
-  if (held.has("s")) move.sub(forward);
-  if (held.has("d")) move.add(right);
-  if (held.has("a")) move.sub(right);
-  if (held.has("e")) move.add(camera.up);
-  if (held.has("q")) move.sub(camera.up);
-  if (!move.lengthSq()) return;
-  move.normalize().multiplyScalar(CAMERA_SPEED * delta);
-  camera.position.add(move);
-  // Orbiting keeps working because the point it orbits travels with the camera.
-  if (controls) { controls.target.add(move); controls.update(); }
+/* ---------- shared viewport ---------- */
+function ensureViewport() {
+  if (view) return view;
+  view = createViewport({ container: viewport, alpha: true, studio: true });
+  view.camera.fov = 45; view.camera.position.set(0, 3, -12); view.controls.target.set(0, 3, 0);
+  view.camera.updateProjectionMatrix();
+  view.renderer.domElement.setAttribute("aria-label", "Avatar viewport. Right-drag to orbit; focus the canvas for WASD and Q/E movement.");
+  navigation = setupDirectorCamera({ camera: view.camera, controls: view.controls, element: view.renderer.domElement, mode: "orbit", speed: 7, onFrame: view.onFrame });
+  view.onFrame((now, elapsed) => {
+    if (!renderer) return;
+    if (playing && !captureMode) renderer.animateOnce(elapsed);
+    visibleModel?.update();
+  });
+  return view;
 }
-requestAnimationFrame(flyCamera);
+
+async function refreshVisibleModel() {
+  const ticket = ++modelGeneration;
+  const next = await createLiveModel({ preservePose: true });
+  if (ticket !== modelGeneration) { next.dispose(); return; }
+  ensureViewport();
+  visibleModel?.object.removeFromParent(); visibleModel?.dispose();
+  visibleModel = next; view.scene.add(next.object);
+  const center = next.bounds.getCenter(new THREE.Vector3()), radius = next.bounds.getBoundingSphere(new THREE.Sphere()).radius;
+  const direction = view.camera.position.clone().sub(view.controls.target).normalize();
+  const vertical = view.camera.fov * Math.PI / 360, horizontal = Math.atan(Math.tan(vertical) * view.camera.aspect);
+  view.controls.target.copy(center);
+  view.camera.position.copy(center).addScaledVector(direction, radius / Math.sin(Math.min(vertical, horizontal)) * 1.12);
+  view.controls.update(); view.render();
+  document.body.dataset.avatarReady = "true";
+}
 
 /* ---------- catalog ---------- */
 let categories = [], cursor = null, searching = false;
@@ -884,16 +905,154 @@ async function insertIntoStudio() {
   }
 }
 
+/* ---------- authored pose bridge ---------- */
+// The animation authoring page sends plain JSON. Keep the conversion here, next to the
+// renderer, so authored poses reach the real Motor6D tree instead of a parallel preview rig.
+const finiteVector = (value, label) => {
+  if (!Array.isArray(value) || value.length !== 3 || !value.every((entry) => Number.isFinite(entry) && Math.abs(entry) <= 1000)) {
+    throw new Error(`${label} must be a finite [x, y, z] vector`);
+  }
+  return value.map(Number);
+};
+
+function authoredCFrame(value) {
+  if (value instanceof CFrame) return value.clone();
+  if (Array.isArray(value)) return CFrame.Angles(...finiteVector(value, "rotation"));
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("transform must be a rotation vector or pose object");
+  const position = finiteVector(value.position ?? value.translation ?? [0, 0, 0], "position");
+  const rotation = finiteVector(value.rotation ?? value.euler ?? [0, 0, 0], "rotation");
+  return new CFrame(...position).multiply(CFrame.Angles(...rotation));
+}
+
+function currentMotors() {
+  const rig = renderer?.currentRig;
+  if (!rig) return { rig: null, motors: new Map(), byPart: new Map(), duplicates: new Set() };
+  const motors = new Map(), byPart = new Map(), duplicates = new Set();
+  for (const instance of rig.GetDescendants()) {
+    if (instance.className !== "Motor6D" || !instance.HasProperty?.("Transform")) continue;
+    const name = String(instance.PropOrDefault("Name", ""));
+    if (!name) continue;
+    const part1 = instance.PropOrDefault("Part1", null)?.PropOrDefault?.("Name", "") || "";
+    if (motors.has(name)) duplicates.add(name);
+    else motors.set(name, instance);
+    if (part1) {
+      if (byPart.has(part1)) duplicates.add(`part:${part1}`);
+      else byPart.set(part1, instance);
+    }
+  }
+  return { rig, motors, byPart, duplicates };
+}
+
+function authoredEntries(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.poses ?? payload?.transforms ?? payload;
+  if (Array.isArray(source)) return source.map((entry) => [entry?.name, entry?.transform ?? entry?.pose ?? entry]);
+  if (!source || typeof source !== "object") throw new Error("pose payload must be an object or entry array");
+  return Object.entries(source);
+}
+
+function applyAuthoredJointTransforms(payload, options = {}) {
+  const { rig, motors, byPart, duplicates } = currentMotors();
+  if (!rig) return { applied: [], rejected: [{ name: "*", reason: "avatar renderer is not ready" }] };
+  const rejected = [], changes = [], seenMotors = new Set();
+  let entries;
+  try { entries = authoredEntries(payload); }
+  catch (error) { return { applied: [], rejected: [{ name: "*", reason: error.message }] }; }
+  for (const [rawName, rawValue] of entries) {
+    const name = String(rawName ?? "");
+    // Animation addresses body parts; Roblox names the Motor6D after the connection.
+    // The invisible HumanoidRootPart has no motor and is intentionally a valid no-op.
+    const motor = motors.get(name) ?? byPart.get(name);
+    if (name === "HumanoidRootPart") continue;
+    if (duplicates.has(name) || duplicates.has(`part:${name}`) || (motor && duplicates.has(String(motor.PropOrDefault("Name", ""))))) { rejected.push({ name, reason: "joint name is ambiguous" }); continue; }
+    if (!name || !motor) { rejected.push({ name, reason: "Motor6D joint was not found" }); continue; }
+    if (seenMotors.has(motor)) { rejected.push({ name, reason: "joint supplied more than once" }); continue; }
+    seenMotors.add(motor);
+    try { changes.push({ name, motor, transform: authoredCFrame(rawValue) }); }
+    catch (error) { rejected.push({ name, reason: error.message }); }
+  }
+  // Validation is complete before touching the rig: a malformed pose never partially applies.
+  if (rejected.length || !changes.length) return { applied: [], rejected: rejected.length ? rejected : [{ name: "*", reason: "no joint transforms supplied" }] };
+  if (options.pauseAnimation !== false) renderer.stopAnimating?.();
+  const previous = changes.map(({ motor }) => [motor, motor.Prop("Transform")?.clone?.() ?? motor.Prop("Transform")]);
+  try {
+    for (const { motor, transform } of changes) motor.setProperty("Transform", transform);
+    for (const [motor, transform] of previous) if (!authoredJointState.has(motor)) authoredJointState.set(motor, transform);
+  } catch (error) {
+    for (const [motor, transform] of previous) { try { motor.setProperty("Transform", transform); } catch { /* best effort rollback */ } }
+    return { applied: [], rejected: [{ name: "*", reason: `could not apply authored pose: ${error.message}` }] };
+  }
+  return { applied: changes.map(({ name }) => name), rejected: [] };
+}
+
+function clearAuthoredJointTransforms({ resumeAnimation = false } = {}) {
+  for (const [motor, transform] of authoredJointState) {
+    if (motor.destroyed) continue;
+    try { motor.setProperty("Transform", transform); } catch { /* rig was replaced */ }
+  }
+  authoredJointState = new Map();
+  if (resumeAnimation) renderer?.startAnimating?.();
+  return true;
+}
+
+function listAuthoredJoints() {
+  const { rig, motors, duplicates } = currentMotors();
+  return [...motors.entries()].map(([name, motor]) => ({
+    name,
+    parent: motor.parent ? String(motor.parent.PropOrDefault("Name", "")) : "",
+    part0: motor.PropOrDefault("Part0", null)?.PropOrDefault?.("Name", "") || "",
+    part1: motor.PropOrDefault("Part1", null)?.PropOrDefault?.("Name", "") || "",
+    ambiguous: duplicates.has(name),
+  })).sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function notifyAnimationPreview(type, extra = {}) {
+  if (!animationPreviewMode || window.parent === window) return;
+  window.parent.postMessage({ protocol: 1, type, ...extra }, location.origin);
+}
+
 /* ---------- wiring ---------- */
 // Exposed before the first render so automated checks can drive the builder while it is still loading.
 window.avatarBuilder = {
   equip, search, importAvatar, fitLayeredOnR6, saveOutfit, refreshOutfits,
   get outfit() { return outfit; }, get renderer() { return renderer; },
   get hideHead() { return hideHead; }, get hideFace() { return hideFace; },
+  getRendererRoot: () => renderer?.currentRig ?? null,
+  getViewport: () => view,
+  getModel: () => visibleModel,
+  listJoints: listAuthoredJoints,
+  applyJointTransforms: applyAuthoredJointTransforms,
+  clearJointTransforms: clearAuthoredJointTransforms,
 };
 
+window.addEventListener("message", (event) => {
+  if (!animationPreviewMode || event.source !== window.parent || event.origin !== location.origin) return;
+  const message = event.data;
+  if (!message || message.protocol !== 1) return;
+  try {
+    if (message.type === "buildkit-animation-preview-init") {
+      pendingPreviewPose = null;
+      if (window.__buildkitAvatarReady) notifyAnimationPreview("buildkit-animation-preview-ready", { joints: listAuthoredJoints() });
+    } else if (message.type === "buildkit-animation-preview-pose") {
+      pendingPreviewPose = message.poses ?? message.transforms ?? null;
+      if (window.__buildkitAvatarReady && pendingPreviewPose) {
+        const result = applyAuthoredJointTransforms(pendingPreviewPose);
+        if (result.rejected.length) throw new Error(result.rejected.map((entry) => `${entry.name}: ${entry.reason}`).join("; "));
+      }
+    } else if (message.type === "buildkit-animation-preview-clear") {
+      pendingPreviewPose = null;
+      clearAuthoredJointTransforms({ resumeAnimation: false });
+    }
+  } catch (error) {
+    notifyAnimationPreview("buildkit-animation-preview-error", { error: error.message });
+  }
+});
+
 applyWorkbenchNavigation(document, {});
-const lastAvatar = readLastAvatar();
+// Director capture must be deterministic and must never inherit the interactive builder's
+// locally saved outfit unless the caller explicitly supplied an outfit payload.
+const lastAvatar = capturePayload || (!captureMode ? readLastAvatar() : null);
 if (lastAvatar) setOutfitFromPayload(lastAvatar);
 buildAppearanceControls();
 syncControls();
@@ -952,6 +1111,15 @@ $("import-query").onkeydown = (event) => { if (event.key === "Enter") importAvat
 $("cookie-save").onclick = () => saveCookie($("cookie").value.trim());
 $("cookie-clear").onclick = () => saveCookie("");
 $("insert").onclick = () => insertIntoStudio();
+$("send-stage").onclick = () => {
+  const bytes = new TextEncoder().encode(JSON.stringify(currentOutfitPayload()));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const url = new URL("./stage.html", location.href);
+  url.searchParams.set("avatar", btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+  url.searchParams.set("session", captureQuery.get("session") || "default");
+  location.assign(url);
+};
 $("reset").onclick = () => change("Clearing the avatar", () => {
   outfit = new Outfit();
   outfit.bodyColors.setAll($("skin").value.slice(1));
@@ -971,18 +1139,18 @@ setupPanelLayout({
     // The status strip sits along the bottom, so the renderer stops just above it.
     const usable = Math.max(1, height - 28);
     Object.assign(viewport.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${usable}px`, right: "auto", bottom: "auto" });
-    RBXRenderer.setRendererSize(width, usable);
+    view?.resize();
   },
 });
 
 try {
-  if (!await RBXRenderer.fullSetup(true, true)) throw new Error("WebGL2 renderer could not start");
+  if (!await RBXRenderer.fullSetup(true, true, false)) throw new Error("WebGL2 renderer could not start");
   RBXRenderer.setBackgroundColor(0x14161d);
-  viewport.append(RBXRenderer.getRendererElement());
-  RBXRenderer.setRendererSize(viewport.clientWidth, viewport.clientHeight);
+  RBXRenderer.setRendererSize(256, 256);
+  if (!captureMode) ensureViewport();
   renderer = new OutfitRenderer(new Authentication(), outfit);
   // Refit the camera whenever the avatar reloads, so a taller or wider body stays in frame.
-  renderer.doCameraUpdateOnLoad = true;
+  renderer.doCameraUpdateOnLoad = false;
   // Equipped only follows the avatar that actually loaded, so a failed change never shows as worn.
   renderer.onSuccess.Connect(() => {
     showEquipped();
@@ -1005,7 +1173,20 @@ try {
   renderer.onRenderSuccess.Connect(() => {
     renderSeen = true;
     report(notice || renderIssue || "Avatar ready", Boolean(notice || renderIssue));
-    document.body.dataset.avatarReady = "true";
+    window.__buildkitAvatarReady = { payload: currentOutfitPayload() };
+    if (captureMode) document.body.dataset.avatarReady = "true";
+    else refreshVisibleModel().catch(error => report(`Avatar preview failed: ${error.message}`, true));
+    if (animationPreviewMode) {
+      // A rig swap invalidates the previous Motor6D references. Apply only after the new
+      // tree has rendered, and tell the parent exactly when the live bridge is usable.
+      authoredJointState = new Map();
+      window.__buildkitAvatarReady = { payload: currentOutfitPayload() };
+      notifyAnimationPreview("buildkit-animation-preview-ready", { joints: listAuthoredJoints() });
+      if (pendingPreviewPose) {
+        const result = applyAuthoredJointTransforms(pendingPreviewPose);
+        if (result.rejected.length) notifyAnimationPreview("buildkit-animation-preview-error", { error: result.rejected.map((entry) => `${entry.name}: ${entry.reason}`).join("; ") });
+      }
+    }
   });
   renderer.onError.Connect((kind) => rollback(kind));
   // Roblox serves some newer assets (dynamic heads especially) only to signed-in requests. The rest of the
@@ -1016,20 +1197,202 @@ try {
       : "Avatar ready, but a mesh or texture failed to render";
     report(notice || renderIssue, true);
     document.body.dataset.avatarReady = "true";
+    if (captureMode) window.__buildkitAvatarError = renderIssue || "avatar render failed";
     // A failed mesh aborts the rest of the batch, which can drop body parts that did load;
     // one re-render compiles the parts that are actually available.
     if (retried) { renderSeen = true; return; }
     retried = true;
     renderer.setOutfit(outfit);
   });
-  renderer.forceAnimationLoop = true; // an animation the user picks should keep playing
-  playAnimation($("animation").value || "idle");
+  renderer.forceAnimationLoop = true; // capture waits for the same render loop as the interactive builder
+  if (!captureMode) playAnimation($("animation").value || "idle");
+  else { renderer.startAnimating(); renderer.setOutfit(outfit); }
   showEquipped();
-  setSignedIn((await api("/avatar/auth")).signedIn);
-  await refreshOutfits();
-  categories = (await api("/avatar/catalog/categories")).categories;
-  $("category").replaceChildren(...categories.map((entry) => new Option(entry.name || entry.category, entry.category)));
-  $("category").value = categories.some((entry) => entry.category === "Clothing") ? "Clothing" : categories[0].category;
-  fillSubcategories();
-  await search();
+  if (!captureMode) {
+    setSignedIn((await api("/avatar/auth")).signedIn);
+    await refreshOutfits();
+    categories = (await api("/avatar/catalog/categories")).categories;
+    $("category").replaceChildren(...categories.map((entry) => new Option(entry.name || entry.category, entry.category)));
+    $("category").value = categories.some((entry) => entry.category === "Clothing") ? "Clothing" : categories[0].category;
+    fillSubcategories();
+    await search();
+  }
 } catch (error) { report(error.message, true); }
+
+if (captureMode) {
+  window.__buildkitAvatarCapture = async ({ width = 640, height = 640, camera: shotCamera, pose } = {}) => {
+    if (!window.__buildkitAvatarReady) throw new Error("avatar renderer is not ready");
+    if (pose && typeof pose === "object") {
+      const result = applyAuthoredJointTransforms(pose);
+      if (result.rejected.length) throw new Error(result.rejected.map((entry) => `${entry.name}: ${entry.reason}`).join("; "));
+    } else if (typeof pose === "string" && pose.trim()) {
+      // Reuse the page's loader so names such as "idle" resolve to the pinned default
+      // animation asset before the renderer is asked to select the track.
+      await playAnimation(pose.trim());
+    }
+    const captureView = ensureViewport();
+    captureView.scene.background = null;
+    if (!visibleModel) await refreshVisibleModel();
+    visibleModel.update();
+    const renderCamera = captureView.camera;
+    const source = Array.isArray(shotCamera?.position) ? shotCamera.position : [12, 8, 12];
+    const look = Array.isArray(shotCamera?.target) ? shotCamera.target : [0, 3, 0];
+    const dx = look[0] - source[0], dy = look[1] - source[1], dz = look[2] - source[2];
+    const length = Math.hypot(dx, dy, dz) || 1;
+    renderCamera.position.set(...source);
+    // RoAvatar's exported Vector3 uses X/Y/Z; use Three's numeric lookAt overload so
+    // the camera matrix remains finite (passing the RoAvatar object produces a blank frame).
+    renderCamera.lookAt(look[0], look[1], look[2]);
+    renderCamera.fov = Number.isFinite(shotCamera?.fov) ? shotCamera.fov : 45;
+    renderCamera.aspect = width / height;
+    renderCamera.updateProjectionMatrix();
+    // Keep the sprite's original viewport coordinates. The Director can project these
+    // onto its own camera plane at the cast's depth instead of guessing a fixed height.
+    const forward = [dx / length, dy / length, dz / length];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const magnitude = (value) => Math.hypot(...value) || 1;
+    const rightAxis = cross(forward, [0, 1, 0]);
+    const rightLength = magnitude(rightAxis);
+    const cameraRight = rightAxis.map((value) => value / rightLength);
+    const up = cross(cameraRight, forward);
+    const projectLocal = (point) => {
+      const relative = [point[0] - source[0], point[1] - source[1], point[2] - source[2]];
+      const depth = relative[0] * forward[0] + relative[1] * forward[1] + relative[2] * forward[2];
+      if (depth <= 0) return null;
+      const halfHeight = depth * Math.tan((renderCamera.fov * Math.PI / 180) / 2);
+      const halfWidth = halfHeight * renderCamera.aspect;
+      return {
+        ndc: [
+          (relative[0] * cameraRight[0] + relative[1] * cameraRight[1] + relative[2] * cameraRight[2]) / halfWidth,
+          (relative[0] * up[0] + relative[1] * up[1] + relative[2] * up[2]) / halfHeight,
+        ],
+        depth,
+      };
+    };
+    const anchorProjection = projectLocal([0, 0, 0]);
+    if (!anchorProjection) throw new Error("avatar origin is behind the capture camera");
+    const anchor = anchorProjection.ndc;
+    const depth = anchorProjection.depth;
+    const captured = captureView.capture({ width, height });
+    const sourceCanvas = new Image(); sourceCanvas.src = captured.dataUrl; await sourceCanvas.decode();
+    const canvas = document.createElement("canvas"); canvas.width = sourceCanvas.width; canvas.height = sourceCanvas.height;
+    const context = canvas.getContext("2d"); context.drawImage(sourceCanvas, 0, 0);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let left = canvas.width, top = canvas.height, right = -1, bottom = -1;
+    for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+      if (pixels[(y * canvas.width + x) * 4 + 3] > 2) { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y); }
+    }
+    const projection = { viewport: { width: canvas.width, height: canvas.height }, alphaBounds: null, subject: null, depth, anchor: { world: [0, 0, 0], ndc: anchor } };
+    if (right < left || bottom < top) throw new Error("avatar is entirely outside the capture frame");
+    const pixelWidth = right - left + 1, pixelHeight = bottom - top + 1;
+    const centerX = (left + right + 1) / 2, centerY = (top + bottom + 1) / 2;
+    projection.alphaBounds = { left, top, right: right + 1, bottom: bottom + 1 };
+    projection.subject = { center: [centerX / canvas.width * 2 - 1, 1 - centerY / canvas.height * 2], size: [pixelWidth / canvas.width * 2, pixelHeight / canvas.height * 2] };
+    const crop = document.createElement("canvas"); crop.width = right - left + 1; crop.height = bottom - top + 1;
+    crop.getContext("2d").putImageData(context.getImageData(left, top, crop.width, crop.height), 0, 0);
+    return { width: crop.width, height: crop.height, transparent: true, dataUrl: crop.toDataURL("image/png"), projection };
+  };
+}
+
+// One geometry/material boundary for frozen models, live editing and captures.
+  function nonEmptyPose(value) {
+    if (typeof value === "string") return value.trim().length > 0;
+    if (Array.isArray(value)) return value.length > 0;
+    return Boolean(value && typeof value === "object" && Object.keys(value).length > 0);
+  }
+  function cframe12(cframe) {
+    const matrix = cframe?.getMatrix?.();
+    if (!Array.isArray(matrix) || matrix.length !== 16 || !matrix.every(Number.isFinite)) throw new Error("avatar root CFrame is unavailable");
+    // getMatrix() is Three's column-major array; return Roblox CFrame.new(x,y,z,R00...R22) order.
+    return [matrix[12], matrix[13], matrix[14], matrix[0], matrix[4], matrix[8], matrix[1], matrix[5], matrix[9], matrix[2], matrix[6], matrix[10]];
+  }
+  async function exportGlb({ pose, preservePose = false } = {}) {
+    if (!window.__buildkitAvatarReady || !renderer?.currentRig) throw new Error("avatar renderer is not ready");
+    if (window.__buildkitAvatarError) throw new Error(window.__buildkitAvatarError);
+    if (!preservePose) {
+      renderer.stopAnimating?.();
+      clearAuthoredJointTransforms({ resumeAnimation: false });
+      for (const motor of currentMotors().motors.values()) motor.setProperty("Transform", new CFrame());
+    }
+    // Anchor every pose to the same neutral rig, not its changing arm/leg bounds.
+    renderer.currentRig.preRender();
+    const neutralRoot = cframe12(renderer.currentRig.FindFirstChild("HumanoidRootPart")?.Prop("CFrame"));
+    const feet = ["LeftFoot", "RightFoot", "Left Leg", "Right Leg"].map(name => renderer.currentRig.FindFirstChild(name)).filter(Boolean);
+    const floor = feet.map(part => {
+      const cf = cframe12(part.Prop("CFrame")), size = part.Prop("Size");
+      return cf[1] - (Math.abs(cf[6]) * size.X + Math.abs(cf[7]) * size.Y + Math.abs(cf[8]) * size.Z) / 2;
+    });
+    const stageAnchor = floor.length ? [neutralRoot[0], Math.min(...floor), neutralRoot[2]] : undefined;
+    if (nonEmptyPose(pose)) {
+      if (typeof pose === "string") { await playAnimation(pose.trim()); renderer.stopAnimating?.(); }
+      else {
+        const result = applyAuthoredJointTransforms(pose, { pauseAnimation: true });
+        if (result.rejected.length) throw new Error(result.rejected.map((entry) => `${entry.name}: ${entry.reason}`).join("; "));
+      }
+    }
+    // Pausing the animation timer also pauses its rig traversal. Apply the authored
+    // Motor6D transforms to body-part CFrames before exporting the frozen mesh.
+    renderer.currentRig.preRender();
+    RBXRenderer.addInstance(renderer.currentRig, renderer.auth, renderer.renderScene);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    RBXRenderer.renderScene(RBXRenderer.firstScene);
+    const rootPart = renderer.currentRig.FindFirstChild?.("HumanoidRootPart");
+    const rootCFrame = cframe12(rootPart?.Prop?.("CFrame"));
+    const result = await exportAvatarStageModel({ RBXRenderer, renderer });
+    if (!(result instanceof ArrayBuffer) || result.byteLength === 0) throw new Error("avatar GLB export returned no buffer");
+    const motors = currentMotors().motors;
+    const joints = listAuthoredJoints().map(joint => {
+      const motor = motors.get(joint.name);
+      return { ...joint, transform: cframe12(motor.Prop("Transform")), basis: cframe12(motor.Prop("Part0").Prop("CFrame").multiply(motor.Prop("C0"))) };
+    });
+    return { buffer: result, rootCFrame, joints, stageAnchor, outfit: currentOutfitPayload() };
+  }
+  window.__buildkitAvatarExportModel = exportGlb;
+
+async function createLiveModel(options, existingModel) {
+  const rig = renderer?.currentRig;
+  const model = existingModel || await parseAvatarModel(await exportGlb(options));
+  if (rig !== renderer.currentRig) throw new Error("Avatar changed while preparing the model");
+  const sources = avatarMeshSources({ RBXRenderer, renderer });
+  let disposed = false;
+  let sync;
+  try { sync = bindLiveAvatarModel(model.object, sources); }
+  catch (error) { disposeAvatarModel(model.object); throw error; }
+  model.object.traverse(node => { if (node.isMesh) node.castShadow = node.receiveShadow = true; });
+  return {
+    ...model,
+    setPose(poses, { space = "avatar" } = {}) {
+      if (disposed || renderer.currentRig !== rig) throw new Error("Avatar model is no longer active");
+      // Validate before converting too: NaN and malformed vectors must not reach Three.
+      const entries = authoredEntries(poses);
+      for (const [, pose] of entries) authoredCFrame(pose);
+      const converted = space === "studio" ? { poses: Object.fromEntries(entries.map(([name, pose]) => [name, invertAvatarPose(pose)])) } : poses;
+      const result = applyAuthoredJointTransforms(converted);
+      if (result.rejected.length) throw new Error(result.rejected.map(entry => `${entry.name}: ${entry.reason}`).join("; "));
+      this.update();
+    },
+    getJointPose(name, { space = "avatar" } = {}) {
+      const { motors, byPart } = currentMotors(), motor = motors.get(name) || byPart.get(name);
+      if (!motor) return null;
+      const matrix = avatarMatrix(cframe12(motor.Prop("Transform")));
+      if (space === "studio") matrix.invert();
+      const rotation = new THREE.Euler().setFromRotationMatrix(matrix, "XYZ");
+      return { position: new THREE.Vector3().setFromMatrixPosition(matrix).toArray(), rotation: [rotation.x, rotation.y, rotation.z] };
+    },
+    update() {
+      if (disposed || renderer.currentRig !== rig) return;
+      rig.preRender(); RBXRenderer.addInstance(rig, renderer.auth, renderer.renderScene);
+      RBXRenderer.firstScene.scene.updateMatrixWorld(true); sync();
+    },
+    dispose() { if (!disposed) { disposed = true; disposeAvatarModel(model.object); } },
+  };
+}
+window.__buildkitAvatarCreateModel = createLiveModel;
+let avatarDisposed = false;
+window.__buildkitAvatarDispose = () => {
+  if (avatarDisposed) return; avatarDisposed = true;
+  modelGeneration++; clearInterval(poll); renderer?.stopAnimating();
+  visibleModel?.dispose(); visibleModel = null; navigation?.dispose(); view?.dispose();
+  renderer?.destroy(); RBXRenderer.firstScene?.destroy(); RBXRenderer.renderer?.dispose();
+};
+addEventListener("pagehide", event => { if (!event.persisted) window.__buildkitAvatarDispose(); });

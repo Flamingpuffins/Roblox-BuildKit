@@ -15,12 +15,15 @@ vi.mock("node:child_process", () => {
   };
 });
 vi.mock("node:fs/promises", () => ({
+  mkdir: vi.fn(async () => {}),
   readFile: vi.fn(async () => Buffer.from("fake-png-bytes")),
   unlink: vi.fn(async () => {}),
 }));
 
 const { captureWindow } = await import("../src/capture.js");
 const { execFile } = await import("node:child_process");
+const { unlink } = await import("node:fs/promises");
+const { DATA_DIR } = await import("../src/data-paths.js");
 
 const callArgs = () => {
   const calls = (execFile as any).mock.calls;
@@ -36,6 +39,8 @@ describe("captureWindow args", () => {
     expect(args).toContain("-VpH");
     expect(args).toContain("720");
     expect(args).not.toContain("-Place");
+    expect(args[args.indexOf('-Out') + 1]).toContain(DATA_DIR);
+    expect(unlink).not.toHaveBeenCalled();
   });
 
   it("passes the place hint when supplied", async () => {

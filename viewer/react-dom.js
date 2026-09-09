@@ -1,5 +1,6 @@
 // Approximate 2D Roblox host layout. Unsupported classes/properties are reported.
 import { previewImage, previewFont, gradientCss, fitText, gradientImage } from './react-visuals.js';
+import { applyVisualEffects } from './ui-effects-renderer.js';
 const list = value => Array.isArray(value) ? value : [];
 const enumName = value => String(value ?? '').split('.').at(-1);
 const color = (c, opacity=1) => `rgba(${Math.round((c?.R ?? 1)*255)},${Math.round((c?.G ?? 1)*255)},${Math.round((c?.B ?? 1)*255)},${opacity})`;
@@ -34,7 +35,7 @@ function reconcile(parent,incoming){
   }
   while(parent.childNodes.length>incoming.length)parent.lastChild.remove();
 }
-const extraProperties=new Set(['TextEditable','ScrollBarImageTransparency','ScrollBarImageColor3','Modal','LightColor','Ambient','LightDirection']);
+const extraProperties=new Set(['TextEditable','ScrollBarImageTransparency','ScrollBarImageColor3','Modal','LightColor','Ambient','LightDirection','BuildKitUiEffects']);
 const propsSupported = new Set(['Name','Size','Position','AnchorPoint','Visible','ZIndex','LayoutOrder','BackgroundColor3','BackgroundTransparency','BorderSizePixel','BorderColor3','Rotation','ClipsDescendants','Text','TextColor3','TextTransparency','TextSize','TextScaled','TextWrapped','TextXAlignment','TextYAlignment','Font','FontFace','RichText','TextStrokeColor3','TextStrokeTransparency','Image','ImageColor3','ImageTransparency','ScaleType','SliceCenter','SliceScale','ImageRectOffset','ImageRectSize','PlaceholderText','PlaceholderColor3','ClearTextOnFocus','MultiLine','Active','Selectable','AutoButtonColor','AutomaticSize','CanvasSize','AutomaticCanvasSize','ScrollBarThickness','ScrollingDirection','ScrollingEnabled','GroupTransparency','DisplayOrder','Enabled','IgnoreGuiInset','ResetOnSpawn','ZIndexBehavior']);
 
 export async function renderTree(container, tree, emit) {
@@ -179,6 +180,12 @@ export async function renderTree(container, tree, emit) {
       listen(el,'blur',event=>{const field=event.currentTarget;const enterPressed=field.__rbxEnterPressed===true;field.__rbxEnterPressed=false;emit(events['@event:FocusLost'],{Text:field.value,enterPressed});});
     }
     if(events['@change:Text'])listen(el,'input',event=>emit(events['@change:Text'],event.currentTarget.value));
+    if(p.BuildKitUiEffects){
+      const {node:surface,theme}=p.BuildKitUiEffects;
+      const paint=source=>applyVisualEffects(el,surface,theme,()=>source);
+      if(surface.texture?.kind==='image')pendingImages.push(previewImage(surface.texture.image,diagnostics).then(paint).catch(error=>diagnostics.add(error.message)));
+      else paint(null);
+    }
     return el;
   }
   for(const node of list(tree)){const el=build(node);if(el)measure.append(el);}

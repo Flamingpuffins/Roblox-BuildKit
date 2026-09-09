@@ -19,15 +19,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Typecheck
-        run: npx tsc --noEmit
-      - run: npm test
+      - name: Typecheck and build server for integration tests
+        run: npx tsc
       # GitHub's Ubuntu image restricts unprivileged user namespaces via AppArmor, so Chromium
       # aborts with "No usable sandbox!". Re-allow them instead of launching with --no-sandbox,
       # which would drop the sandbox for the pages these suites render.
       - name: Allow Chromium's sandbox on Linux runners
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm test
       - name: React preview browser/server regressions (JSPI)
         run: npm run test:react-browser
         env:

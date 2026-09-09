@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { CONFIG_DIR } from "./config.js";
+import { DATA_DIR } from "./data-paths.js";
 import { writeAtomicFile } from "./atomic-file.js";
 import { guiNode, isUiFontName, THEME_NAMES, THEME_PRESETS, type UiFontName } from "./gui.js";
 import { validateUiImage } from "./ui-images.js";
+import { EFFECT_KEYS, validateNodeEffects, validateEffectReferences, type UiEffects } from "../viewer/ui-effects.js";
 
 export type UiScalar = string | number | boolean;
 
@@ -43,6 +44,7 @@ const CONTAINER_NODE_TYPES = new Set<UiNodeType>(["panel", "list", "grid"]);
 const GRADIENT_NODE_TYPES = new Set<UiNodeType>(["label", "button", "panel", "list", "grid"]);
 const DIMENSION_FIELDS = new Set(["size", "position", "offset", "cellSize"]);
 const NODE_KEYS = new Set([
+  ...EFFECT_KEYS,
   "id", "type", "name", "text", "title", "variant", "font", "size", "anchor", "position", "offset", "fill",
   "align", "padding", "gradient", "manualLayout", "gap", "value", "label", "showValue", "image", "placeholder", "cellSize", "bg",
   "color", "strokeColor", "cornerRadius", "strokeThickness", "transparency", "textSize", "zindex", "visible",
@@ -61,7 +63,7 @@ const THEME_TOKEN_KEYS = {
   effects: new Set(Object.keys(THEME_PRESETS.noir.effects)),
 } as const;
 const CONNECTION_KEYS = new Set(["id", "fromPanelId", "toPanelId", "triggerNodeId", "hideStartingPanel"]);
-const POSITIONING_KEYS = new Set(["panelIds"]);
+const POSITIONING_KEYS = new Set(["panelIds", "imports"]);
 const PANEL_VISIBILITY_KEY_PREFIX = "__ui_panel_visible_";
 const ASSET_ID_RE = /^(?:rbxassetid:\/\/)?[1-9]\d{0,19}$/;
 const RESERVED_DOCUMENT_IDS = new Set(["con", "prn", "aux", "nul", ...Array.from({ length: 9 }, (_, index) => `com${index + 1}`), ...Array.from({ length: 9 }, (_, index) => `lpt${index + 1}`)]);
@@ -76,7 +78,7 @@ export type UiTheme = {
   effects?: Partial<Record<"gradient" | "gradientRotation", number>> & { shadow?: boolean };
 };
 
-export type UiNode = {
+export type UiNode = UiEffects & {
   id: string;
   type: UiNodeType;
   name?: string;
@@ -138,6 +140,7 @@ export type UiConnection = {
 
 export type UiPositioning = {
   panelIds: string[];
+  imports?: { id: string; name: string; rootId: string }[];
 };
 
 export type UiBinding = {
@@ -364,7 +367,11 @@ function validateTheme(value: unknown): string | UiTheme {
         }) as UiRgb;
       } else if (group === "font") {
         if (key.endsWith("Size")) output[key] = finiteNumber(token, `theme.${group}.${key}`, 1, 200);
-        else output[key] = requiredString(token, `theme.${group}.${key}`, UI_WORKBENCH_LIMITS.maxThemeStringLength);
+        else {
+          const font = requiredString(token, `theme.${group}.${key}`, UI_WORKBENCH_LIMITS.maxThemeStringLength);
+          if (!isUiFontName(font)) throw new Error(`theme.${group}.${key} must be a supported font`);
+          output[key] = font;
+        }
       } else if (group === "shape") {
         output[key] = key === "strokeTransparency"
           ? finiteNumber(token, `theme.${group}.${key}`, 0, 1)
@@ -471,6 +478,7 @@ function validateImageReferenceSyntax(value: unknown, field: string): void {
 }
 
 function validateNodeStyles(node: Record<string, unknown>, field: string): void {
+  validateNodeEffects(node, field);
   if (Object.hasOwn(node, "bg")) validateRgb(node.bg, `${field}.bg`);
   if (Object.hasOwn(node, "color")) validateRgb(node.color, `${field}.color`);
   if (Object.hasOwn(node, "strokeColor")) validateRgb(node.strokeColor, `${field}.strokeColor`);
@@ -789,7 +797,21 @@ function validatePositioning(value: unknown, nodes: Map<string, UiNode>): UiPosi
     if (nodes.get(id)?.type !== "panel") throw new Error(`positioning panel id is not an existing panel: ${id}`);
     return id;
   });
-  return { panelIds };
+  const imports = value.imports;
+  if (imports === undefined) return { panelIds };
+  if (!Array.isArray(imports) || imports.length > UI_WORKBENCH_LIMITS.maxPositioningPanels) throw new Error("positioning.imports must be a bounded array");
+  const importedIds = new Set<string>(), rootIds = new Set<string>();
+  const parsed = imports.map((entry, index) => {
+    if (!isPlainRecord(entry)) throw new Error("positioning import must be an object");
+    exactKeys(entry, new Set(["id", "name", "rootId"]), "positioning import");
+    const id = validateNodeId(entry.id, `positioning.imports[${index}].id`);
+    const rootId = validateNodeId(entry.rootId, `positioning.imports[${index}].rootId`);
+    if (importedIds.has(id) || rootIds.has(rootId)) throw new Error("duplicate positioning import");
+    if (nodes.get(rootId)?.type !== "panel") throw new Error("positioning import root must be an existing panel");
+    importedIds.add(id);rootIds.add(rootId);
+    return { id, rootId, name: requiredString(entry.name, "positioning import name", UI_WORKBENCH_LIMITS.maxNameLength) };
+  });
+  return { panelIds, imports: parsed };
 }
 
 function isFullscreenStructuralPanel(node: UiNode): boolean {
@@ -1100,6 +1122,7 @@ function validateDocumentValue(value: unknown): { document: UiDocument; previewS
   const { nodes, parents } = collectNodeRelations(root);
   const images = validateImages(decoded.images);
   const imageIds = new Set(images.map((image) => image.id));
+  validateEffectReferences(root, initialState, imageIds);
   for (const node of nodes.values()) {
     if (node.image?.startsWith("image:")) {
       const imageId = node.image.slice("image:".length);
@@ -1255,7 +1278,7 @@ function createUiHistory() {
   return { record, reset, targetOffset, targetIndex, select, snapshot };
 }
 
-export function createUiWorkbench(directory = path.join(CONFIG_DIR, UI_WORKBENCH_DIRECTORY)): UiWorkbench {
+export function createUiWorkbench(directory = path.join(DATA_DIR, UI_WORKBENCH_DIRECTORY)): UiWorkbench {
   const resolvedDirectory = path.resolve(directory);
   let revision = 0;
   let document: UiDocument | null = null;

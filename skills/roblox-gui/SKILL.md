@@ -5,6 +5,12 @@ description: "Use when building, animating, or debugging Roblox GUI elements inc
 
 # Roblox GUI Reference
 
+For current BuildKit document authoring, shared libraries, Connections, and
+Positioning, read [references/workbench.md](references/workbench.md). For shapes,
+textures, masking, and motion, also read [references/effects.md](references/effects.md).
+These are the supported Workbench contracts; native Luau examples below do not
+imply that every Roblox property can be placed in a declarative node.
+
 ## BuildKit UI Workbench first
 
 For BuildKit screen UI, discover and enable `rbx_ui` using `rbx_list_tools` and

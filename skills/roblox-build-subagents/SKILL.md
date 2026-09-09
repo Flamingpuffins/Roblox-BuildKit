@@ -39,6 +39,31 @@ coordinator may port to Studio.
 The first `rbx_stage_render` call lazily starts the shared headless browser and creates one
 page for that session. No visible browser or Studio window is required.
 
+### Renderer isolation and shared writes
+
+- Reuse the shared viewport and character-loading code. Each page owns its scene,
+  camera, controls, WebGL renderer, and render loop; do not create a worker-specific
+  renderer implementation or pass live meshes/GPU resources between workers.
+- The built-in headless service uses separate pages in one browser context, not a
+  private context per worker. Session IDs isolate Stage state, not cookies,
+  localStorage, saved outfits, libraries, or files. Workers must not change shared
+  browser settings or authentication. If separately authorized custom browser work
+  needs private storage, use a worker-owned browser context and explicit inputs;
+  context isolation still does not isolate backend writes.
+- Assign each worker a unique preset-name prefix and, when saving local artifacts,
+  a unique output directory. Do not overwrite another worker's or the user's saved
+  scenes, outfits, presets, or captures. Return exact artifact paths for integration.
+- Only the coordinator publishes combined/shared results and performs authorized
+  Studio writes. A separate renderer is not a lock on the library or Studio.
+- Keep one render request in flight per session. Bound simultaneous renders below
+  the service's page limit according to available GPU/CPU memory; worker count is
+  not a guarantee of render capacity. On resource pressure, reduce concurrency or
+  resolution rather than spawning more browsers. Wait for an active same-session
+  capture to finish before retrying; never clear or rebuild that session mid-capture.
+- Close only worker-owned custom pages/contexts when finished. Let the built-in
+  service manage its shared browser and idle pages; never shut down the shared
+  backend or the user's browser to clean up a worker.
+
 After the coordinator has prepared session `map-roads`, the worker loop is:
 
 1. `rbx_stage_clear({session:"map-roads"})`
@@ -101,6 +126,9 @@ You own headless Stage session SESSION_ID and map region/asset BRIEF.
 Follow the supplied coordinate, boundary, palette, naming, and part-budget contract.
 Never omit SESSION_ID from an rbx_stage_* call. Never touch Studio, Mirror, the default
 Stage, generator files, or rbx_stage_commit.
+Use only your assigned preset prefix and output directory. Do not modify shared
+browser settings, authentication, saved outfits, or another worker's artifacts.
+Keep one capture in flight for SESSION_ID and respect the coordinator's render budget.
 
 Clear SESSION_ID, build the full candidate with kind:"prop" ops, check detailed status,
 and render it from the required angles. Inspect the actual images and iterate until every

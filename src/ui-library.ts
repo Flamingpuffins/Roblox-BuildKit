@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import { writeAtomicFile } from "./atomic-file.js";
 import { validateUiImage } from "./ui-images.js";
 import {
@@ -35,12 +36,23 @@ const RESERVED_IDS = new Set([
 export type UiLibraryBucket = "my" | "ai" | "recent";
 
 export type UiLibraryItem = {
+  type?: "hud" | "react";
   id: string;
   name: string;
   bucket: UiLibraryBucket;
   category: string;
   updatedAt?: string;
 };
+
+const reactStorySchema = z.object({
+  format: z.literal("buildkit-react-story"),
+  id: z.string().transform(validateUiLibraryId),
+  name: z.string().transform(validateUiLibraryName),
+  root: z.string().max(4096).refine(value => path.isAbsolute(value) && !/[\u0000-\u001f]/.test(value), "Choose an absolute workspace path"),
+  story: z.string().max(1024).refine(value => /^(ReplicatedStorage|StarterPlayerScripts|StarterGui|ReplicatedFirst)\//.test(value) && value.endsWith(".story") && !value.split("/").some(part => !part || part === ".." || part === ".") && !/[\\\u0000-\u001f]/.test(value), "Choose a valid story module"),
+  controls: z.record(z.string().max(100), z.union([z.string().max(4096), z.number().finite(), z.boolean()])).default({}),
+}).strict();
+export type UiLibraryReactStory = z.infer<typeof reactStorySchema>;
 
 export type UiLibraryFilters = {
   bucket?: UiLibraryBucket;
@@ -336,6 +348,7 @@ function rejectAiIdCollision(id: string, documentId: string, existing?: StoredEn
 
 function publicItem(entry: StoredEntry): UiLibraryItem {
   return {
+    type: entry.type ?? "hud",
     id: entry.id,
     name: entry.name,
     bucket: entry.bucket,
@@ -531,9 +544,12 @@ export class UiLibraryStore {
     legacy = false,
   ): Promise<void> {
     try {
-      const document = await this.readDocument(filePath);
+      const raw = await readJson(filePath, UI_WORKBENCH_LIMITS.maxBundleBytes);
+      const isReact = record(raw)?.format === "buildkit-react-story";
+      const document = isReact ? reactStorySchema.parse(raw) : validateBundle(raw);
       if (legacy && document.id !== id) return;
       const item: StoredEntry = {
+        ...(isReact ? { type: "react" as const } : {}),
         id,
         name: document.name,
         bucket,
@@ -708,7 +724,7 @@ export class UiLibraryStore {
     });
   }
 
-  private async writeBundle(entry: StoredEntry, document: UiDocumentExport): Promise<void> {
+  private async writeBundle(entry: StoredEntry, document: UiDocumentExport | UiLibraryReactStory): Promise<void> {
     const target = entry.legacy
       ? safeChild(this.workbenchDirectory, entry.file)
       : safeEntryFile(this.directory, entry.bucket, entry.id);
@@ -749,6 +765,7 @@ export class UiLibraryStore {
       await this.ensureLoaded();
       const id = bucket === "my" ? document.id : aiId(document.id);
       const previous = this.entries.get(entryKey(bucket, id));
+      if (previous?.type === "react") throw new Error("Library id belongs to a React story; choose another HUD id");
       if (bucket === "ai") rejectAiIdCollision(id, document.id, previous);
       const resolvedCategory = category ?? previous?.category ?? "";
       if (resolvedCategory !== "" && !this.categories.includes(resolvedCategory)) throw new Error(`UI library category does not exist: ${resolvedCategory}`);
@@ -817,6 +834,7 @@ export class UiLibraryStore {
       if (matches.length === 0) throw new Error(`UI library item not found: ${id}`);
       if (matches.length > 1) throw new Error(`UI library id is ambiguous; pass bucket: ${id}`);
       const entry = matches[0];
+      if (entry.type === "react") throw new Error("React stories open in React Stories, not the Connections document editor");
       const filePath = this.entryFile(entry);
       const document = await this.readDocument(filePath);
       if (entry.legacy && document.id !== entry.id) throw new Error(`UI document id does not match filename: ${entry.id}`);
@@ -826,6 +844,38 @@ export class UiLibraryStore {
 
   async drain(): Promise<void> {
     await this.operationTail.catch(() => {});
+  }
+
+  async saveReact(value: { root: string; story: string; controls?: Record<string, string | number | boolean>; name?: string; bucket?: "my" | "ai"; category?: string }): Promise<UiLibraryItem> {
+    const id = "react-" + createHash("sha256").update(JSON.stringify([value.root, value.story])).digest("hex");
+    const story = reactStorySchema.parse({ format: "buildkit-react-story", id, name: value.name || value.story.split("/").at(-1), root: value.root, story: value.story, controls: value.controls ?? {} });
+    const bucket = validateUiLibraryBucket(value.bucket ?? "my");
+    if (bucket === "recent") throw new Error("recent UI library entries are immutable");
+    return this.queue(async () => {
+      await this.ensureLoaded();
+      const category = validateUiLibraryCategory(value.category ?? this.entries.get(entryKey(bucket, id))?.category ?? "");
+      const previous = this.entries.get(entryKey(bucket, id));
+      if (previous && previous.type !== "react") throw new Error("Library id belongs to a HUD document");
+      if (category && !this.categories.includes(category)) throw new Error(`UI library category does not exist: ${category}`);
+      const entry: StoredEntry = { id, name: story.name, type: "react", bucket, category, documentId: id, file: fileName(id), updatedAt: new Date().toISOString() };
+      const candidate = new Map(this.entries);
+      candidate.set(entryKey(bucket, id), entry);
+      const encoded = this.encodeIndex(candidate);
+      await this.writeBundle(entry, story);
+      await writeAtomicFile(safeChild(this.directory, INDEX_FILE), encoded, { mode: 0o600 });
+      this.entries = candidate;
+      return publicItem(entry);
+    });
+  }
+
+  async loadReact(value: unknown, bucketValue: unknown = "my"): Promise<UiLibraryReactStory> {
+    const id = validateUiLibraryId(value), bucket = validateUiLibraryBucket(bucketValue);
+    return this.queue(async () => {
+      await this.discoverUnlocked();
+      const entry = this.entries.get(entryKey(bucket, id));
+      if (!entry || entry.type !== "react") throw new Error("React story library item not found");
+      return reactStorySchema.parse(await readJson(this.entryFile(entry), UI_WORKBENCH_LIMITS.maxBundleBytes));
+    });
   }
 }
 

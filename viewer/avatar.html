@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BuildKit Avatar Builder</title>
   <link rel="icon" href="data:,">
+  <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"}}</script>
   <link rel="stylesheet" href="./panel-layout.css" />
   <link rel="stylesheet" href="./toolbar.css" />
   <style>
@@ -56,7 +57,7 @@
     code { font-family:var(--mono); color:var(--ink-3); }
 
     /* The floating toolbar Stage uses, with the status line inside it rather than a separate strip. */
-    #toolbar { position:fixed; top:var(--s2); left:var(--s2); right:var(--s2); min-height:30px; display:flex; flex-wrap:wrap; align-items:center; align-content:center; gap:var(--s1); padding:var(--s1) var(--s2); color:var(--ink-2); background:var(--chrome); border:1px solid var(--seam); border-radius:var(--r-md); z-index:25; }
+    #toolbar { position:fixed; color:var(--ink-2); }
     #status { flex:1 1 180px; min-width:120px; color:var(--ink-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     #status.warn { color:var(--warn); }
     /* The one filled control, like Stage's Port to Roblox: this is what crosses into the place. */
@@ -120,7 +121,7 @@
   <script src="./avatar/vendor/draco_decoder.js"></script>
 </head>
 <body>
-  <div id="toolbar" aria-label="Avatar builder toolbar">
+  <header id="toolbar" aria-label="Avatar builder toolbar">
     <div class="brand-lockup"><span class="eyebrow">BUILDKIT / AVATAR</span><strong id="mode-current" class="toolbar-title">Avatar</strong></div>
     <nav class="mode-actions" aria-label="Workbench navigation">
       <details id="builder-menu" class="toolbar-menu">
@@ -151,8 +152,9 @@
       <button id="play" title="Play or pause the animation" aria-pressed="true">Pause</button>
       <button id="stop" title="Stop the animation and stand still">Stop</button>
     </div>
+    <button id="send-stage" title="Open this dressed avatar as editable geometry in Stage">Send to Stage</button>
     <button id="insert" title="Create this character in the connected Studio place">Insert into Studio</button>
-  </div>
+  </header>
 
   <div id="viewport"></div>
 

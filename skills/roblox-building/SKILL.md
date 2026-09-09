@@ -5,7 +5,17 @@ description: "Use when building or improving Roblox structures, models, environm
 
 # Roblox Building
 
+For guarded Stage edits, stable IDs, connections, and current QA/commit boundaries,
+read [references/stage-editing.md](references/stage-editing.md) before changing
+existing staged geometry. The live schema wins over historical examples below.
+
+For hero props, furnished interiors, or reference-quality generation, also read
+[references/quality-validation.md](references/quality-validation.md): semantic
+detail, warning-led iteration, primitive guards, and exact native readback.
+
 ## BuildKit-first scope and design
+
+**Map verification override:** use only Mirror mode plus current renderer/snapshot geometry and property readback for gaps, supports, placement, orientation, overlaps, and route clearances. Use images to locate issues and measurements to substantiate them. Read [buildkit-mirror](../buildkit-mirror/SKILL.md) for explicit camera position/lookAt/FOV and automatic framing. Do not grade in-game visual quality from browser shading or alter correct materials/lighting to compensate for it. Do not use Studio screenshots or require Play as map spatial-verification gates; native appearance/runtime tests need a separate user request. This overrides broader capture/playtest suggestions below.
 
 - Inspect the selected place, existing models, generators, and library before making a new kit. Reuse its scale, palette, naming, and modular pieces when they fit the brief.
 - Establish the target root, origin, footprint, player routes, and visual references before geometry. Derive repeated positions from dimensions and spacing rather than unrelated coordinates.
@@ -34,7 +44,7 @@ Custom MCP + Studio plugin. Server lives in the repo checkout; plugin output tar
 run `npm run build` (compiles `dist/` and regenerates the `.rbxmx`; it installs a copy when the
 local Plugins folder exists) and restart Studio.
 
-**Tool preference:** use BuildKit for staged building and inspection. Prefer `rbx_stage_render` during iteration: it is background-safe and does not touch Studio. Agent processes sharing a viewer port share Stage state; use explicit session IDs for workers. Use official Studio capture for final engine-specific checks and official play tools for runtime verification.
+**Tool preference:** use BuildKit for staged building and inspection. Prefer `rbx_stage_render` during construction iteration; use Mirror plus data for committed-map verification. Agent processes sharing a viewer port share Stage state; use explicit session IDs for workers. Official capture/play tools are for separately requested engine-specific/runtime tests, not the map spatial gate.
 
 | Tool | Use |
 |------|-----|
@@ -182,7 +192,14 @@ It saves its result to the library; the user explicitly ports chosen winners lat
 
 `index.html` now just redirects to `stage.html?mirror=1` — one page, two modes.
 
-**Stage editor extras:** `▶ Build` replays the build in construction order with a scrubber and an `auto` toggle (replays on every stage-sync) — the fastest way to see *where* a generator goes wrong rather than just that it did. Explorer has a search box (filters, auto-expands, keeps ancestors for context) and collapsible groups whose state survives re-render. `Ctrl+C`/`Ctrl+V`/`Ctrl+D` copy/paste/duplicate an op — or a single primitive inside a prop, which becomes a prop of its own. CSG (`csg:true` + per-part `op`) survives the round-trip.
+For existing-place inspection, pair `rbx_map` with `rbx_mirror_render`: the latter
+returns fresh Studio snapshot images, while `rbx_stage_render` shows only staged
+construction and `rbx_scene_dump` returns a viewer-refresh confirmation. Check
+coverage and scope, including terrain/asset limitations. Do not certify in-game
+material/lighting quality from Mirror images. See the packaged `buildkit-mirror`
+skill for the dedicated inspection workflow.
+
+**Stage editor extras:** `▶ Build` replays construction order with a scrubber and an `auto` toggle. Routine transforms and matching save acknowledgements preserve meshes without restarting replay; changed props are rebuilt only when needed. Explorer has a search box (filters, auto-expands, keeps ancestors for context) and collapsible groups whose state survives re-render. `Ctrl+C`/`Ctrl+V`/`Ctrl+D` copy/paste/duplicate an op — or a single primitive inside a prop, which becomes a prop of its own. CSG (`csg:true` + per-part `op`) survives the round-trip.
 
 **Mirror is read-only in the UI.** It exposes the Studio hierarchy in Explorer, but no Properties, Library, History, or transform gizmos. Localhost viewer POST routes can still mutate Studio, so this is not an authorization boundary; use Studio or `rbx_apply` for edits.
 

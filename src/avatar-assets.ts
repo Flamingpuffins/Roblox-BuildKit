@@ -49,12 +49,14 @@ export class AvatarAssets {
   private active = 0;
   private waiting: (() => void)[] = [];
   private cookie: string | null = null;
+  private identity = 0;
   constructor(private fetcher: typeof fetch = fetch) {}
 
   // Signing in or out changes which assets are available, so drop what the old identity cached.
   setCookie(cookie: string | null) {
     if (cookie === this.cookie) return;
     this.cookie = cookie;
+    this.identity++;
     this.cache.clear();
     this.cacheBytes = 0;
   }
@@ -63,19 +65,25 @@ export class AvatarAssets {
     return this.cookie !== null;
   }
 
-  async get(input: string, format = ""): Promise<Asset> {
+  async get(input: string, format = "", localOnly = false): Promise<Asset> {
     const url = avatarAssetUrl(input);
     if (!FORMATS.has(format)) throw new Error("Unsupported avatar asset format");
-    const key = `${url.href}|${format}`;
+    const identity = this.identity;
+    const key = `${identity}|${url.href}|${format}`;
     const cached = this.cache.get(key);
+    if (localOnly) {
+      if (cached) return cached;
+      throw new Error("Avatar asset is not cached locally; using Studio part geometry (downloads disabled)");
+    }
     if (cached && cached.expires > Date.now()) return cached;
     const pending = this.pending.get(key);
     if (pending) return pending;
     if (this.pending.size >= 128) throw new Error("Too many avatar asset requests");
-    const request = this.load(url, format);
+    const request = this.load(url, format, identity, this.cookie);
     this.pending.set(key, request);
     try {
       const result = await request;
+      if (identity !== this.identity) throw new Error("Avatar identity changed; retry the asset request");
       if (cached) { this.cache.delete(key); this.cacheBytes -= cached.bytes.length; }
       while (this.cacheBytes + result.bytes.length > CACHE_BYTES && this.cache.size) {
         const first = this.cache.keys().next().value!;
@@ -86,18 +94,19 @@ export class AvatarAssets {
     } finally { this.pending.delete(key); }
   }
 
-  private async load(initial: URL, format: string): Promise<Asset> {
+  private async load(initial: URL, format: string, identity: number, cookie: string | null): Promise<Asset> {
     if (this.active >= 8) await new Promise<void>((resolve) => this.waiting.push(resolve));
     else this.active++;
     try {
       let url = initial;
       const signal = AbortSignal.timeout(30_000);
       for (let redirect = 0; redirect < 4; redirect++) {
+        if (identity !== this.identity) throw new Error("Avatar identity changed; retry the asset request");
         const authenticated = url.hostname === "assetdelivery.roblox.com";
         const response = await this.fetcher(url.href, {
           headers: {
             ...(format && authenticated ? { "Roblox-AssetFormat": format } : {}),
-            ...(authenticated && this.cookie ? { cookie: `.ROBLOSECURITY=${this.cookie}` } : {}),
+            ...(authenticated && cookie ? { cookie: `.ROBLOSECURITY=${cookie}` } : {}),
           },
           credentials: "omit", redirect: "manual", signal,
         });

@@ -22,10 +22,18 @@ const MODULES = [
 	["70-prop-presets.luau", "PropPresets"],
 	["80-builders.luau", "Builders"],
 	["90-gui.luau", "Gui"],
+	["92-ui-effects.luau", "UiEffects"],
 	["100-handlers.luau", "Handlers"],
 	["105-stage-commit.luau", "StageCommit"],
 	["110-poll.luau", "Poll"],
+	["112-terrain-stream.luau", "TerrainStream"],
 	["120-toolbar.luau", "Toolbar"],
+	["130-telemetry.luau", "Telemetry"],
+	["135-animation.luau", "Animation"],
+	["140-vfx.luau", "Vfx"],
+	["../../viewer/vfx-runtime.luau", "VfxRuntime"],
+	["145-mesh-import.luau", "MeshImport"],
+	["150-avatar-preview.luau", "AvatarPreview"],
 ];
 
 const entrySource = `--!nocheck
@@ -40,10 +48,15 @@ require(Modules.Quality)
 require(Modules.FxParts)
 require(Modules.PropRegen)
 require(Modules.PropPresets)
+require(Modules.MeshImport)
 require(Modules.Builders)
 require(Modules.Gui)
 require(Modules.StageCommit)
+require(Modules.AvatarPreview)
 require(Modules.Handlers)
+require(Modules.Telemetry)
+require(Modules.Handlers).handlers.animation_apply = require(Modules.Animation).apply
+require(Modules.Vfx)
 require(Modules.Poll)
 require(Modules.Toolbar)
 `;
@@ -88,7 +101,9 @@ console.error(`[gen-rbxmx] wrote ${out} (${sources.length} ModuleScripts)`);
 // stale copy loaded in Studio. Skip silently if the folder doesn't exist.
 const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
 const pluginsDir = path.join(localAppData, "Roblox", "Plugins");
-if (existsSync(pluginsDir)) {
+if (process.argv.includes("--no-install")) {
+	console.error("[gen-rbxmx] installation skipped (--no-install)");
+} else if (existsSync(pluginsDir)) {
 	const installed = path.join(pluginsDir, "BuildKitPlugin.rbxmx");
 	copyFileSync(out, installed);
 	console.error(`[gen-rbxmx] installed -> ${installed} (restart Studio to load)`);

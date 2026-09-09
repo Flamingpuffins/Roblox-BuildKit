@@ -3,8 +3,9 @@
 // viewport camera, so grabbing the actual window gives us exactly that view.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, unlink } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { DATA_DIR } from "./data-paths.js";
 import path from "node:path";
 
 const pexec = promisify(execFile);
@@ -20,7 +21,10 @@ export async function captureWindow(
   viewport?: [number, number],
   placeHint?: string
 ): Promise<string> {
-  const out = path.join(os.tmpdir(), `rbxcap_${process.pid}_${Date.now()}.png`);
+  const directory = path.join(DATA_DIR, "captures");
+  await mkdir(directory, { recursive: true });
+  const out = path.join(directory, `studio-${randomUUID()}.png`);
+  let completed = false;
   try {
     const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Out", out];
     if (viewport && viewport[0] > 0 && viewport[1] > 0) {
@@ -32,8 +36,9 @@ export async function captureWindow(
     const { stderr } = await pexec("powershell.exe", args, { timeout: 20_000, windowsHide: true });
     if (stderr && stderr.trim()) console.error("[buildkit] capture stderr:", stderr.trim());
     const buf = await readFile(out);
+    completed = true;
     return buf.toString("base64");
   } finally {
-    unlink(out).catch(() => {});
+    if (!completed) await unlink(out).catch(() => {});
   }
 }

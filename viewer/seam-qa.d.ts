@@ -1,4 +1,6 @@
 export type SeamRef = {opIndex:number;partIndex:number};
+export function scanStageCollisions(ops:unknown[],options?:Record<string,unknown>):any;
+export function scanMirrorCollisions(dump:unknown,options?:Record<string,unknown>):any;
 export function rotateStageVector(vector:number[],rotation?:number[]):number[];
 export function stageWorldPoint(center:number[],rotation:number[],localPoint:number[]):number[];
 export function compareStageGeometry(ops:readonly {action:string;args:Record<string,unknown>}[],dump:{parts?:unknown;coverage?:unknown;truncated?:boolean},tolerance?:number):{clean:boolean;coverage:string;checked:number;unchecked:number;issues:unknown[];extraParts:unknown[];scope:string};

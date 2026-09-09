@@ -13,6 +13,7 @@
     "setup": "node scripts/setup-mcp.mjs",
     "start": "node dist/index.js",
     "test": "vitest run",
+    "render:video": "tsc && node scripts/render-video.mjs",
     "test:react-browser": "tsc && node scripts/test-react-browser.mjs && node scripts/test-react-server.mjs",
     "test:watch": "vitest"
   },

@@ -60,6 +60,7 @@ export class Bridge {
   private lifecycle = 0;
   private stopping = false;
   private mirrorHandler?: MirrorHandler;
+  private telemetryHandler?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>;
   // Settings from the website settings UI (Open Cloud key, Creator ID, ComfyUI URL,
   // Hunyuan endpoint, bridge token, flags). Seeded from the user-local config file at
   // startup so tools (mesh upload / ComfyUI) can read them; never written to a place.
@@ -302,6 +303,10 @@ export class Bridge {
     this.mirrorHandler = handler;
   }
 
+  setTelemetryHandler(handler: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>) {
+    this.telemetryHandler = handler;
+  }
+
   // Queue a command for the plugin and resolve when /result arrives. ctx picks
   // which poller serves it: "edit" (default, the Studio plugin) or "runtime"
   // (the in-game harness, only alive during Play). In client mode this forwards
@@ -471,6 +476,12 @@ export class Bridge {
       return;
     }
     const url = req.url || "";
+    if (req.method === "POST" && url === "/telemetry/ingest") {
+      if (this.rejectBrowser(req, res) || !this.requireToken(req, res) || !this.requireJson(req, res)) return;
+      if (!this.telemetryHandler) { res.writeHead(503); res.end("telemetry unavailable"); return; }
+      void this.telemetryHandler(req, res).catch(() => { if (!res.writableEnded) { res.writeHead(500); res.end("telemetry failed"); } });
+      return;
+    }
     if (req.method === "GET" && url.startsWith("/poll")) {
       if (this.rejectBrowser(req, res)) return; // block cross-origin browser theft of plugin commands
       if (!this.requireToken(req, res)) return; // token required if configured

@@ -46,7 +46,19 @@ local RUNTIME_SOURCE = require(script.Parent.Core).RUNTIME_SOURCE
 local HttpService = require(script.Parent.Core).HttpService
 local StageCommit = require(script.Parent.StageCommit)
 local FxParts = require(script.Parent.FxParts)
+local MeshImport = require(script.Parent.MeshImport)
+local Detail = require(script.Parent.Detail)
+local AvatarPreview = require(script.Parent.AvatarPreview)
+local UiEffects = require(script.Parent.UiEffects)
 --#endregion
+
+local insertAvatar
+local function optionalTarget(target, fallback)
+	if target == nil then return fallback end
+	local inst = findInst(target)
+	if not inst then error("target not found: " .. tostring(target)) end
+	return inst
+end
 
 local VIEW_DIRS = {
 	front = Vector3.new(0, 0.15, 1),
@@ -1358,7 +1370,7 @@ local function p4BulkTargets(args, label)
 			for _, inst in ipairs(root:GetDescendants()) do table.insert(candidates, inst) end
 		end
 		for _, inst in ipairs(candidates) do
-			local ok = (root == workspace or inst == root or inst:IsDescendantOf(root))
+			local ok = (inst == root or inst:IsDescendantOf(root))
 			if ok and nameQ then
 				local name = string.lower(inst.Name)
 				ok = sel.exact == true and name == nameQ or sel.exact ~= true and string.find(name, nameQ, 1, true) ~= nil
@@ -2176,8 +2188,7 @@ function handlers.sound(args)
 	local SoundService = game:GetService("SoundService")
 
 	if mode == "list" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		local out = {}
 		for _, d in ipairs(host:GetDescendants()) do
 			if d:IsA("Sound") then
@@ -2189,8 +2200,7 @@ function handlers.sound(args)
 	end
 
 	if mode == "remove" then
-		local host = args.target and findInst(args.target) or SoundService
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, SoundService)
 		return recorded("BuildKit sound remove", function()
 			local removed = 0
 			for _, d in ipairs(host:GetDescendants()) do
@@ -2205,12 +2215,7 @@ function handlers.sound(args)
 
 	if mode ~= "add" then error("sound mode must be add, remove, or list") end
 
-	local parent = SoundService
-	if args.target ~= nil then
-		local inst = findInst(args.target)
-		if not inst then error("target not found: " .. tostring(args.target)) end
-		parent = inst
-	end
+	local parent = optionalTarget(args.target, SoundService)
 	local soundId = soundAssetId(args.soundId, "sound add")
 	return recorded("BuildKit sound", function()
 		local s = Instance.new("Sound")
@@ -2239,8 +2244,7 @@ function handlers.constraint(args)
 	local mode = string.lower(tostring(args.mode or "add"))
 
 	if mode == "list" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		local out = {}
 		for _, d in ipairs(host:GetDescendants()) do
 			if d:IsA("Constraint") or d:IsA("WeldConstraint") or d:IsA("Motor6D") then
@@ -2252,8 +2256,7 @@ function handlers.constraint(args)
 	end
 
 	if mode == "remove" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		return recorded("BuildKit constraint remove", function()
 			local removed = 0
 			for _, d in ipairs(host:GetDescendants()) do
@@ -2420,8 +2423,7 @@ end
 -- it didn't pre-name. Read-only.
 function handlers.find(args)
 	local CS = game:GetService("CollectionService")
-	local root = (args.root and findInst(args.root)) or workspace
-	if not root then error("find root not found: " .. tostring(args.root)) end
+	local root = optionalTarget(args.root, workspace)
 	local limit = math.clamp(tonumber(args.limit) or 50, 1, 500)
 	local nameQ = args.name and string.lower(tostring(args.name)) or nil
 	local exact = args.exact == true
@@ -2431,7 +2433,7 @@ function handlers.find(args)
 	local center, radius
 	if type(args.near) == "table" then
 		local n = args.near
-		if n.target then local ti = findInst(n.target); if ti then center = (bboxOf(ti)) end
+		if n.target then center = (bboxOf(optionalTarget(n.target, workspace)))
 		elseif type(n.point) == "table" and #n.point == 3 then center = Vector3.new(n.point[1], n.point[2], n.point[3]) end
 		radius = tonumber(n.radius) or 50
 	end
@@ -2439,7 +2441,7 @@ function handlers.find(args)
 	local out = {}
 	for _, inst in ipairs(candidates) do
 		local ok = true
-		if args.tag and root ~= workspace and inst ~= root and not inst:IsDescendantOf(root) then ok = false end
+		if args.tag and inst ~= root and not inst:IsDescendantOf(root) then ok = false end
 		if ok and nameQ then
 			local ln = string.lower(inst.Name)
 			ok = exact and (ln == nameQ) or (not exact and string.find(ln, nameQ, 1, true) ~= nil)
@@ -2517,9 +2519,25 @@ end
 function handlers.script(args)
 	local mode = args.mode or "read"
 	local function lineCount(src) return select(2, src:gsub("\n", "\n")) + 1 end
-	if mode == "list" then
-		local root = (args.target and findInst(args.target)) or game
-		if not root then error("script list root not found: " .. tostring(args.target)) end
+	if mode == "snapshot" then
+		local root = optionalTarget(args.target, game)
+		local editor = game:GetService("ScriptEditorService")
+		local out, bytes = {}, 0
+		local instances = root:GetDescendants()
+		if root:IsA("LuaSourceContainer") then table.insert(instances, 1, root) end
+		for _, inst in ipairs(instances) do
+			if inst:IsA("LuaSourceContainer") then
+				local source = editor:GetEditorSource(inst)
+				bytes += #source
+				if #out >= 1000 or bytes > 8 * 1024 * 1024 then error("Script snapshot exceeds 1000 scripts / 8 MiB; choose a narrower root") end
+				local dmPath, node = {}, inst
+				while node and node ~= game do table.insert(dmPath, 1, node.Name); node = node.Parent end
+				out[#out + 1] = { path = inst:GetFullName(), dmPath = dmPath, class = inst.ClassName, source = source }
+			end
+		end
+		return { mode = mode, scripts = out, count = #out, bytes = bytes }
+	elseif mode == "list" then
+		local root = optionalTarget(args.target, game)
 		local out = {}
 		for _, d in ipairs(root:GetDescendants()) do
 			if d:IsA("LuaSourceContainer") then
@@ -2530,8 +2548,7 @@ function handlers.script(args)
 	elseif mode == "find" then
 		local q = tostring(args.query or "")
 		if q == "" then error("script find needs query") end
-		local root = (args.target and findInst(args.target)) or game
-		if not root then error("script find root not found: " .. tostring(args.target)) end
+		local root = optionalTarget(args.target, game)
 		local limit = math.clamp(tonumber(args.limit) or 100, 1, 500)
 		local matches = {}
 		for _, d in ipairs(root:GetDescendants()) do
@@ -2666,7 +2683,7 @@ function handlers.group(args)
 	else
 		local m = findInst(args.target)
 		if not m then error("weld target not found: " .. tostring(args.target)) end
-		local anchor = m.PrimaryPart or (m:IsA("BasePart") and m) or m:FindFirstChildWhichIsA("BasePart", true)
+		local anchor = (m:IsA("Model") and m.PrimaryPart) or (m:IsA("BasePart") and m) or m:FindFirstChildWhichIsA("BasePart", true)
 		if not anchor then error("weld: no BasePart under " .. m:GetFullName()) end
 		local made = 0
 		recorded("BuildKit weld", function()
@@ -2721,13 +2738,16 @@ function handlers.checkpoint(args)
 			error("no checkpoint named " .. tostring(name))
 		end
 		return recorded("BuildKit restore " .. name, function()
-			local cur = cp.parent and cp.parent:FindFirstChild(cp.origName)
-			if cur then
-				cur.Parent = nil -- ponytail: Parent=nil not Destroy() so undo of a restore works
-			end
+			local cur = cp.instance
+			if cur.Parent ~= nil and cur.Parent ~= cp.parent then error("checkpoint target moved; save a new checkpoint") end
 			local fresh = cp.clone:Clone()
+			if not fresh then error("checkpoint is not archivable") end
 			fresh.Name = cp.origName
 			fresh.Parent = cp.parent or workspace
+			if cur.Parent ~= nil then
+				cur.Parent = nil -- ponytail: Parent=nil not Destroy() so undo of a restore works
+			end
+			cp.instance = fresh
 			return { mode = "restore", name = name, restored = fresh:GetFullName() }
 		end)
 	end
@@ -2735,12 +2755,16 @@ function handlers.checkpoint(args)
 	if not inst then
 		error("target not found: " .. tostring(args.target))
 	end
-	if checkpoints[name] and checkpoints[name].clone then
-		checkpoints[name].clone:Destroy()
+	if not checkpoints[name] then
+		local count = 0
+		for _ in pairs(checkpoints) do count += 1 end
+		if count >= 32 then error("checkpoint limit reached (32); reuse an existing checkpoint name") end
 	end
 	local clone = inst:Clone()
+	if not clone then error("checkpoint target is not archivable") end
 	clone.Parent = nil -- ponytail: parentless + held by `checkpoints` ref = undo-proof; never enters the datamodel
-	checkpoints[name] = { clone = clone, parent = inst.Parent, origName = inst.Name }
+	if checkpoints[name] then checkpoints[name].clone:Destroy() end
+	checkpoints[name] = { clone = clone, parent = inst.Parent, origName = inst.Name, instance = inst }
 	local c, sz = bboxOf(inst)
 	return { mode = "save", name = name, of = inst:GetFullName(), size = { r1(sz.X), r1(sz.Y), r1(sz.Z) } }
 end
@@ -2764,20 +2788,25 @@ function handlers.navcheck(args)
 		WaypointSpacing = args.waypointSpacing or 4,
 	})
 	local ok, err = pcall(function() path:ComputeAsync(from, to) end)
-	local old = workspace:FindFirstChild("BuildKitNavPath") -- clear any prior viz
-	if old then old:Destroy() end
 	local res = { from = { r1(from.X), r1(from.Y), r1(from.Z) }, to = { r1(to.X), r1(to.Y), r1(to.Z) } }
-	if not ok then res.status = "Error"; res.error = tostring(err); return res end
+	if not ok then path:Destroy(); res.status = "Error"; res.error = tostring(err); return res end
 	local wps = path:GetWaypoints()
 	res.status = path.Status.Name
 	res.reachable = (path.Status == Enum.PathStatus.Success)
+	path:Destroy()
 	res.waypointCount = #wps
 	local len, jumps = 0, 0
 	for i = 2, #wps do len = len + (wps[i].Position - wps[i - 1].Position).Magnitude end
 	for _, w in ipairs(wps) do if w.Action == Enum.PathWaypointAction.Jump then jumps = jumps + 1 end end
 	res.pathLength, res.jumps = r1(len), jumps
 	if args.visualize and #wps > 0 then
+		local old = workspace:FindFirstChild("BuildKitNavPath")
+		if old then
+			if old:GetAttribute("BuildKitNavPreview") ~= true then error("BuildKitNavPath already exists and is not an owned preview") end
+			old:Destroy()
+		end
 		local folder = Instance.new("Folder"); folder.Name = "BuildKitNavPath"; folder.Parent = workspace
+		folder:SetAttribute("BuildKitNavPreview", true)
 		for _, w in ipairs(wps) do
 			local m = Instance.new("Part")
 			m.Shape = Enum.PartType.Ball; m.Size = Vector3.new(0.6, 0.6, 0.6); m.Position = w.Position
@@ -2911,7 +2940,7 @@ end
 -- flags Precise-collision MeshParts, unanchored geometry, far-from-origin parts, big
 -- models, StreamingEnabled. fix=true lowers Precise->Box CollisionFidelity (one undo).
 function handlers.optimize(args)
-	local root = findInst(args.target) or workspace
+	local root = optionalTarget(args.target, workspace)
 	local parts, meshParts, unanchored, decals, far = 0, 0, 0, 0, 0
 	local precise, bigModels = {}, {}
 	for _, d in ipairs(root:GetDescendants()) do
@@ -2921,8 +2950,7 @@ function handlers.optimize(args)
 			if d.Position.Magnitude > 10000 then far = far + 1 end
 			if d:IsA("MeshPart") then
 				meshParts = meshParts + 1
-				-- selene: allow(incorrect_standard_library_use) -- CollisionFidelity.Precise exists in Roblox; selene 0.31's bundled std is stale
-				if d.CollisionFidelity == Enum.CollisionFidelity.Precise then precise[#precise + 1] = d end
+				if d.CollisionFidelity == Enum.CollisionFidelity.PreciseConvexDecomposition then precise[#precise + 1] = d end
 			end
 		elseif d:IsA("Decal") or d:IsA("Texture") then
 			decals = decals + 1
@@ -3215,6 +3243,33 @@ local SYNC_CLASSES = { Script = true, LocalScript = true, ModuleScript = true }
 function handlers.sync(args)
 	local items = args.items or {}
 	if #items == 0 then error("sync: no items") end
+	-- Targeted edits reuse sync, but compare against the editor buffer at the write boundary.
+	-- Keep guarded edits single-script so an editor retry cannot partially apply a batch.
+	if #items == 1 and items[1].expectedSource ~= nil then
+		local item = items[1]
+		if type(item.expectedSource) ~= "string" or type(item.source) ~= "string" or #item.source > 2 * 1024 * 1024 then error("sync: invalid guarded source") end
+		if type(item.dmPath) ~= "table" or #item.dmPath < 2 then error("sync: invalid guarded path") end
+		local inst = game:GetService(item.dmPath[1])
+		for i = 2, #item.dmPath do
+			local child, matches = nil, 0
+			for _, candidate in ipairs(inst:GetChildren()) do
+				if candidate.Name == item.dmPath[i] then child = candidate; matches += 1 end
+			end
+			if matches ~= 1 then error("sync: guarded path is missing or ambiguous") end
+			inst = child
+		end
+		if not inst:IsA("LuaSourceContainer") or inst.ClassName ~= item.className then error("sync: guarded target changed class") end
+		return recorded("BuildKit Script Edit", function()
+			local stale = false
+			game:GetService("ScriptEditorService"):UpdateSourceAsync(inst, function(current)
+				if current ~= item.expectedSource then stale = true; return nil end
+				return item.source
+			end)
+			if stale then error("sync: script changed after preview; refresh before applying") end
+			return { items = { { path = inst:GetFullName(), action = "updated" } }, updated = 1, created = 0, replaced = 0 }
+		end)
+	end
+	for _, item in ipairs(items) do if item.expectedSource ~= nil then error("sync: guarded edits require exactly one item") end end
 	return recorded("BuildKit Sync", function()
 		local Selection = game:GetService("Selection")
 		local synced, results = {}, {}
@@ -3305,12 +3360,22 @@ function handlers.build(spec, stageContext)
 	local ownsLock = stageContext == nil
 	local ok, result = pcall(function()
 		return recorded("BuildKit build " .. tostring(spec.kind), function()
-		prepSpec(spec) -- apply era preset + real-proportion default size before building
 		FxParts.buildWarnings = {} -- reset primitive-guard warnings for this build (shared upvalue with makePart)
 		local model
-		if spec.kind == "room" then
-			model = buildRoom(spec)
-		elseif spec.kind == "stairs" then
+		local isAvatarPreview = false
+		if spec.meshImport or spec.mesh then
+			model = MeshImport.build(spec, stageContext)
+		elseif spec.avatar then
+			local built = AvatarPreview.build(spec, function(args, private)
+				return insertAvatar(args, private)
+			end)
+			model = built.model
+			isAvatarPreview = true
+		else
+			prepSpec(spec) -- apply era preset + real-proportion default size before building
+			if spec.kind == "room" then
+				model = buildRoom(spec)
+			elseif spec.kind == "stairs" then
 			model = buildStairs(spec)
 		elseif spec.kind == "slab" then
 			model = buildSlab(spec)
@@ -3348,11 +3413,15 @@ function handlers.build(spec, stageContext)
 			model = buildProp(spec)
 		else
 			error("unknown build kind: " .. tostring(spec.kind))
+			end
 		end
-		-- opt-in quality pass (csg shell / weathering), then make it parametric
-		applyQuality(model, spec)
-		tagBuildKit(model, spec)
-		watchBuildKit(model)
+		-- Avatar previews are already assembled by Roblox and must never enter the
+		-- primitive quality/CSG or parametric regeneration paths.
+		if not isAvatarPreview then
+			applyQuality(model, spec)
+			tagBuildKit(model, spec)
+			watchBuildKit(model)
+		end
 		local parts = 0
 		for _, d in ipairs(model:GetDescendants()) do
 			if d:IsA("BasePart") then
@@ -3460,6 +3529,7 @@ local UI_FONT_NAMES = {
 }
 
 local UI_NODE_KEYS = {
+	shape=true,texture=true,rotation=true,opacity=true,clip=true,mask=true,locked=true,textStroke=true,dropShadow=true,highlight=true,animations=true,
 	id = true, type = true, name = true, text = true, title = true, variant = true, font = true, size = true,
 	anchor = true, position = true, offset = true, fill = true, align = true, padding = true, gradient = true, manualLayout = true,
 	gap = true, value = true, label = true, showValue = true, image = true, placeholder = true,
@@ -3501,6 +3571,8 @@ for _, item in ipairs(gui:GetDescendants()) do
 end
 
 local applying = false
+local effectsModule = gui:FindFirstChild("BuildKitUiEffects")
+local effects = nil
 local MAX_RUNTIME_STRING_LENGTH = 4096
 local function isFiniteNumber(value)
 	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -3524,7 +3596,7 @@ local function applyBinding(binding)
 	end
 	local value = state[binding.key]
 	if binding.property == "visible" and item:IsA("GuiObject") then
-		item.Visible = value == true
+		if effects then effects.setVisible(binding.nodeId,value == true) else item.Visible = value == true end
 	elseif binding.property == "text" and isTextNode(item) then
 		item.Text = displayValue(value)
 		local overlay = item:FindFirstChild("BuildKitUiButtonText")
@@ -3635,7 +3707,7 @@ local function isEffectivelyVisible(item)
 	end
 	local current = item
 	while current and current ~= gui do
-		if current:IsA("GuiObject") and not current.Visible then
+		if current:IsA("GuiObject") and (not current.Visible or current:GetAttribute("BuildKitUiClosing")) then
 			return false
 		end
 		current = current.Parent
@@ -3657,6 +3729,7 @@ local function dispatch(actions, input)
 	local okApply, applyError = pcall(function()
 		state = nextState
 		applyBindings(data.bindings)
+		if effects then effects.updateState(state) end
 	end)
 	applying = false
 	if not okApply then
@@ -3664,6 +3737,9 @@ local function dispatch(actions, input)
 	end
 end
 
+-- Mount motion before input listeners so click-triggered clips see the source's pre-dispatch visibility.
+applyBindings(data.bindings)
+if effectsModule and data.root and data.theme then effects = require(effectsModule).runtime(data.root,nodes,state,data.theme) end
 for _, interaction in ipairs(data.interactions or {}) do
 	local item = nodes[interaction.nodeId]
 	if item then
@@ -3693,6 +3769,7 @@ if not okInitial then
 end
 gui:SetAttribute("BuildKitUiRuntimeActive", true)
 gui:SetAttribute("BuildKitUiRuntimeMode", "simulation")
+gui.Destroying:Connect(function() if effects then effects.destroy() end end)
 ]==]
 
 local function uiError(message)
@@ -4010,6 +4087,7 @@ local function validateUiDocument(spec)
 	local visible = {}
 	local parents = {}
 	local nodeCount = validateUiNode(spec.root, 0, seen, nodeTypes, clickable, visible, parents, nil)
+	UiEffects.validateTree(spec.root,cleanState)
 	if nodeCount > UI_LIMITS.nodes then
 		uiError("document exceeds " .. tostring(UI_LIMITS.nodes) .. " nodes")
 	end
@@ -4154,6 +4232,8 @@ local function validateUiDocument(spec)
 		end
 	end
 	local runtimeData = {
+		root = spec.root,
+		theme = type(spec.theme) == "table" and gmerge(GUI_DEFAULT_THEME,spec.theme) or GUI_DEFAULT_THEME,
 		initialState = cleanState,
 		interactions = cleanInteractions,
 		bindings = cleanBindings,
@@ -4365,6 +4445,9 @@ local function installUiDocument(doc)
 		data.Parent = newGui
 
 		local runtime = Instance.new("LocalScript")
+		local effectsModule = script.Parent.UiEffects:Clone()
+		effectsModule.Name = "BuildKitUiEffects"
+		effectsModule.Parent = newGui
 		runtime.Name = "BuildKitUiRuntime"
 		runtime.Source = UI_RUNTIME_SOURCE
 		runtime.Parent = newGui
@@ -4445,7 +4528,7 @@ local function clearPreview(coreGui, name)
 	local n = 0
 	for _, ch in ipairs(coreGui:GetChildren()) do
 		local tag = ch:GetAttribute("BuildKitPreview")
-		if (name == nil and tag ~= nil) or tag == name then
+		if tag ~= nil and (name == nil or tag == name) then
 			ch:Destroy()
 			n += 1
 		end
@@ -4872,7 +4955,7 @@ local function seatAllAccessories(model)
 	return seated, issues, debug
 end
 
-function handlers.avatar_insert(args)
+insertAvatar = function(args, returnModel)
 	if type(args.assets) ~= "table" then
 		error("avatar_insert needs an assets array")
 	end
@@ -4957,7 +5040,9 @@ function handlers.avatar_insert(args)
 		-- Parent before anything else: layered clothing handles are welded onto the body when the
 		-- character joins the world. Anchoring them first freezes each handle at its asset-local
 		-- CFrame, which scatters the garment across the place instead of dressing the character.
-		model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
+		-- Equivalent to the legacy destination expression:
+		-- model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
+		Detail.adoptModel(model, args.parent)
 		local p = args.position
 		if type(p) == "table" and #p == 3 then
 			model:PivotTo(CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0))
@@ -4996,6 +5081,11 @@ function handlers.avatar_insert(args)
 			end
 		end
 		local _, size = model:GetBoundingBox()
+		model:SetAttribute("BuildKitAvatarVersion", 1)
+		model:SetAttribute("BuildKitAvatarOutfit", HttpService:JSONEncode({
+			assets = args.assets, bodyColors = args.bodyColors, scales = args.scales,
+			rigType = rigType.Name, hideHead = args.hideHead == true, hideFace = args.hideFace == true,
+		}))
 		-- Reference points so a misplacement can be triangulated from the result alone:
 		-- where the R6 torso is, where the adapter cage for it is, and where each
 		-- garment handle ended up versus its attachment-derived target.
@@ -5014,7 +5104,7 @@ function handlers.avatar_insert(args)
 				end
 			end
 		end
-		return {
+		local metadata = {
 			model = model.Name,
 			rigType = rigType.Name,
 			requestedRigType = requestedRigType.Name,
@@ -5032,7 +5122,13 @@ function handlers.avatar_insert(args)
 			skipped = skipped,
 			size = { r1(size.X), r1(size.Y), r1(size.Z) },
 		}
+		if returnModel then return { model = model, metadata = metadata } end
+		return metadata
 	end)
+end
+
+function handlers.avatar_insert(args)
+	return insertAvatar(args, false)
 end
 
 --#region exports (generated — do not hand-edit)

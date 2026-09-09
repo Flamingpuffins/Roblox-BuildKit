@@ -3,6 +3,8 @@
 // conversion and geometry mapping can't drift between the two pages.
 import * as THREE from "three";
 import { ADDITION, INTERSECTION, SUBTRACTION, Brush, Evaluator } from "three-bvh-csg";
+import { createViewport, invalidateViewports } from "./viewport.js";
+import { loadAssetTexture, textureOwner, applyBuiltinTextures, localStudioTexturesOnly } from './material-textures.js';
 
 // Roblox and three.js use the SAME coordinate system: right-handed, Y-up, forward = -Z
 // (Roblox's CFrame.LookVector is its -Z column). The earlier code assumed Roblox was
@@ -38,19 +40,6 @@ export function geometryFor(shape, size) {
       // box/block/wedge/cornerwedge/truss/mesh all render as a box placeholder in v1.
       return new THREE.BoxGeometry(sx, sy, sz);
   }
-}
-
-const textureCache = new Map();
-const textureLoader = new THREE.TextureLoader();
-
-function loadAssetTexture(id) {
-  if (!Number.isInteger(id)) return Promise.resolve(null);
-  if (!textureCache.has(id)) {
-    textureCache.set(id, new Promise((resolve) => {
-      textureLoader.load(`/asset/${id}`, resolve, undefined, () => resolve(null));
-    }));
-  }
-  return textureCache.get(id);
 }
 
 function assetColor(value, fallback = [255, 255, 255]) {
@@ -98,7 +87,7 @@ function texRng(seed) {
   let s = seed >>> 0 || 1;
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
 }
-function hashString(text) {
+export function hashString(text) {
   let h = 2166136261;
   for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
   return h >>> 0;
@@ -194,12 +183,12 @@ function materialTexture(hint) {
 
 // Tile roughly every 4 studs so texel density stays constant instead of stretching a
 // single tile over a whole wall.
-function applyMaterialDetail(material, part, profile) {
+function applyMaterialDetail(material, part, profile, cloneTexture) {
   const base = materialTexture(profile.textureHint);
   if (!base) return;
   const size = Array.isArray(part.size) ? part.size : [4, 4, 4];
   const span = Math.max(1, Math.min(12, Math.max(size[0], size[1], size[2]) / 4));
-  const map = base.clone();
+  const map = cloneTexture(base);
   map.needsUpdate = true;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(span, span);
@@ -224,20 +213,29 @@ function materialForPart(part) {
     ? part.sourceColor ?? part.SourceColor ?? part.color ?? part.Color
     : part.unionColor ?? part.UnionColor ?? part.color ?? part.Color;
   const color = surface?.color || colorValue || [255, 255, 255];
-  const emissiveTint = assetColor(surface?.emissiveTint, [0, 0, 0]);
+  const emissiveTint = assetColor(surface?.emissiveTint, materialKey === 'neon' ? color : [0, 0, 0]);
   const alphaMode = String(surface?.alphaMode || "");
   const material = new THREE.MeshStandardMaterial({
-    color: new THREE.Color((color[0] ?? 255) / 255, (color[1] ?? 255) / 255, (color[2] ?? 255) / 255),
+    color: new THREE.Color().setRGB((color[0] ?? 255) / 255, (color[1] ?? 255) / 255, (color[2] ?? 255) / 255, THREE.SRGBColorSpace),
     roughness: profile.roughness,
-    metalness: Math.max(profile.metalness, reflectance),
-    emissive: new THREE.Color(emissiveTint[0] / 255, emissiveTint[1] / 255, emissiveTint[2] / 255),
-    emissiveIntensity: assetNumber(surface?.emissiveStrength, 0),
+    metalness: profile.metalness,
+    envMapIntensity: 1 + reflectance,
+    emissive: new THREE.Color().setRGB(emissiveTint[0] / 255, emissiveTint[1] / 255, emissiveTint[2] / 255, THREE.SRGBColorSpace),
+    emissiveIntensity: assetNumber(surface?.emissiveStrength, materialKey === 'neon' ? 2 : 0),
     transparent: opacity < 1 || alphaMode === "Transparency",
     opacity,
     alphaTest: alphaMode === "Transparency" ? 0.01 : 0,
   });
   material.reflectivity = reflectance;
+  if(part.mirrorMaterial===true){
+    material.defines.BUILDKIT_DIFFUSE_CUBE=2;
+    material.color.setRGB(...[0,1,2].map(i=>((color[i]??255)/255)**2));
+    material.emissive.setRGB(...emissiveTint.map(n=>(n/255)**2));
+  }
   material.userData.reflectance = reflectance;
+  // Legacy Roblox metals retain painted diffuse color; a fully metallic PBR response does not.
+  material.userData.mirrorLegacyMaterial = part.mirrorMaterial === true && part.materialVersion === 2014 && !surface;
+  if(material.userData.mirrorLegacyMaterial)material.metalness=Math.min(material.metalness,reflectance===0 ? 0 : .2);
   material.userData.usePartColor = usePartColor;
   const materialVariant = part.materialVariant ?? part.MaterialVariant;
   if (materialVariant !== undefined && materialVariant !== null && materialVariant !== "") {
@@ -246,17 +244,28 @@ function materialForPart(part) {
   if (profile.textureHint) material.userData.textureHint = profile.textureHint;
   // Synthesised built-in-material detail. Runs BEFORE the asset loop below so a real
   // SurfaceAppearance/Texture always wins over the approximation.
-  applyMaterialDetail(material, part, profile);
+  const cloneTexture = textureOwner(material);
+  if(!localStudioTexturesOnly)applyMaterialDetail(material, part, profile, cloneTexture);
+  if(!surface&&!assets.some(asset=>asset?.kind==='MeshPartTexture')&&!materialVariant) {
+    const span=Math.max(1,Math.min(12,Math.max(...(part.size||[4,4,4]))/4));
+    applyBuiltinTextures(material,String(materialName),{version:part.materialVersion,repeat:span,clone:cloneTexture});
+  }
   for (const asset of assets) {
     if (!asset || !["SurfaceAppearance", "MeshPartTexture"].includes(asset.kind)) continue;
     const target = asset.kind === "MeshPartTexture" ? "map" : surfaceMapTarget(asset);
     if (!target) continue;
     loadAssetTexture(asset.id).then((texture) => {
       if (!texture) return;
-      const map = texture.clone();
+      const map = cloneTexture(texture);
+      if (!map) return;
       if (target === "map" || target === "emissiveMap") map.colorSpace = THREE.SRGBColorSpace;
+      else map.colorSpace = THREE.NoColorSpace;
+      if(target==='roughnessMap')material.roughness=1;
+      if(target==='metalnessMap')material.metalness=1;
+      if(target==='map'||target==='normalMap')material.bumpMap=null;
       material[target] = map;
       material.needsUpdate = true;
+      invalidateViewports();
     });
   }
   return material;
@@ -309,6 +318,7 @@ function addFaceAsset(mesh, part, asset) {
     depthWrite: false,
     side: THREE.DoubleSide,
    });
+  const cloneTexture = textureOwner(material);
   const overlay = new THREE.Mesh(new THREE.PlaneGeometry(spec.width, spec.height), material);
   overlay.position.set(...spec.position);
   overlay.rotation.set(...spec.rotation);
@@ -317,8 +327,11 @@ function addFaceAsset(mesh, part, asset) {
   mesh.add(overlay);
   loadAssetTexture(asset.id).then((texture) => {
     if (!texture || !overlay.parent) return;
-    material.map = configureSurfaceTexture(texture.clone(), asset, spec);
+    const map = cloneTexture(texture);
+    if (!map) return;
+    material.map = configureSurfaceTexture(map, asset, spec);
     material.needsUpdate = true;
+    invalidateViewports();
   });
   return overlay;
 }
@@ -360,13 +373,36 @@ const ROBLOX_MATERIALS = {
 
 // Builds one real-geometry mesh for a part {shape,pos,size,rot,color,transparency}.
 // pos/rot here are Roblox-space (see robloxToThree* above); color is a 0-255 [r,g,b].
+export function geometryForMeshPreview(preview, size) {
+  if (!preview || preview.version !== 1 || !Array.isArray(preview.meshes) || !preview.bounds || preview.triangles > 20000) throw new Error("Invalid imported mesh preview");
+  const positions = [], colors = [];
+  const point = new THREE.Vector3();
+  for (const source of preview.meshes) {
+    const matrix = new THREE.Matrix4().fromArray(source.transform);
+    const color = new THREE.Color().setRGB(...(source.color || [180, 180, 180]).map(value => value / 255));
+    for (const index of source.indices) {
+      if (positions.length >= 180000 || !Number.isInteger(index) || index < 0 || index * 3 + 2 >= source.vertices.length) throw new Error("Invalid imported mesh index or triangle cap");
+      point.fromArray(source.vertices, index * 3).applyMatrix4(matrix);
+      positions.push(...point.toArray().map((value, axis) => (value - preview.bounds.center[axis]) * size[axis] / Math.max(preview.bounds.size[axis], .001)));
+      colors.push(color.r, color.g, color.b);
+    }
+  }
+  if (!positions.length || positions.some(value => !Number.isFinite(value))) throw new Error("Invalid imported mesh geometry");
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals(); geometry.computeBoundingBox();
+  return geometry;
+}
 export function meshForPart(part) {
-  const geo = geometryFor(part.shape, part.size);
+  const geo = part.meshPreview ? geometryForMeshPreview(part.meshPreview, part.size) : geometryFor(part.shape, part.size);
   const mesh = new THREE.Mesh(geo, materialForPart(part));
+  if (part.meshPreview) { mesh.material.vertexColors = true; mesh.material.color.set(0xffffff); }
   mesh.position.copy(robloxToThreePos(part.pos));
   mesh.setRotationFromEuler(robloxToThreeEuler(part.rot));
   const castShadow = part.castShadow ?? part.CastShadow;
   mesh.castShadow = castShadow === undefined ? true : Boolean(castShadow);
+  mesh.receiveShadow = part.mirrorMaterial === true;
   for (const key of ["path", "parentPath", "name", "opIndex", "partIndex", "locked"]) {
     if (part[key] !== undefined) mesh.userData[key] = part[key];
   }
@@ -439,6 +475,7 @@ export function csgMeshFromDump(part) {
       color: p.color || part.color || [150, 150, 150],
       material: p.material ?? part.material,
       transparency: p.transparency,
+      mirrorMaterial: part.mirrorMaterial,
     });
     const brush = new Brush(mesh.geometry, mesh.material);
     brush.position.copy(mesh.position);
@@ -506,6 +543,7 @@ function mirrorInstanceKey(part) {
     String(part.shape || "box").toLowerCase(),
     size,
     String(materialName),
+    part.materialVersion ?? 2014,
     mirrorMaterialColor(part),
     transparency,
     reflectance,
@@ -542,13 +580,26 @@ function copyMirrorSelectionData(proxy, part, index) {
 
 // ponytail: only opaque, asset-free BaseParts with one visual tuple are batched;
 // CSG/assets/transparency stay as ordinary meshes until per-instance overlays are safe.
-export function addMirrorParts(group, parts) {
+export function addMirrorParts(group, parts, previous = null) {
   const batches = new Map();
   const ordinary = [];
+  const cache = new Map();
+  // ponytail: reordered batches rebuild; remap indices only if reorders are a measured bottleneck.
+  const reuse = (key, records) => {
+    const signature = JSON.stringify(records);
+    const old = previous?.userData.mirrorPartCache?.get(key);
+    const entry = { signature, objects: old?.signature === signature ? old.objects : [] };
+    cache.set(key, entry);
+    for (const object of entry.objects) group.add(object);
+    return entry;
+  };
   for (let index = 0; index < parts.length; index += 1) {
     const raw = parts[index] || {};
+    // Older plugins/saved snapshots included Terrain's container bounds as a box.
+    if (raw.class === "Terrain") continue;
     const part = {
       ...raw,
+      mirrorMaterial: true,
       pos: finiteVec3(raw.pos, [0, 0, 0]),
       rot: finiteVec3(raw.rot, [0, 0, 0]),
       size: finiteVec3(raw.size, [1, 1, 1]),
@@ -557,7 +608,9 @@ export function addMirrorParts(group, parts) {
       ordinary.push({ index, part });
       continue;
     }
-    const key = mirrorInstanceKey(part);
+    // Spatial batches retain full geometry; Three culls their bounds separately
+    // for the camera and each shadow pass (never camera-hide shadow casters).
+    const key = mirrorInstanceKey(part) + ':' + part.pos.map(value => Math.floor(value / 128)).join(',');
     let batch = batches.get(key);
     if (!batch) {
       batch = { part, records: [] };
@@ -566,47 +619,120 @@ export function addMirrorParts(group, parts) {
     batch.records.push({ index, part });
   }
 
-  for (const { index, part } of ordinary) {
-    const mesh = addPart(group, part);
-    mesh.name = part.name || part.class || `Part ${index + 1}`;
-    for (const key of ["path", "fullPath", "parentPath", "name", "class", "locked"]) {
-      if (part[key] !== undefined) mesh.userData[key] = part[key];
+  // Bulk detach avoids quadratic Array.splice work when thousands of proxies move.
+  const detached = previous ? [...previous.children] : [];
+  previous?.clear();
+  try {
+    for (const { index, part } of ordinary) {
+      const entry = reuse(`part:${index}`, { index, part });
+      if (entry.objects.length) continue;
+      const mesh = addPart(group, part);
+      mesh.receiveShadow = true;
+      entry.objects.push(mesh);
+      mesh.name = part.name || part.class || `Part ${index + 1}`;
+      for (const key of ["path", "fullPath", "parentPath", "name", "class", "locked"]) {
+        if (part[key] !== undefined) mesh.userData[key] = part[key];
+      }
+      mesh.userData.selection = { opIndex: index, partIndex: -1 };
     }
-    mesh.userData.selection = { opIndex: index, partIndex: -1 };
-  }
 
-  const identity = new THREE.Vector3(1, 1, 1);
-  const matrix = new THREE.Matrix4();
-  for (const batch of batches.values()) {
-    const first = batch.part;
-    const geometry = geometryFor(first.shape, first.size);
-    const material = materialForPart(first);
-    const visible = new THREE.InstancedMesh(geometry, material, batch.records.length);
-    visible.name = `MirrorBatch:${first.shape || "box"}`;
-    visible.castShadow = Boolean(first.castShadow ?? first.CastShadow ?? true);
-    visible.userData.instanced = true;
-    visible.userData.instanceRecords = [];
-    batch.records.forEach(({ index, part }, instanceId) => {
-      const position = robloxToThreePos(part.pos);
-      const quaternion = new THREE.Quaternion().setFromEuler(robloxToThreeEuler(part.rot));
-      matrix.compose(position, quaternion, identity);
-      visible.setMatrixAt(instanceId, matrix);
+    const identity = new THREE.Vector3(1, 1, 1);
+    const matrix = new THREE.Matrix4();
+    for (const [key, batch] of batches) {
+      const entry = reuse(`batch:${key}`, batch.records);
+      if (entry.objects.length) continue;
+      const first = batch.part;
+      const geometry = geometryFor(first.shape, first.size);
+      const material = materialForPart(first);
+      const visible = new THREE.InstancedMesh(geometry, material, batch.records.length);
+      visible.name = `MirrorBatch:${first.shape || "box"}`;
+      visible.castShadow = Boolean(first.castShadow ?? first.CastShadow ?? true);
+      visible.receiveShadow = true;
+      visible.userData.instanced = true;
+      visible.userData.instanceRecords = [];
+      batch.records.forEach(({ index, part }, instanceId) => {
+        const position = robloxToThreePos(part.pos);
+        const quaternion = new THREE.Quaternion().setFromEuler(robloxToThreeEuler(part.rot));
+        matrix.compose(position, quaternion, identity);
+        visible.setMatrixAt(instanceId, matrix);
 
-      const proxy = new THREE.Mesh(geometry, material);
-      proxy.position.copy(position);
-      proxy.quaternion.copy(quaternion);
-      proxy.visible = false;
-      copyMirrorSelectionData(proxy, part, index);
-      proxy.userData.instancedSource = visible;
-      proxy.userData.instancedInstanceId = instanceId;
-      visible.userData.instanceRecords[instanceId] = { proxy, index };
-      group.add(proxy);
-    });
-    visible.instanceMatrix.needsUpdate = true;
-    visible.computeBoundingBox();
-    visible.computeBoundingSphere();
-    group.add(visible);
+        const proxy = new THREE.Mesh(geometry, material);
+        proxy.position.copy(position);
+        proxy.quaternion.copy(quaternion);
+        proxy.visible = false;
+        copyMirrorSelectionData(proxy, part, index);
+        proxy.userData.instancedSource = visible;
+        proxy.userData.instancedInstanceId = instanceId;
+        visible.userData.instanceRecords[instanceId] = { proxy, index };
+        group.add(proxy);
+        entry.objects.push(proxy);
+      });
+      visible.instanceMatrix.needsUpdate = true;
+      visible.computeBoundingBox();
+      visible.computeBoundingSphere();
+      group.add(visible);
+      entry.objects.push(visible);
+    }
+    group.userData.mirrorPartCache = cache;
+  } catch (error) {
+    // Roll retained objects back before the caller disposes a failed replacement.
+    const retained = new Set(detached), created = group.children.filter(object => !retained.has(object));
+    group.clear();
+    for (const object of created) group.add(object);
+    throw error;
+  } finally {
+    for (const object of detached) if (!object.parent) previous.add(object);
   }
+}
+
+// Snapshot values are JSON data; compare without allocating a full-scene string.
+export function sameMirrorValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((value, index) => sameMirrorValue(value, b[index]));
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameMirrorValue(a[key], b[key]));
+}
+
+// Null means rebuild. Validate the entire delta before touching any live object.
+export function updateMirrorTransforms(group, previous, parts) {
+  if (!Array.isArray(previous) || !Array.isArray(parts) || previous.length !== parts.length) return null;
+  const changed = [];
+  for (let index = 0; index < parts.length; index++) {
+    const a = previous[index], b = parts[index];
+    if (sameMirrorValue(a, b)) continue;
+    if (!a || !b || Object.keys(a).filter(key => key !== 'pos' && key !== 'rot').length !== Object.keys(b).filter(key => key !== 'pos' && key !== 'rot').length) return null;
+    for (const key of Object.keys(a)) if (key !== 'pos' && key !== 'rot' && (!Object.hasOwn(b, key) || !sameMirrorValue(a[key], b[key]))) return null;
+    // Rebuilt CSG sources are world-space; only the existing builder may update them.
+    if (b.csgPartsJson || b.csgParts || !finiteVec3(b.pos, null) || (b.rot !== undefined && !finiteVec3(b.rot, null))) return null;
+    changed.push(index);
+  }
+  if (!changed.length) return changed;
+  const objects = new Map();
+  for (const object of group.children) if (object.userData.selection?.partIndex === -1) objects.set(object.userData.selection.opIndex, object);
+  for (const index of changed) {
+    const object = objects.get(index);
+    if (!object || object.userData.rebuiltCsg) return null;
+    // Preserve spatial batching/culling; crossing a cell boundary uses the builder.
+    if (object.userData.instancedProxy && parts[index].pos.some((value, axis) => Math.floor(value / 128) !== Math.floor(previous[index].pos[axis] / 128))) return null;
+  }
+  const batches = new Set(), zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (const index of changed) {
+    const object = objects.get(index), part = parts[index];
+    object.position.copy(robloxToThreePos(finiteVec3(part.pos, [0, 0, 0])));
+    object.setRotationFromEuler(robloxToThreeEuler(finiteVec3(part.rot, [0, 0, 0])));
+    object.updateMatrix();
+    if (object.userData.instancedProxy) {
+      const source = object.userData.instancedSource;
+      source.setMatrixAt(object.userData.instancedInstanceId, object.userData.rendererHidden ? zero : object.matrix);
+      batches.add(source);
+    }
+  }
+  for (const batch of batches) { batch.instanceMatrix.needsUpdate = true; batch.computeBoundingBox(); batch.computeBoundingSphere(); }
+  // Old signatures describe pre-move transforms; never reuse those on a later rebuild.
+  group.userData.mirrorPartCache?.clear();
+  group.updateMatrixWorld(true);
+  return changed;
 }
 
 export function selectionTargetForHit(hit) {
@@ -630,46 +756,4 @@ export function addPlaceholder(group, center, size, label) {
 }
 
 // Standard scene/camera/renderer/controls rig shared by both pages.
-export async function initScene() {
-  const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x1b1b1f);
-  // Roblox's default outdoor lighting is a bright blue sky dome with warm sun and a
-  // grey-lilac ground bounce — a flat white ambient made every surface read as dead
-  // plastic and washed the material detail out. Hemisphere + warm key matches far closer.
-  scene.add(new THREE.HemisphereLight(0xa9c9ff, 0x6a6a78, 1.05));
-  const sun = new THREE.DirectionalLight(0xfff2dc, 1.15);
-  sun.position.set(40, 80, 30);
-  scene.add(sun);
-  const fill = new THREE.DirectionalLight(0xbcd2ff, 0.28);
-  fill.position.set(-50, 30, -40);
-  scene.add(fill);
-  scene.add(new THREE.GridHelper(200, 40, 0x444455, 0x2a2a30));
-
-  const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 5000);
-  camera.position.set(30, 25, 30);
-
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(innerWidth, innerHeight);
-  document.body.appendChild(renderer.domElement);
-
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, 5, 0);
-  controls.mouseButtons.LEFT = null;
-  controls.mouseButtons.RIGHT = THREE.MOUSE.ROTATE;
-  renderer.domElement.addEventListener("contextmenu", (event) => event.preventDefault());
-
-  addEventListener("resize", () => {
-    camera.aspect = innerWidth / innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(innerWidth, innerHeight);
-  });
-
-  (function tick() {
-    requestAnimationFrame(tick);
-    controls.update();
-    renderer.render(scene, camera);
-  })();
-
-  return { scene, camera, renderer, controls };
-}
+export async function initScene(options) { return createViewport(options); }

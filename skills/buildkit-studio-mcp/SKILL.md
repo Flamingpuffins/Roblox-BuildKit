@@ -18,6 +18,12 @@ because a specialist tool is initially hidden.
 
 - Stage is a construction preview; Mirror reflects Studio. `rbx_stage_render`
   does not modify Studio, and a Stage edit is not a committed place edit.
+- For existing-place layout, pair `rbx_map` data with `rbx_mirror_render` images.
+  `rbx_scene_dump` refreshes the browser snapshot but does not return an image.
+  For map gaps, placement, contacts, and clearances, use only Mirror plus current
+  renderer/snapshot data; do not substitute Studio screenshots. Browser appearance
+  is not an in-game quality verdict. Native visual/runtime tests require a separate
+  user request. Read `buildkit-mirror` for camera controls and coverage limitations.
 - Use `rbx_map` for bounded inspection and `rbx_apply` for scoped existing-object
   changes. Check coverage/truncation before treating returned parts as exhaustive.
 - UI Workbench uses `rbx_ui`, separate from Stage state. Read current revisions
@@ -32,6 +38,27 @@ Before a destructive replacement or commit, inspect exact targets and establish
 the authorized scope. Keep checkpoints for risky edits, but do not treat undo as
 permission or assume every batch is atomic. Read back the hierarchy/properties
 after mutation; screenshots alone cannot prove scripts, authority, or collision.
+
+## Other Workbench surfaces
+
+The tool catalog includes page-to-tool guidance. Use it to find the supported model
+entry point, not browser globals or an invented generic command relay:
+
+| Page | Model entry point | State boundary |
+|---|---|---|
+| Avatar | `rbx_avatar_library`, `rbx_avatar_insert` | Saved outfits; insertion is separate |
+| Director | `rbx_director` | Explicit scenes/saved shots; unsaved page draft stays local |
+| VFX | `rbx_vfx` | Shared saved presets; export and insert are distinct |
+| Animation | `rbx_animation` | Saved document; reload must not discard unsaved edits |
+| Connections / Positioning | `rbx_ui` | One shared revision-guarded HUD document |
+| React | `rbx_react_preview` | Shared workspace selection or generated HUD story |
+| Analytics | `rbx_telemetry` | Local test-session samples, not production analytics |
+
+Script search/edit preview/apply and system inspection operate the selected place's
+editor source. Data/purchase scaffolds generate source for review; they do not wire
+or execute it. Static input QA does not inject input. `rbx_playtest` uses a separately
+selected official Studio ID and already running session. Resolve that target rather
+than reusing the BuildKit place-name filter.
 
 ## Troubleshooting and evidence
 

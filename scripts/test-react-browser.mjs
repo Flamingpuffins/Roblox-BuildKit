@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer';
 import { ReactWorkspace } from '../dist/react-workspace.js';
+import { exportReactLua } from '../dist/ui-react-export.js';
+import { parseUiDocument } from '../dist/ui-workbench.js';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const fixture=await mkdtemp(path.join(os.tmpdir(),'buildkit-react-browser-'));
@@ -180,6 +182,16 @@ return {story=function() local ref=React.useRef(nil) React.useEffect(function() 
  await writeFile(storyFile,'while true do end');await page.reload();await page.waitForFunction(()=>window.__reactPreview?.ready,{timeout:16000});
  await writeFile(storyFile,source);await page.$eval('#reload',el=>el.click());await page.waitForFunction(()=>window.__reactPreview?.ready&&!window.__reactPreview.error,{timeout:20000});
  console.log('PASS: component replacement resets state; sizing effect errors are contained; failed workers recover using Reload');
+ const effectsDocument=parseUiDocument({version:1,id:'effects',name:'Effects',theme:'clean',root:{id:'root',type:'panel',manualLayout:true,size:'400,240',children:[{id:'close',type:'button',name:'Close effects',text:'Close',size:'100,40',position:'10,10'},{id:'art',name:'Effects art',type:'panel',size:'160,120',position:'150,30',shape:{kind:'diamond'},texture:{kind:'checker'},opacity:.8}]},initialState:{open:true},bindings:[{nodeId:'art',property:'visible',key:'open'}],interactions:[{nodeId:'close',event:'click',actions:[{type:'set',key:'open',value:false}]}],images:[]});
+ const effectExport=exportReactLua(effectsDocument,1,{includeStory:true,includeMountExample:false});
+ for(const file of effectExport.files)await writeFile(path.join(fixture,'StarterPlayerScripts',file.name),file.source);
+ await service.action({action:'select',root:fixture,story:'StarterPlayerScripts/Effects.story'});
+ await page.reload();await ready();
+ assert.equal(await page.$eval('[title="Effects art"]',el=>el.style.opacity),'0.8');
+ assert.ok(await page.$('[title="Effects art"] .ui-visual-background pattern'));
+ await page.click('[title="Close effects"]');
+ await page.waitForFunction(()=>document.querySelector('[title="Effects art"]').style.display==='none');
+ console.log('PASS: exported effects compile, share the visual renderer, and retain React visibility bindings');
  if(process.env.BUILDKIT_REACT_TEST_ROOT){
   for (const story of (process.env.BUILDKIT_REACT_TEST_STORY||'StarterPlayerScripts/UIKit/Stories/CodesUI.story').split(',')) {
   const selected=await service.action({action:'select',root:process.env.BUILDKIT_REACT_TEST_ROOT,story});

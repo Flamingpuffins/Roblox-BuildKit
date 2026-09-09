@@ -1,22 +1,30 @@
-#toolbar, .topbar { box-sizing: border-box; min-height: 48px; padding: 7px 12px; gap: 12px; background: var(--chrome, #11161d); border-color: var(--seam, #2a3440); }
-#toolbar { top: 0; left: 0; right: 0; border-radius: 0; align-items: center; }
-#toolbar .brand-lockup, .topbar .brand-lockup { display: flex; flex: 0 1 auto; align-items: center; gap: 9px; min-width: 0; }
-#toolbar .toolbar-title, .topbar .brand-lockup h1 { color: var(--ink, #f7f9fd); font-size: 15px; letter-spacing: -.02em; white-space: nowrap; }
-#toolbar .eyebrow, .topbar .eyebrow { margin: 0; color: var(--ink-3, #8996a8); font-size: 10px; font-weight: 800; letter-spacing: .12em; white-space: nowrap; }
-#toolbar .mode-actions, .topbar .mode-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: 0; }
-#toolbar .toolbar-menu, .topbar .toolbar-menu { position: relative; }
-#toolbar .toolbar-menu > summary, .topbar .toolbar-menu > summary { list-style: none; cursor: pointer; }
-#toolbar .toolbar-menu > summary::-webkit-details-marker, .topbar .toolbar-menu > summary::-webkit-details-marker { display: none; }
-#toolbar .toolbar-menu[open] > summary, .topbar .toolbar-menu[open] > summary { color: var(--ink, #f7f9fd); background: var(--chrome-raised, #171e27); border-color: var(--seam, #2a3440); }
-/* Menus hang below their button and lean to the right, so they stay inside the window at the toolbar's right end. */
-#toolbar .toolbar-menu-popover, .topbar .toolbar-menu-popover { position: absolute; top: calc(100% + 6px); right: 0; left: auto; z-index: 40; display: grid; min-width: 150px; gap: 2px; padding: 4px; background: var(--chrome-hi, #1d2630); border: 1px solid var(--seam, #2a3440); border-radius: 7px; box-shadow: 0 12px 30px rgba(0,0,0,.28); }
-#toolbar .toolbar-menu-popover .mode-button, .topbar .toolbar-menu-popover .mode-button { width: 100%; box-sizing: border-box; justify-content: flex-start; }
-#toolbar #hud-menu .toolbar-menu-popover, .topbar #hud-menu .toolbar-menu-popover { max-width: min(180px, calc(100vw - 16px)); }
-#toolbar .mode-button, #toolbar .mode-switch, .topbar .mode-button { display: inline-flex; align-items: center; min-height: 30px; padding: 6px 10px; border: 1px solid transparent; border-radius: 7px; color: var(--ink-3, #8996a8); font-size: 11px; font-weight: 750; text-decoration: none; white-space: nowrap; }
-#toolbar .mode-button:hover, #toolbar .mode-switch:hover, .topbar .mode-button:hover { border-color: var(--seam, #2a3440); background: var(--chrome-raised, #171e27); color: var(--ink, #f7f9fd); }
-#toolbar .mode-button.active, #toolbar .mode-button[aria-current="page"], .topbar .mode-button.active, .topbar .mode-button[aria-current="page"] { color: var(--select, #83a8ff); background: var(--select-dim, rgba(131,168,255,.14)); border-color: var(--select-edge, rgba(131,168,255,.42)); }
-#toolbar #builder-menu > summary, #toolbar #hud-menu > summary, .topbar #builder-menu > summary, .topbar #hud-menu > summary { color: var(--select, #83a8ff); background: var(--select-dim, rgba(131,168,255,.1)); border-color: var(--select-edge, rgba(131,168,255,.3)); }
-#toolbar #builder-menu > summary:hover, #toolbar #hud-menu > summary:hover, .topbar #builder-menu > summary:hover, .topbar #hud-menu > summary:hover, #toolbar #builder-menu[open] > summary, #toolbar #hud-menu[open] > summary, .topbar #builder-menu[open] > summary, .topbar #hud-menu[open] > summary { color: var(--ink, #f7f9fd); background: var(--select-dim, rgba(131,168,255,.2)); border-color: var(--select, #83a8ff); }
+#toolbar { position: relative; z-index: 25; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; box-sizing: border-box; min-width: 0; min-height: 48px; margin: 0; padding: 7px 12px; gap: 12px; top: 0; left: 0; right: 0; background: var(--chrome, #11161d); border: 0; border-bottom: 1px solid var(--seam, #2a3440); border-radius: 0; }
+#toolbar .brand-lockup { display: flex; flex: 0 1 auto; align-items: center; gap: 9px; min-width: 0; }
+#toolbar .toolbar-title, #toolbar .brand-lockup h1 { margin: 0; color: var(--ink, #f7f9fd); font-size: 15px; letter-spacing: -.02em; white-space: nowrap; }
+#toolbar .eyebrow { margin: 0; color: var(--ink-3, #8996a8); font-size: 10px; font-weight: 800; letter-spacing: .12em; white-space: nowrap; }
+#toolbar .mode-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: 0; order: 0; }
+#toolbar { justify-content: flex-start; }
+#toolbar .brand-lockup .lede { display:none; }
+#toolbar .brand-lockup .toolbar-title, #toolbar .brand-lockup h1 { display:inline; }
+#toolbar > .toolbar-menu .toolbar-menu-popover { left:0; right:auto; }
+#toolbar .toolbar-menu { position: relative; margin: 0; }
+#toolbar .toolbar-menu > summary { list-style: none; cursor: pointer; }
+#toolbar .toolbar-menu > summary::-webkit-details-marker { display: none; }
+#toolbar .toolbar-menu[open] > summary { color: var(--ink, #f7f9fd); background: var(--chrome-raised, #171e27); border-color: var(--seam, #2a3440); }
+#toolbar .toolbar-menu-popover { position: absolute; top: calc(100% + 6px); right: 0; left: auto; z-index: 40; display: grid; min-width: 150px; gap: 2px; padding: 4px; background: var(--chrome-hi, #1d2630); border: 1px solid var(--seam, #2a3440); border-radius: 7px; box-shadow: 0 12px 30px rgba(0,0,0,.28); }
+#toolbar .toolbar-menu-popover .mode-button { width: 100%; box-sizing: border-box; justify-content: flex-start; }
+#toolbar :is(.toolbar-menu-popover, #options-popout, .data-popover, .panel-menu) { box-sizing: border-box; max-height: max(0px, calc(100dvh - var(--toolbar-bottom, 60px) - 12px)); overflow: auto; overscroll-behavior: contain; }
+#toolbar .mode-button, #toolbar .mode-switch { display: inline-flex; align-items: center; min-height: 30px; padding: 6px 10px; border: 1px solid transparent; border-radius: 7px; color: var(--ink-3, #8996a8); font-size: 11px; font-weight: 750; text-decoration: none; white-space: nowrap; }
+#toolbar .mode-button:hover, #toolbar .mode-switch:hover { border-color: var(--seam, #2a3440); background: var(--chrome-raised, #171e27); color: var(--ink, #f7f9fd); }
+#toolbar .mode-button.active, #toolbar .mode-button[aria-current="page"] { color: var(--select, #83a8ff); background: var(--select-dim, rgba(131,168,255,.14)); border-color: var(--select-edge, rgba(131,168,255,.42)); }
+#toolbar :is(#builder-menu, #hud-menu, #insights-menu) > summary { color: var(--select, #83a8ff); background: var(--select-dim, rgba(131,168,255,.1)); border-color: var(--select-edge, rgba(131,168,255,.3)); }
+#toolbar :is(#builder-menu, #hud-menu, #insights-menu) > summary:hover, #toolbar :is(#builder-menu, #hud-menu, #insights-menu)[open] > summary { color: var(--ink, #f7f9fd); background: var(--select-dim, rgba(131,168,255,.2)); border-color: var(--select, #83a8ff); }
 #toolbar > button, #toolbar > a, #toolbar input, #toolbar select { min-height: 30px; }
-/* On a narrow toolbar the buttons sit near the left edge, so a right-leaning menu would hang off screen. */
-@media (max-width: 620px) { #toolbar { gap: 4px; padding: 6px 7px; } #toolbar .brand-lockup .eyebrow { display: none; } #toolbar .mode-actions { order: 3; width: 100%; } #toolbar .mode-actions > * { flex: 1 1 0; justify-content: center; } #toolbar .toolbar-menu-popover, .topbar .toolbar-menu-popover { right: auto; left: 0; max-width: calc(100vw - 20px); } }
+@media (max-width: 620px) {
+  #toolbar { gap: 4px; padding: 6px 7px; }
+  #toolbar .brand-lockup .eyebrow { display: inline; }
+  #toolbar .mode-actions { width: 100%; flex-wrap: wrap; }
+  #toolbar .mode-actions > * { flex: 1 1 0; justify-content: center; }
+  #toolbar .toolbar-menu-popover { right: 0; left: auto; min-width: min(150px, calc(100vw - 20px)); max-width: calc(100vw - 20px); }
+  #toolbar .mode-actions > :first-child .toolbar-menu-popover { right: auto; left: 0; }
+}

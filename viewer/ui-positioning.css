@@ -1,0 +1,15 @@
+.positioning-ghost { position: absolute; inset: 0; opacity: .22; pointer-events: none !important; z-index: 0; }
+.positioning-ghost * { pointer-events: none !important; }
+.positioning-layer-controls { display: flex; gap: 6px; }
+.positioning-layer-controls select { min-width: 0; flex: 1; }
+.positioning-ui-group { border-bottom: 1px solid var(--line-soft, #303440); padding: 8px 0; }
+.positioning-ui-group > summary { font-weight: 600; overflow-wrap: anywhere; }
+.positioning-explorer-layer { padding: 5px 0 3px 8px; }
+.positioning-explorer-layer > button { width: 100%; text-align: left; }
+.positioning-explorer-layer[data-state="current"] > button { color: var(--accent, #81a7ff); }
+.positioning-explorer-layer[data-state="previous"] > button { opacity: .6; }
+.positioning-explorer-layer[data-state="hidden"] > button { opacity: .4; }
+.positioning-panel-row { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
+.positioning-panel-row > button:first-child { min-width: 0; flex: 1; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.positioning-panel-row [data-positioning-hide] { flex: 0 0 28px; padding: 5px; }
+.positioning-panel-row[data-visual-hidden="true"] > button:first-child { opacity: .4; text-decoration: line-through; }

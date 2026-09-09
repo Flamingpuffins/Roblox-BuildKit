@@ -15,10 +15,15 @@ require(Modules.Quality)
 require(Modules.FxParts)
 require(Modules.PropRegen)
 require(Modules.PropPresets)
+require(Modules.MeshImport)
 require(Modules.Builders)
 require(Modules.Gui)
 require(Modules.StageCommit)
+require(Modules.AvatarPreview)
 require(Modules.Handlers)
+require(Modules.Telemetry)
+require(Modules.Handlers).handlers.animation_apply = require(Modules.Animation).apply
+require(Modules.Vfx)
 require(Modules.Poll)
 require(Modules.Toolbar)
 ]]></ProtectedString>
@@ -228,6 +233,7 @@ return Core
 --#endregion
 
 -- ---------- geometry helpers -------------------------------------------------
+local HttpService = game:GetService("HttpService")
 local function colorOf(arr, default)
 	if arr and #arr == 3 then
 		return Color3.fromRGB(arr[1], arr[2], arr[3])
@@ -408,6 +414,11 @@ end
 
 local function visualFields(inst)
 	local fields = {}
+	local okMaterials, use2022 = pcall(function() return game:GetService("MaterialService").Use2022Materials end)
+	-- A restricted property read is unknown, not proof that legacy materials are enabled.
+	fields.materialVersion = okMaterials and (use2022 and 2022 or 2014) or 0
+	fields.canCollide = primitiveProperty(inst, "CanCollide")
+	fields.collisionGroup = primitiveProperty(inst, "CollisionGroup")
 	local reflectance = primitiveProperty(inst, "Reflectance")
 	if type(reflectance) == "number" then
 		fields.reflectance = r1(reflectance)
@@ -750,13 +761,15 @@ local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedBy
 end
 
 local function sceneDump(inst, cap, includePart, precise)
-	local parts = partsOf(inst)
-	if includePart then
-		local scoped = {}
-		for _, part in ipairs(parts) do
-			if includePart(part) then table.insert(scoped, part) end
+	local parts, omittedTerrain = {}, 0
+	for _, part in ipairs(partsOf(inst)) do
+		-- Terrain inherits BasePart but Size is not voxel geometry. Never serialize
+		-- that container as a solid box or let it consume the part budget.
+		if part:IsA("Terrain") then
+			omittedTerrain += 1
+		elseif not includePart or includePart(part) then
+			table.insert(parts, part)
 		end
-		parts = scoped
 	end
 	local out = {}
 	local entryByPart = {}
@@ -774,9 +787,9 @@ local function sceneDump(inst, cap, includePart, precise)
 			name = p.Name,
 			class = p.ClassName,
 			shape = shapeOf(p),
-			pos = { r1(p.Position.X), r1(p.Position.Y), r1(p.Position.Z) },
-			rot = { r1(rx), r1(ry), r1(rz) },
-			size = { r1(p.Size.X), r1(p.Size.Y), r1(p.Size.Z) },
+			pos = { p.Position.X, p.Position.Y, p.Position.Z },
+			rot = { rx, ry, rz },
+			size = { p.Size.X, p.Size.Y, p.Size.Z },
 			color = {
 				math.floor(p.Color.R * 255 + 0.5),
 				math.floor(p.Color.G * 255 + 0.5),
@@ -811,7 +824,7 @@ local function sceneDump(inst, cap, includePart, precise)
 			entry.csgPartsJson = csgJson
 			local csgCenter = p:GetAttribute("BuildKitCsgCenter")
 			if typeof(csgCenter) == "Vector3" then
-				entry.csgCenter = { r1(csgCenter.X), r1(csgCenter.Y), r1(csgCenter.Z) }
+				entry.csgCenter = { csgCenter.X, csgCenter.Y, csgCenter.Z }
 			end
 			local csgScale = p:GetAttribute("BuildKitCsgScale")
 			if type(csgScale) == "number" then entry.csgScale = csgScale end
@@ -820,13 +833,106 @@ local function sceneDump(inst, cap, includePart, precise)
 		entryByPart[p] = entry
 	end
 	local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)
+	local admitted = {}
+	for _, part in ipairs(parts) do
+		if entryByPart[part] then admitted[part] = true end
+	end
+	local avatars = {}
+	local seenAvatars = {}
+	local function isAvatarModel(model)
+		return model:IsA("Model") and (model:GetAttribute("BuildKitAvatarVersion") == 1 or model:FindFirstChildOfClass("Humanoid") ~= nil)
+	end
+	local function decodeAttribute(model, name)
+		local raw = model:GetAttribute(name)
+		if type(raw) ~= "string" or raw == "" then return nil end
+		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+		return ok and type(decoded) == "table" and decoded or nil
+	end
+	local function legacyOutfit(model, humanoid)
+		local okDescription, description = pcall(function() return humanoid:GetAppliedDescription() end)
+		if not okDescription or not description then return nil end
+		local outfit = { assets = {}, bodyColors = {}, scales = {}, rigType = humanoid.RigType.Name, hideHead = false, hideFace = false }
+		for field, typeId in pairs({ Head = 17, Face = 18, Torso = 27, RightArm = 28, LeftArm = 29, LeftLeg = 30, RightLeg = 31, Shirt = 11, Pants = 12, GraphicTShirt = 2 }) do
+			local id = tonumber(description[field])
+			if id and id > 0 then outfit.assets[#outfit.assets + 1] = { id = id, typeId = typeId } end
+		end
+		local types = { Hat = 8, Hair = 41, Face = 42, Neck = 43, Shoulder = 44, Front = 45, Back = 46, Waist = 47, Eyebrow = 76, Eyelash = 77, TShirt = 64, Shirt = 65, Pants = 66, Jacket = 67, Sweater = 68, Shorts = 69, LeftShoe = 70, RightShoe = 71, DressSkirt = 72 }
+		local okAccessories, accessories = pcall(function() return description:GetAccessories(true) end)
+		if not okAccessories then return nil end
+		for _, accessory in ipairs(accessories) do
+			local typeId = types[accessory.AccessoryType.Name]
+			if not typeId then return nil end
+			outfit.assets[#outfit.assets + 1] = { id = accessory.AssetId, typeId = typeId, order = accessory.IsLayered and accessory.Order or nil }
+		end
+		if #outfit.assets > 64 then return nil end
+		for key, field in pairs({ head = "HeadColor", torso = "TorsoColor", leftArm = "LeftArmColor", rightArm = "RightArmColor", leftLeg = "LeftLegColor", rightLeg = "RightLegColor" }) do
+			outfit.bodyColors[key] = description[field]:ToHex()
+		end
+		for key, field in pairs({ height = "HeightScale", width = "WidthScale", head = "HeadScale", depth = "DepthScale", proportion = "ProportionScale", bodyType = "BodyTypeScale" }) do
+			outfit.scales[key] = description[field]
+		end
+		local head = model:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			outfit.hideHead = head.Transparency >= 1
+			local face = head:FindFirstChild("face") or head:FindFirstChild("Face")
+			outfit.hideFace = face ~= nil and face:IsA("Decal") and face.Transparency >= 1
+		end
+		return outfit
+	end
+	local function addAvatar(model)
+		if seenAvatars[model] or #avatars >= 32 then return end
+		seenAvatars[model] = true
+		local partPaths = {}
+		local complete = true
+		for _, child in ipairs(model:GetDescendants()) do
+			if child:IsA("BasePart") then
+				partPaths[#partPaths + 1] = fullPathOf(child)
+				if not admitted[child] then complete = false end
+			end
+		end
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local outfit = decodeAttribute(model, "BuildKitAvatarOutfit")
+		if not outfit and humanoid then outfit = legacyOutfit(model, humanoid) end
+		local rootPart = model:FindFirstChild("HumanoidRootPart")
+		if not rootPart or not rootPart:IsA("BasePart") or not outfit then return end
+		local root = rootPart.CFrame
+		local scale = model:GetScale()
+		local pose = {}
+		local jointCount = 0
+		for _, joint in ipairs(model:GetDescendants()) do
+			if joint:IsA("Motor6D") and joint.Part0 and joint.Part1 then
+				jointCount += 1
+				if jointCount > 64 or pose[joint.Name] then complete = false; break end
+				local transform = joint.C0:Inverse() * joint.Part0.CFrame:Inverse() * joint.Part1.CFrame * joint.C1
+				local rx, ry, rz = transform:ToEulerAnglesXYZ()
+				local p = transform.Position / scale
+				pose[joint.Name] = { position = { p.X, p.Y, p.Z }, rotation = { math.deg(rx), math.deg(ry), math.deg(rz) } }
+			end
+		end
+		avatars[#avatars + 1] = {
+			path = fullPathOf(model),
+			name = model.Name,
+			outfit = outfit,
+			rootCFrame = { root:GetComponents() },
+			scale = scale,
+			pose = pose,
+			partPaths = partPaths,
+			complete = complete,
+		}
+	end
+	if isAvatarModel(inst) then addAvatar(inst) end
+	for _, child in ipairs(inst:GetDescendants()) do
+		if isAvatarModel(child) then addAvatar(child) end
+	end
 	return {
 		parts = out,
+		omittedTerrain = omittedTerrain,
 		totalParts = #parts,
 		dumped = #out,
 		truncated = #parts > limit,
 		coverage = #parts > limit and "truncated" or "complete",
 		tree = treeNode(inst, inst, rootPath, entryByPart, totalByNode, dumpedByNode, true),
+		avatars = avatars,
 	}
 end
 
@@ -1016,6 +1122,30 @@ local function getOrMakeModel(parentName, name)
 	return m
 end
 
+-- Adopt a model assembled by an engine API (for example an avatar model) into
+-- the active private StageCommit candidate.  Unlike getOrMakeModel this does
+-- not create a placeholder, so the real model returned by Roblox remains the
+-- object that is transformed and committed.
+local function adoptModel(model, parentName)
+	if not model or not model:IsA("Model") then error("private build model must be a Model") end
+	if Detail._buildParent then
+		if Detail._buildThread ~= coroutine.running() then
+			error("private Stage commit build context belongs to another coroutine")
+		end
+		local parent = privateParent(parentName)
+		model.Parent = parent
+		if Detail._buildCreated then table.insert(Detail._buildCreated, model) end
+		return model
+	end
+	local parent = workspace
+	if parentName then
+		local found = workspace:FindFirstChild(parentName, true)
+		if found and found:IsA("Model") then parent = found end
+	end
+	model.Parent = parent
+	return model
+end
+
 --#region exports (generated — do not hand-edit)
 Detail.makeCyl = makeCyl
 Detail.makeBall = makeBall
@@ -1023,6 +1153,7 @@ Detail.barPull = barPull
 Detail.roundKnob = roundKnob
 Detail.roundLeg = roundLeg
 Detail.getOrMakeModel = getOrMakeModel
+Detail.adoptModel = adoptModel
 return Detail
 --#endregion
 ]]></ProtectedString>
@@ -1084,18 +1215,22 @@ end
 
 local function watchBuildKit(model)
 	if _watched[model] or not model:GetAttribute("BuildKitKind") then return end
-	_watched[model] = true
-	model.AttributeChanged:Connect(function(attr)
+	local connections = {}
+	_watched[model] = connections
+	connections[1] = model.AttributeChanged:Connect(function(attr)
 		-- ignore internal tags + ignore changes made BY a regen
 		if not REGEN_ATTRIBUTES[attr] or _regenBusy[model] or _pending[model] then return end
 		_pending[model] = true
 		task.defer(function() -- debounce so multi-attribute edits batch into one rebuild
 			_pending[model] = nil
-	if model.Parent and Parametric.regenBuildKit then Parametric.regenBuildKit(model) end
+			if model.Parent and Parametric.regenBuildKit then Parametric.regenBuildKit(model) end
 		end)
 	end)
-	model.AncestryChanged:Connect(function()
-		if not model.Parent then _watched[model] = nil end
+	connections[2] = model.AncestryChanged:Connect(function()
+		if not model.Parent then
+			for _, connection in ipairs(connections) do connection:Disconnect() end
+			_watched[model] = nil
+		end
 	end)
 end
 
@@ -2487,6 +2622,7 @@ local recorded = require(script.Parent.Core).recorded
 local StageCommit = require(script.Parent.StageCommit)
 local makePart = require(script.Parent.FxParts).makePart
 local PROP_REGEN_SOURCE = require(script.Parent.PropRegen).PROP_REGEN_SOURCE
+local MeshImport = require(script.Parent.MeshImport)
 --#endregion
 
 local function buildProp(spec)
@@ -3467,18 +3603,39 @@ local BUILDERS = {
 -- the same model so identity/selection + the attributes survive.
 Parametric.regenBuildKit = function(model)
 	local kind = model:GetAttribute("BuildKitKind")
-	local fn = BUILDERS[kind]
-	if not fn or _regenBusy[model] then return end
+	if _regenBusy[model] then return end
 	local spec = {}
 	local json = model:GetAttribute("BuildKitSpec")
 	if json then
 		local ok, d = pcall(function() return HttpService:JSONDecode(json) end)
 		if ok and type(d) == "table" then spec = d end
 	end
+	local imported = spec.meshImport or spec.mesh
+	local fn = imported and MeshImport.build or BUILDERS[kind]
+	if not fn then return end
 	local w, h, dp = model:GetAttribute("Width"), model:GetAttribute("Height"), model:GetAttribute("Depth")
 	if w and h and dp then spec.size = { w, h, dp } end
 	local sc = model:GetAttribute("Scale")
 	if type(sc) == "number" then spec.scale = sc end
+	-- Imported meshes use the standard prop Scale attribute too. Keep the
+	-- marker immutable, but project the live Scale edit onto the mesh-bounds
+	-- proxy that MeshImport.build consumes; otherwise the route would preserve
+	-- the mesh while silently retaining its old size.
+	if spec.meshImport or spec.mesh then
+		local proxy = type(spec.parts) == "table" and spec.parts[1]
+		if type(proxy) == "table" and type(proxy.size) == "table" then
+			local baseScale = tonumber((spec.meshImport or spec.mesh).scale or 1) or 1
+			local liveScale = tonumber(sc) or baseScale
+			local factor = liveScale / math.max(baseScale, 0.001)
+			proxy.size = { proxy.size[1] * factor, proxy.size[2] * factor, proxy.size[3] * factor }
+			if type(proxy.pos) == "table" then
+				proxy.pos = { proxy.pos[1] * factor, proxy.pos[2] * factor, proxy.pos[3] * factor }
+			end
+		end
+	end
+	-- Preflight the live imported-mesh spec after attribute projection, but before
+	-- any destructive replacement of the existing generated geometry.
+	local preparedMesh = imported and MeshImport.prepare(spec) or nil
 	local col = model:GetAttribute("Color")
 	if typeof(col) == "Color3" then
 		spec.color = { math.floor(col.R * 255 + 0.5), math.floor(col.G * 255 + 0.5), math.floor(col.B * 255 + 0.5) }
@@ -3500,7 +3657,7 @@ Parametric.regenBuildKit = function(model)
 	return recorded("BuildKit regen " .. tostring(kind), function()
 			local preserved = clearGenerated(model)
 			Detail._regenTarget = model
-			local builtOk, builtResult = pcall(fn, spec)
+			local builtOk, builtResult = pcall(fn, spec, nil, preparedMesh)
 			Detail._regenTarget = nil
 			if not builtOk then error(builtResult) end
 			local artifacts = {}
@@ -3576,6 +3733,7 @@ return {
 					<ProtectedString name="Source"><![CDATA[--!nocheck
 --#region imports (generated — do not hand-edit)
 --#endregion
+local UiEffects = require(script.Parent.UiEffects)
 
 -- ---------- GUI builder ------------------------------------------------------
 -- Builds a styled ScreenGui from a component tree. Theme tokens (sent fully
@@ -3995,7 +4153,7 @@ local function buildNodeImpl(node, theme, layoutDir, cleanupOwner)
 		-- container: panel / list / grid
 		local scroll = node.scroll == true and (t == "panel" or t == "list" or t == "grid")
 		local manualLayout = node.manualLayout == true
-		inst = ownBuildInstance(Instance.new(scroll and "ScrollingFrame" or "Frame"), cleanupOwner)
+		inst = ownBuildInstance(Instance.new(scroll and "ScrollingFrame" or UiEffects.needsGroup(node) and "CanvasGroup" or "Frame"), cleanupOwner)
 		if scroll then
 			inst.ScrollBarThickness = 6
 			inst.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -4098,6 +4256,7 @@ local function buildNodeImpl(node, theme, layoutDir, cleanupOwner)
 		inst.Size = UDim2.new(1, 0, inst.Size.Y.Scale, inst.Size.Y.Offset)
 	end
 	applyPlacement(inst, node, inLayout)
+	UiEffects.decorate(inst, node, theme)
 	return inst
 end
 
@@ -4130,6 +4289,632 @@ return { GUI_DEFAULT_THEME = GUI_DEFAULT_THEME, gmerge = gmerge, buildNode = bui
 				</Properties>
 			</Item>
 			<Item class="ModuleScript" referent="RBX13">
+				<Properties>
+					<string name="Name">UiEffects</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Shared by the Studio builder and generated React Lua. Data never becomes code.
+local UiEffects = {}
+-- The browser compatibility layer paints the same authored data without simulating Instances.
+local previewElement = getfenv().__buildkitUiEffectsElement
+function UiEffects.element(element, id, root, theme)
+	return type(previewElement) == "function" and previewElement(element,id,root,theme) or element
+end
+function UiEffects.visible(initial, value)
+	if type(previewElement) == "function" then return value end
+	return initial
+end
+local fields = { shape=true, texture=true, rotation=true, opacity=true, clip=true, mask=true, locked=true, textStroke=true, dropShadow=true, highlight=true, animations=true }
+local properties = {
+	offset={-10000,10000,2}, size={1,10000,2}, rotation={-3600,3600}, opacity={0,1},
+	bg={0,255,3}, color={0,255,3}, strokeColor={0,255,3}, strokeThickness={0,100},
+	cornerRadius={0,1000}, textureOffset={-10000,10000,2}, textureOpacity={0,1}, gradientRotation={0,360},
+}
+local function finite(value, low, high)
+	return type(value) == "number" and value == value and value >= low and value <= high
+end
+local function expect(value, message)
+	if not value then error("UI effects: " .. message, 0) end
+end
+local function exact(value, allowed, label)
+	expect(type(value) == "table" and getmetatable(value) == nil, label .. " must be a record")
+	for key in pairs(value) do expect(type(key) == "string" and allowed[key], label .. " has unknown field " .. tostring(key)) end
+end
+local function array(value, count, low, high, label)
+	expect(type(value) == "table" and #value == count, label .. " must have " .. count .. " numbers")
+	for key, item in pairs(value) do expect(type(key) == "number" and key >= 1 and key <= count and key % 1 == 0 and finite(item, low, high), label .. " has invalid numbers") end
+end
+local function list(value, maximum, label)
+	expect(type(value) == "table" and #value <= maximum, label .. " exceeds its limit")
+	for key in pairs(value) do expect(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #value, label .. " must be a dense array") end
+end
+local function choice(value, allowed, label)
+	expect(type(value) == "string" and allowed[value], label .. " is invalid")
+end
+local function identifier(value)
+	return type(value) == "string" and #value <= 128 and string.match(value, "^[%w][%w%._:%-]*$") ~= nil
+end
+local function copy(value)
+	if type(value) ~= "table" then return value end
+	local result = {}; for key, item in pairs(value) do result[key] = copy(item) end; return result
+end
+
+function UiEffects.shapePoints(shape)
+	if not shape then return {} end
+	local kind = shape.kind
+	if kind == "triangle" then return {{50,0},{100,100},{0,100}} end
+	if kind == "diamond" then return {{50,0},{100,50},{50,100},{0,50}} end
+	if kind == "star" or kind == "ellipse" then
+		local points = {};
+	local count = kind == "star" and 10 or 64
+		for i = 0, count - 1 do
+			local angle = i * math.pi * 2 / count - math.pi / 2
+			local radius = kind == "star" and i % 2 == 1 and 22 or 50
+			points[#points + 1] = {50 + math.cos(angle) * radius, 50 + math.sin(angle) * radius}
+		end
+		return points
+	end
+	if kind == "polygon" then return shape.points end
+	if kind ~= "path" then return {} end
+	local path = shape.path
+	expect(type(path) == "string" and #path > 0 and #path <= 2048, "shape.path must be a bounded path")
+	local tokens = {};
+	local cursor = 1
+	while cursor <= #path do
+		local char = string.sub(path, cursor, cursor)
+		if string.match(char, "[%s,]") then cursor += 1
+		elseif string.match(char, "[MLQCZ]") then tokens[#tokens + 1] = char; cursor += 1
+		else
+			local token = string.match(string.sub(path, cursor), "^%-?%d+%.?%d*") or string.match(string.sub(path, cursor), "^%-?%.%d+")
+			expect(token ~= nil, "shape.path supports absolute M/L/Q/C/Z only")
+			tokens[#tokens + 1] = tonumber(token); cursor += #token
+		end
+	end
+	local result = {};
+	local index = 1;
+	local point = nil;
+	local closed = false
+	while index <= #tokens do
+		local command = tokens[index]; index += 1
+		expect(not closed and ({M=true,L=true,Q=true,C=true,Z=true})[command], "shape.path needs explicit commands")
+		expect((point == nil and command == "M") or (point ~= nil and command ~= "M"), "shape.path needs one contour starting with M")
+		if command == "Z" then closed = true
+		else
+			local count = ({M=2,L=2,Q=4,C=6})[command];
+	local values = {}
+			for offset = 1, count do values[offset] = tokens[index]; index += 1 end
+			array(values, count, 0, 100, "shape.path coordinates")
+			local last = {values[count - 1], values[count]}
+			if command == "M" or command == "L" then result[#result + 1] = last
+			else
+				for step = 1, 16 do
+					local t = step / 16;
+	local u = 1 - t;
+	local nextPoint = {}
+					for axis = 1, 2 do
+						if command == "Q" then nextPoint[axis] = u*u*point[axis] + 2*u*t*values[axis] + t*t*last[axis]
+						else nextPoint[axis] = u^3*point[axis] + 3*u*u*t*values[axis] + 3*u*t*t*values[axis+2] + t^3*last[axis] end
+					end
+					result[#result + 1] = nextPoint
+				end
+			end
+			point = last; expect(#result <= 256, "shape.path exceeds 256 sampled points")
+		end
+	end
+	expect(closed and #result >= 3, "shape.path must close with Z and contain at least three points")
+	return result
+end
+
+function UiEffects.validateNode(node)
+	for _, key in ipairs({"rotation", "opacity"}) do
+		if node[key] ~= nil then expect(finite(node[key], key == "rotation" and -3600 or 0, key == "rotation" and 3600 or 1), key .. " is out of range") end
+	end
+	for _, key in ipairs({"clip", "locked"}) do if node[key] ~= nil then expect(type(node[key]) == "boolean", key .. " must be boolean") end end
+	local container = node.type == "panel" or node.type == "list" or node.type == "grid"
+	if node.mask ~= nil then
+		choice(node.mask, {none=true,rectangle=true,rounded=true,ellipse=true}, "mask")
+		expect(container, "mask requires a container")
+		expect(not node.scroll or (node.mask ~= "rounded" and node.mask ~= "ellipse"), "rounded masks require a non-scrolling container")
+	end
+	if node.shape ~= nil then
+		exact(node.shape, {kind=true,points=true,path=true}, "shape")
+		choice(node.shape.kind, {rectangle=true,ellipse=true,triangle=true,diamond=true,star=true,polygon=true,path=true}, "shape.kind")
+		expect(node.type == "panel" or node.type == "button" or node.type == "icon", "shape requires a surface node")
+		if node.shape.kind == "polygon" then
+			list(node.shape.points, 64, "shape.points"); expect(#node.shape.points >= 3, "shape needs at least three points")
+			for _, point in ipairs(node.shape.points) do array(point, 2, 0, 100, "shape.points") end
+		else expect(node.shape.points == nil, "shape.points requires polygon") end
+		if node.shape.kind == "path" then UiEffects.shapePoints(node.shape) else expect(node.shape.path == nil, "shape.path requires path") end
+	end
+	if node.texture ~= nil then
+		local texture = node.texture
+		exact(texture, {kind=true,image=true,tint=true,opacity=true,size=true,offset=true,fit=true}, "texture")
+		choice(texture.kind, {image=true,checker=true,dots=true,stripes=true,diamonds=true,studs=true}, "texture.kind")
+		expect(container or node.type == "button" or node.type == "icon", "texture requires a surface node")
+		if texture.kind == "image" then expect(type(texture.image) == "string" and #texture.image <= 40 and (string.match(texture.image, "^rbxassetid://[1-9]%d*$") or string.match(texture.image, "^[1-9]%d*$")), "texture image must be an approved Roblox asset id")
+		else expect(texture.image == nil, "texture.image requires image kind") end
+		if texture.tint then array(texture.tint, 3, 0, 255, "texture.tint") end
+		if texture.size then array(texture.size, 2, 8, 2048, "texture.size") end
+		if texture.offset then array(texture.offset, 2, -10000, 10000, "texture.offset") end
+		if texture.opacity ~= nil then expect(finite(texture.opacity, 0, 1), "texture.opacity is invalid") end
+		if texture.fit then choice(texture.fit, {tile=true,stretch=true,fit=true,crop=true}, "texture.fit"); expect(texture.kind == "image" or texture.fit == "tile", "patterns must tile") end
+	end
+	for _, key in ipairs({"textStroke", "dropShadow", "highlight"}) do
+		local value = node[key]
+		if value ~= nil then
+			exact(value, key == "dropShadow" and {color=true,opacity=true,offset=true,blur=true} or {color=true,opacity=true,thickness=true}, key)
+			if value.color then array(value.color, 3, 0, 255, key .. ".color") end
+			if value.opacity ~= nil then expect(finite(value.opacity,0,1), key .. ".opacity is invalid") end
+			if value.thickness ~= nil then expect(finite(value.thickness,0,100), key .. ".thickness is invalid") end
+			if value.blur ~= nil then expect(finite(value.blur,0,100), key .. ".blur is invalid") end
+			if value.offset then array(value.offset,2,-1000,1000,key .. ".offset") end
+			if key == "textStroke" then expect(node.type == "label" or node.type == "button" or node.type == "input", "textStroke requires text") end
+		end
+	end
+	if node.animations ~= nil then
+		list(node.animations,16,"animations");
+	local ids = {}
+		for _, clip in ipairs(node.animations) do
+			exact(clip,{id=true,name=true,trigger=true,sourceId=true,stateKey=true,stateValue=true,delay=true,["repeat"]=true,direction=true,easing=true,fill=true,reducedMotion=true,keyframes=true},"animation")
+			expect(identifier(clip.id) and not ids[clip.id], "animation id must be safe and unique"); ids[clip.id] = true
+			if clip.name ~= nil then expect(type(clip.name) == "string" and #clip.name <= 640, "animation name is too long") end
+			choice(clip.trigger,{mount=true,show=true,hide=true,hover=true,press=true,state=true,action=true},"animation trigger")
+			if clip.sourceId ~= nil then expect(identifier(clip.sourceId) and (clip.trigger == "hover" or clip.trigger == "press" or clip.trigger == "action"),"animation source is invalid") end
+			if clip.trigger == "state" then
+				expect(type(clip.stateKey) == "string" and #clip.stateKey > 0 and #clip.stateKey <= 512 and not ({__proto__=true,constructor=true,prototype=true})[clip.stateKey],"animation state key is invalid")
+				if clip.stateValue ~= nil then expect(type(clip.stateValue) == "boolean" or (type(clip.stateValue) == "string" and #clip.stateValue <= 16384) or finite(clip.stateValue,-math.huge,math.huge) and clip.stateValue ~= math.huge and clip.stateValue ~= -math.huge,"animation state value is invalid") end
+			else expect(clip.stateKey == nil and clip.stateValue == nil,"state fields need a state trigger") end
+			if clip.delay ~= nil then expect(finite(clip.delay,0,60),"animation delay is invalid") end
+			if clip["repeat"] ~= nil then expect(finite(clip["repeat"],-1,100) and clip["repeat"] % 1 == 0,"animation repeats is invalid") end
+			expect(clip.trigger ~= "hide" or clip["repeat"] ~= -1,"exit animation must finish")
+			if clip.easing then choice(clip.easing,{linear=true,easeIn=true,easeOut=true,easeInOut=true},"animation easing") end
+			if clip.direction then choice(clip.direction,{normal=true,alternate=true},"animation direction") end
+			if clip.fill then choice(clip.fill,{restore=true,forwards=true},"animation fill") end
+			if clip.reducedMotion then choice(clip.reducedMotion,{finish=true,skip=true},"animation reduced motion") end
+			list(clip.keyframes,64,"keyframes"); expect(#clip.keyframes >= 2,"animation needs two keyframes")
+			local previous = -1;
+	local first = nil
+			for _, frame in ipairs(clip.keyframes) do
+				exact(frame,{time=true,values=true},"keyframe")
+				expect(finite(frame.time,0,60) and frame.time > previous and (previous ~= -1 or frame.time == 0),"keyframe times must increase from zero"); previous = frame.time
+				exact(frame.values,properties,"keyframe values"); expect(next(frame.values) ~= nil,"keyframe values cannot be empty")
+				if first then
+					for key in pairs(first) do expect(frame.values[key] ~= nil,"keyframe properties must match") end
+					for key in pairs(frame.values) do expect(first[key] ~= nil,"keyframe properties must match") end
+				else first = frame.values end
+				for key, value in pairs(frame.values) do
+					local range = properties[key]
+					if range[3] then array(value,range[3],range[1],range[2],key) else expect(finite(value,range[1],range[2]),key .. " is out of range") end
+					if key == "textureOffset" or key == "textureOpacity" then expect(node.texture ~= nil,key .. " requires a texture") end
+					if key == "gradientRotation" then expect(type(node.gradient) == "table","gradientRotation requires an explicit gradient") end
+				end
+			end
+		end
+	end
+end
+
+function UiEffects.validateTree(root, state)
+	local nodes = {};
+	local count = 0;
+	local frames = 0;
+	local visited = {}
+	local function visit(node, depth)
+		expect(type(node) == "table" and not visited[node] and depth <= 32,"invalid effects tree")
+		visited[node] = true; nodes[node.id] = node; UiEffects.validateNode(node)
+		for _, child in ipairs(node.children or {}) do visit(child, depth + 1) end
+	end
+	visit(root,0)
+	for _, node in pairs(nodes) do
+	for _, clip in ipairs(node.animations or {}) do
+		count += 1; frames += #clip.keyframes; expect(count <= 128 and frames <= 2048,"animation budget exceeded")
+		if clip.sourceId then expect(nodes[clip.sourceId] ~= nil,"unknown animation source") end
+		if clip.trigger == "action" then local source = nodes[clip.sourceId or node.id]; expect(source.type == "button" or source.type == "icon" and source.button,"action source must be clickable") end
+		if clip.trigger == "state" then expect(state[clip.stateKey] ~= nil,"unknown animation state"); if clip.stateValue ~= nil then expect(type(state[clip.stateKey]) == type(clip.stateValue),"animation state value type mismatch") end end
+	end end
+	return nodes
+end
+
+local function color(value, fallback)
+	return value and Color3.fromRGB(value[1],value[2],value[3]) or fallback or Color3.new(1,1,1)
+end
+local function corner(item, radius, scale)
+	local component = Instance.new("UICorner"); component.CornerRadius = UDim.new(scale or 0,radius or 0); component.Parent = item
+end
+local function frame(parent, x,y,w,h, tint, opacity, radius)
+	local item = Instance.new("Frame"); item.Name = "Effect"; item.BorderSizePixel = 0; item.Active = false; item.Selectable = false
+	item.Position = UDim2.fromOffset(x,y); item.Size = UDim2.fromOffset(math.max(0,w),math.max(0,h)); item.BackgroundColor3 = tint; item.BackgroundTransparency = 1 - opacity
+	if radius and radius > 0 then corner(item,radius) end; item.Parent = parent; return item
+end
+local function line(parent,x1,y1,x2,y2,width,tint,opacity)
+	local dx,dy = x2-x1,y2-y1;
+	local item = frame(parent,(x1+x2)/2,(y1+y2)/2,math.sqrt(dx*dx+dy*dy),width,tint,opacity,width/2)
+	item.AnchorPoint = Vector2.new(.5,.5); item.Rotation = math.deg(math.atan2(dy,dx)); return item
+end
+local function drawable(node)
+	return node.shape ~= nil or node.texture ~= nil or node.dropShadow ~= nil or node.highlight ~= nil
+end
+function UiEffects.needsContent(node)
+	return drawable(node) and (node.type == "panel" or node.type == "list" or node.type == "grid")
+end
+function UiEffects.needsGroup(node)
+	return node.mask == "rounded" or node.mask == "ellipse"
+end
+local contexts = setmetatable({}, {__mode="k"})
+
+function UiEffects.decorate(item,node,theme)
+	if contexts[item] then return contexts[item] end
+	UiEffects.validateNode(node)
+	local context = {item=item,node=node,theme=theme,connections={},original={},values={}}
+	contexts[item] = context
+	local hasEffects = false; for key in pairs(fields) do if node[key] ~= nil then hasEffects = true; break end end
+	if not hasEffects then return context end
+	context.position = item.Position; context.size = item.Size; context.rotation = node.rotation or item.Rotation
+	item.Rotation = context.rotation
+	if node.clip ~= nil then item.ClipsDescendants = node.clip end
+	if node.mask and node.mask ~= "none" then item.ClipsDescendants = true end
+	if UiEffects.needsGroup(node) then
+		local existing = item:FindFirstChildOfClass("UICorner"); if existing then existing:Destroy() end
+		corner(item,node.mask == "ellipse" and 0 or node.cornerRadius or theme.shape.corner,node.mask == "ellipse" and .5 or 0)
+	end
+	if UiEffects.needsContent(node) and not item:FindFirstChild("BuildKitUiContent") then
+		local content = Instance.new("Frame"); content.Name = "BuildKitUiContent"; content.BackgroundTransparency = 1; content.BorderSizePixel = 0; content.Size = UDim2.fromScale(1,1); content.Active = false; content.ZIndex = item.ZIndex + 1
+		for _, child in ipairs(item:GetChildren()) do
+			if child:IsA("GuiObject") or child:IsA("UIListLayout") or child:IsA("UIGridLayout") or child:IsA("UIPadding") then child.Parent = content end
+		end
+		content.Parent = item
+	end
+	if node.textStroke then
+		local text = item:FindFirstChild("BuildKitUiButtonText") or item
+		local previous = text:FindFirstChild("BuildKitUiTextStroke"); if previous then previous:Destroy() end
+		local stroke = Instance.new("UIStroke"); stroke.Name = "BuildKitUiTextStroke"; stroke.Color = color(node.textStroke.color,Color3.new(0,0,0)); stroke.Thickness = node.textStroke.thickness or 1; stroke.Transparency = 1 - (node.textStroke.opacity or 1); stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual; stroke.Parent = text
+	end
+	local background = nil
+	if drawable(node) then
+		local previous = item:FindFirstChild("BuildKitUiVisuals"); if previous then previous:Destroy() end
+		background = Instance.new("Frame"); background.Name = "BuildKitUiVisuals"; background.BackgroundTransparency = 1; background.BorderSizePixel = 0; background.Size = UDim2.fromScale(1,1); background.Active = false; background.ZIndex = item.ZIndex
+		local padding = item:FindFirstChildOfClass("UIPadding")
+		if padding then
+			background.Position = UDim2.fromOffset(-padding.PaddingLeft.Offset,-padding.PaddingTop.Offset)
+			background.Size = UDim2.new(1,padding.PaddingLeft.Offset+padding.PaddingRight.Offset,1,padding.PaddingTop.Offset+padding.PaddingBottom.Offset)
+		end
+		background.Parent = item
+		item.BackgroundTransparency = 1
+		item:SetAttribute("BuildKitUiBase_BackgroundTransparency",1)
+		local gradient = item:FindFirstChildOfClass("UIGradient"); if gradient and node.type ~= "label" then gradient.Enabled = false end
+		local stroke = item:FindFirstChildOfClass("UIStroke"); if stroke and stroke.Name ~= "BuildKitUiTextStroke" then stroke.Enabled = false end
+	end
+	context.background = background
+	local restored = {}
+	local function capture(target,property)
+		if target then restored[#restored+1]={target,property,target[property]} end
+	end
+	capture(item,"BackgroundColor3")
+	local textTarget = item:FindFirstChild("BuildKitUiButtonText") or item
+	if textTarget:IsA("TextLabel") or textTarget:IsA("TextButton") or textTarget:IsA("TextBox") then capture(textTarget,"TextColor3") end
+	capture(item:FindFirstChild("Fill"),"BackgroundColor3")
+	capture(item:FindFirstChildOfClass("UICorner"),"CornerRadius")
+	capture(item:FindFirstChildOfClass("UIGradient"),"Rotation")
+	capture(item:FindFirstChildOfClass("UIStroke"),"Color"); capture(item:FindFirstChildOfClass("UIStroke"),"Thickness")
+	local function remember(target,property)
+		local key = "BuildKitUiBase_" .. property
+		local base = target:GetAttribute(key)
+		if base == nil then base = target[property]; target:SetAttribute(key,base) end
+		context.original[#context.original + 1] = {target,property,base}
+	end
+	local originalTargets = item:GetDescendants(); table.insert(originalTargets,1,item)
+	for _, target in ipairs(originalTargets) do
+		if target:IsA("GuiObject") then
+			remember(target,"BackgroundTransparency")
+			if target:IsA("TextLabel") or target:IsA("TextButton") or target:IsA("TextBox") then remember(target,"TextTransparency") end
+			if target:IsA("ImageLabel") or target:IsA("ImageButton") then remember(target,"ImageTransparency") end
+		elseif target:IsA("UIStroke") then remember(target,"Transparency") end
+	end
+	function context.paint(values)
+		values = values or {}
+		if not background or not background.Parent then return end
+		local originalBackground = background
+		background = Instance.new("Frame")
+		local staged = background
+		local ok, failure = pcall(function()
+		local size = item.AbsoluteSize;
+	local width,height = math.max(1,size.X),math.max(1,size.Y)
+		if size.X < 1 or size.Y < 1 then
+			local w,h = string.match(node.size or "","^(%d+%.?%d*),(%d+%.?%d*)$"); width,height = tonumber(w) or 128,tonumber(h) or 128
+		end
+		local palette = theme.palette;
+	local base = color(values.bg or node.bg,color(palette.surface))
+		if node.type == "button" and not values.bg and not node.bg then base = color(palette[node.variant == "secondary" and "surfaceAlt" or node.variant == "danger" and "danger" or "accent"]) end
+		local points = UiEffects.shapePoints(node.shape);
+	local radius = values.cornerRadius or node.cornerRadius or theme.shape.corner or 0
+		local opacity = 1 - (node.transparency or (node.type == "label" and 1 or 0))
+		local gradient = node.gradient
+		if gradient == nil and (node.type == "panel" or node.type == "grid" or node.type == "button" and node.variant ~= "ghost") then local low = 255 * (1 - (theme.effects.gradient or 0)); gradient = {colors={{255,255,255},{low,low,low}},rotation=theme.effects.gradientRotation or 90} end
+		local angle = math.rad(values.gradientRotation or (type(gradient) == "table" and gradient.rotation or 0));
+	local gx,gy = math.cos(angle),math.sin(angle)
+		local function fillColor(x,y)
+			if type(gradient) ~= "table" then return base end
+			local t = math.clamp(.5 + (x/width-.5)*gx + (y/height-.5)*gy,0,1)
+			local tint = color(gradient.colors[1]):Lerp(color(gradient.colors[2]),t)
+			return Color3.new(base.R*tint.R,base.G*tint.G,base.B*tint.B)
+		end
+		local budget = 0
+		local function consume(amount) budget += amount; expect(budget <= 8192,"visual exceeds 8192 native pieces; increase the texture tile size") end
+		local texture = node.texture and copy(node.texture)
+		if texture then texture.offset = values.textureOffset or texture.offset; if values.textureOpacity ~= nil then texture.opacity = values.textureOpacity end end
+		local function textureRegion(parent,x,y,w,h)
+			if not texture then return end
+			local tw,th = (texture.size or {32,32})[1],(texture.size or {32,32})[2]
+			local ox,oy = (texture.offset or {0,0})[1],(texture.offset or {0,0})[2]
+			local tint = color(texture.tint);
+	local alpha = texture.opacity or .2
+			if texture.kind == "image" then
+				consume(1);
+	local image = Instance.new("ImageLabel"); image.Name = "Texture"; image.BackgroundTransparency = 1; image.BorderSizePixel = 0; image.Active = false; image.Image = string.match(texture.image,"^%d+$") and "rbxassetid://" .. texture.image or texture.image; image.ImageColor3 = tint; image.ImageTransparency = 1-alpha
+				local fit = texture.fit or "tile"; image.ScaleType = fit == "tile" and Enum.ScaleType.Tile or fit == "fit" and Enum.ScaleType.Fit or fit == "crop" and Enum.ScaleType.Crop or Enum.ScaleType.Stretch
+				image.TileSize = UDim2.fromOffset(tw,th)
+				if fit == "tile" then ox,oy = ox % tw - tw,oy % th - th end
+				image.Position = UDim2.fromOffset(ox-x,oy-y); image.Size = UDim2.fromOffset(width+(fit == "tile" and tw*2 or 0),height+(fit == "tile" and th*2 or 0)); image.Parent = parent; return
+			end
+			for row = math.floor((y-oy)/th),math.ceil((y+h-oy)/th)-1 do
+	for column = math.floor((x-ox)/tw),math.ceil((x+w-ox)/tw)-1 do
+				local tx,ty = column*tw+ox-x,row*th+oy-y
+				consume(texture.kind == "studs" and 5 or texture.kind == "checker" and 2 or texture.kind == "stripes" and 2 or 1)
+				if texture.kind == "checker" then frame(parent,tx,ty,tw/2,th/2,tint,alpha); frame(parent,tx+tw/2,ty+th/2,tw/2,th/2,tint,alpha)
+				elseif texture.kind == "dots" then frame(parent,tx+tw/3,ty+th/3,tw/3,th/3,tint,alpha,math.min(tw,th)/6)
+				elseif texture.kind == "diamonds" then local tile = frame(parent,tx+tw/2,ty+th/2,tw*.53,th*.53,tint,alpha); tile.AnchorPoint=Vector2.new(.5,.5); tile.Rotation=45
+				elseif texture.kind == "stripes" then line(parent,tx-tw/2,ty+th,tx+tw/2,ty,tw/4,tint,alpha); line(parent,tx+tw/2,ty+th,tx+tw*1.5,ty,tw/4,tint,alpha)
+				elseif texture.kind == "studs" then
+					frame(parent,tx+tw/5,ty+th/5,tw*.6,th*.6,tint,alpha,math.min(tw,th)/12)
+					line(parent,tx+tw/5,ty+th*.8,tx+tw/5,ty+th/5,2,Color3.new(1,1,1),alpha*.6); line(parent,tx+tw/5,ty+th/5,tx+tw*.8,ty+th/5,2,Color3.new(1,1,1),alpha*.6)
+					line(parent,tx+tw/5,ty+th*.8,tx+tw*.8,ty+th*.8,2,Color3.new(0,0,0),alpha*.4); line(parent,tx+tw*.8,ty+th*.8,tx+tw*.8,ty+th/5,2,Color3.new(0,0,0),alpha*.4)
+				end
+			end end
+		end
+		local function solidShape(parent,tint,alpha,shadowOffset,expand)
+			local ox,oy = shadowOffset[1]-expand,shadowOffset[2]-expand;
+	local w,h = width+expand*2,height+expand*2
+			if #points == 0 then consume(1); return frame(parent,ox,oy,w,h,tint,alpha,radius+expand) end
+			-- ponytail: 128 scanlines bound native vector cost; use uploaded art for print-resolution silhouettes.
+			for row = 0,127 do
+				local py = (row+.5)/128*100;
+	local intersections = {}
+				for i,point in ipairs(points) do local other = points[i % #points + 1]; if (point[2] <= py and other[2] > py) or (other[2] <= py and point[2] > py) then intersections[#intersections+1] = point[1]+(py-point[2])/(other[2]-point[2])*(other[1]-point[1]) end end
+				table.sort(intersections)
+				for i = 1,#intersections-1,2 do consume(1); frame(parent,ox+intersections[i]/100*w,oy+row/128*h,(intersections[i+1]-intersections[i])/100*w,h/128+.1,tint,alpha) end
+			end
+		end
+		if node.dropShadow then
+			local shadow = node.dropShadow;
+	local blur = shadow.blur or 4;
+	local steps = math.max(1,math.min(6,math.ceil(blur/3)))
+			for step = steps,1,-1 do solidShape(background,color(shadow.color,Color3.new(0,0,0)),(shadow.opacity or .4)/steps,shadow.offset or {0,4},blur*step/steps) end
+		end
+		if #points == 0 then
+			local surface = frame(background,0,0,width,height,base,opacity,radius); surface.ClipsDescendants = true; consume(1)
+			if type(gradient) == "table" then local component = Instance.new("UIGradient"); component.Color = ColorSequence.new(color(gradient.colors[1]),color(gradient.colors[2])); component.Rotation = math.deg(angle); component.Parent = surface end
+			textureRegion(surface,0,0,width,height)
+		else
+			for row = 0,127 do
+				local py = (row+.5)/128*100;
+	local intersections = {}
+				for i,point in ipairs(points) do local other = points[i % #points+1]; if (point[2] <= py and other[2] > py) or (other[2] <= py and point[2] > py) then intersections[#intersections+1] = point[1]+(py-point[2])/(other[2]-point[2])*(other[1]-point[1]) end end
+				table.sort(intersections)
+				for i = 1,#intersections-1,2 do
+					local x,y,w,h = intersections[i]/100*width,row/128*height,(intersections[i+1]-intersections[i])/100*width,height/128+.1
+					consume(1);
+	local strip = frame(background,x,y,w,h,Color3.new(1,1,1),opacity); strip.ClipsDescendants = true
+					local gradientLine = Instance.new("UIGradient"); gradientLine.Color = ColorSequence.new(fillColor(x,y),fillColor(x+w,y)); gradientLine.Parent = strip
+					textureRegion(strip,x,y,w,h)
+				end
+			end
+		end
+		local thickness = values.strokeThickness or node.strokeThickness or theme.shape.stroke or 0
+		local strokeColor = color(values.strokeColor or node.strokeColor,color(palette.stroke))
+		if thickness > 0 then
+			if #points == 0 then local border = frame(background,thickness/2,thickness/2,width-thickness,height-thickness,base,0,radius);
+	local stroke = Instance.new("UIStroke"); stroke.Thickness=thickness; stroke.Color=strokeColor; stroke.Parent=border
+			else for index,point in ipairs(points) do local other = points[index % #points+1]; consume(1); line(background,point[1]/100*width,point[2]/100*height,other[1]/100*width,other[2]/100*height,thickness,strokeColor,1) end end
+		end
+		if node.highlight then
+			local light = node.highlight;
+	local inset = light.thickness or 1;
+	local border = frame(background,inset,inset,width-inset*2,height-inset*2,Color3.new(1,1,1),0,radius);
+	local stroke = Instance.new("UIStroke"); stroke.Thickness=inset; stroke.Color=color(light.color); stroke.Transparency=1-(light.opacity or .5); stroke.Parent=border
+		end
+		end)
+		background = originalBackground
+		if ok then
+			background:ClearAllChildren()
+			for _, child in ipairs(staged:GetChildren()) do child.Parent = background end
+		end
+		staged:Destroy()
+		if not ok then error(failure,0) end
+	end
+	function context.apply(values, painted)
+		values = values or {}; context.values = values
+		if values.offset then item.Position = context.position + UDim2.fromOffset(values.offset[1],values.offset[2]) end
+		if values.size then item.Size = UDim2.fromOffset(values.size[1],values.size[2]) end
+		item.Rotation = values.rotation or context.rotation
+		local repaint = false
+		for _, key in ipairs({"bg","strokeColor","strokeThickness","cornerRadius","textureOffset","textureOpacity","gradientRotation"}) do if values[key] ~= nil then repaint = true end end
+		if repaint and not painted then context.paint(values) end
+		if values.bg and not background then item.BackgroundColor3 = color(values.bg) end
+		if values.color then
+			local target = item:FindFirstChild("BuildKitUiButtonText") or item
+			if target:IsA("TextLabel") or target:IsA("TextButton") or target:IsA("TextBox") then target.TextColor3 = color(values.color) end
+			local fill = item:FindFirstChild("Fill"); if fill then fill.BackgroundColor3 = color(values.color) end
+		end
+		if values.cornerRadius ~= nil and not background then local component=item:FindFirstChildOfClass("UICorner"); if component then component.CornerRadius=UDim.new(0,values.cornerRadius) end end
+		if values.strokeColor or values.strokeThickness then local stroke=item:FindFirstChildOfClass("UIStroke"); if stroke then if values.strokeColor then stroke.Color=color(values.strokeColor) end; if values.strokeThickness then stroke.Thickness=values.strokeThickness end end end
+		if values.gradientRotation ~= nil then local component=item:FindFirstChildOfClass("UIGradient"); if component then component.Rotation=values.gradientRotation end end
+		item:SetAttribute("BuildKitUiOpacity",values.opacity or node.opacity or 1)
+		local targets = item:GetDescendants(); table.insert(targets,1,item)
+		for _, target in ipairs(targets) do
+			local alpha = 1;
+	local ancestor = target
+			while ancestor do alpha *= ancestor:GetAttribute("BuildKitUiOpacity") or 1; ancestor = ancestor.Parent end
+			local function applyAlpha(property)
+				local key = "BuildKitUiBase_" .. property;
+	local base = target:GetAttribute(key)
+				if base == nil then base=target[property]; target:SetAttribute(key,base) end
+				target[property]=1-(1-base)*alpha
+			end
+			if target:IsA("GuiObject") then
+				applyAlpha("BackgroundTransparency")
+				if target:IsA("TextLabel") or target:IsA("TextButton") or target:IsA("TextBox") then applyAlpha("TextTransparency") end
+				if target:IsA("ImageLabel") or target:IsA("ImageButton") then applyAlpha("ImageTransparency") end
+			elseif target:IsA("UIStroke") then applyAlpha("Transparency") end
+		end
+	end
+	function context.reset()
+		item.Position = context.position; item.Size = context.size; item.Rotation = context.rotation
+		for _, entry in ipairs(restored) do if entry[1].Parent then entry[1][entry[2]]=entry[3] end end
+		context.paint({}); context.apply({})
+	end
+	context.paint({}); context.apply({})
+	if background then context.connections[#context.connections+1]=item:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() context.paint(context.values); context.apply(context.values,true) end) end
+	context.connections[#context.connections+1]=item.Destroying:Connect(function() for _, connection in ipairs(context.connections) do connection:Disconnect() end; contexts[item]=nil end)
+	return context
+end
+
+function UiEffects.sample(clip,time)
+	local frames = clip.keyframes;
+	local left,right = frames[1],frames[#frames]
+	if time <= 0 then return copy(left.values) end
+	if time >= right.time then return copy(right.values) end
+	for index=2,#frames do if frames[index].time > time then left,right=frames[index-1],frames[index]; break end end
+	local t = math.clamp((time-left.time)/(right.time-left.time),0,1)
+	if clip.easing == "easeIn" then t=t*t elseif clip.easing == "easeOut" then t=1-(1-t)^2 elseif clip.easing == "easeInOut" then t=t<.5 and 2*t*t or 1-(-2*t+2)^2/2 end
+	local values = {}
+	for key,value in pairs(left.values) do if type(value) == "table" then local result={}; for index,item in ipairs(value) do result[index]=item+(right.values[key][index]-item)*t end; values[key]=result else values[key]=value+(right.values[key]-value)*t end end
+	return values
+end
+
+function UiEffects.runtime(root,nodes,initialState,theme)
+	local authored = UiEffects.validateTree(root,initialState);
+	local contextsById = {};
+	local active = {};
+	local connections = {};
+	local versions = {};
+	local state=copy(initialState);
+	local sequence=0;
+	local disposed=false
+	local hasAnimations=false
+	for _,node in pairs(authored) do if node.animations and #node.animations > 0 then hasAnimations=true; break end end
+	for id,node in pairs(authored) do if nodes[id] then contextsById[id]=UiEffects.decorate(nodes[id],node,theme) end end
+	local controller = {}
+	local function reduced()
+		local ok,value=pcall(function() return game:GetService("GuiService").ReducedMotionEnabled end); return ok and value == true
+	end
+	local function visible(id)
+		local item=nodes[id]; if not item or not item.Parent then return false end
+		while item do if item:IsA("GuiObject") and (not item.Visible or item:GetAttribute("BuildKitUiClosing")) then return false end; item=item.Parent end
+		return true
+	end
+	local function finish(entry,cancelled)
+		if active[entry.key] ~= entry then return end; active[entry.key]=nil
+		local context=contextsById[entry.id]; if context and context.reset and (cancelled or entry.clip.fill ~= "forwards") then context.reset() end
+		if entry.done then entry.done() end
+	end
+	function controller.stop(id)
+		local entries={}; for _,entry in pairs(active) do if not id or id == entry.id then entries[#entries+1]=entry end end
+		for _,entry in ipairs(entries) do finish(entry,true) end
+	end
+	local function play(id,clip,done)
+		local context=contextsById[id]; if not context or not context.apply then if done then done() end; return end
+		local key=id .. "\0" .. clip.id; if active[key] then finish(active[key],true) end
+		if reduced() then if clip.reducedMotion ~= "skip" and clip.fill == "forwards" then context.apply(UiEffects.sample(clip,clip.keyframes[#clip.keyframes].time)) end; if done then done() end; return end
+		sequence+=1; active[key]={key=key,id=id,clip=clip,start=os.clock(),sequence=sequence,done=done}
+		if not clip.delay or clip.delay == 0 then context.apply(UiEffects.sample(clip,0)) end
+	end
+	function controller.trigger(event,sourceId)
+		if disposed then return end
+		for id,node in pairs(authored) do
+	for _,clip in ipairs(node.animations or {}) do if clip.trigger == event and (clip.sourceId or id) == sourceId and visible(id) then play(id,clip) end end end
+	end
+	function controller.setVisible(id,value)
+		local item=nodes[id]; if not item then return end
+		local was=item.Visible and not item:GetAttribute("BuildKitUiClosing")
+		if was == value then return end
+		versions[id]=(versions[id] or 0)+1;
+	local version=versions[id];
+	local affected={}
+		for candidate,target in pairs(nodes) do if candidate == id or target:IsDescendantOf(item) then affected[#affected+1]=candidate end end
+		if value then
+			for _,candidate in ipairs(affected) do controller.stop(candidate) end
+			item:SetAttribute("BuildKitUiClosing",nil); item.Visible=true
+			for _,candidate in ipairs(affected) do controller.trigger("show",candidate) end
+		else
+			for _,candidate in ipairs(affected) do controller.stop(candidate) end
+			local exits={}; for _,candidate in ipairs(affected) do if visible(candidate) then for _,clip in ipairs(authored[candidate].animations or {}) do if clip.trigger == "hide" then exits[#exits+1]={candidate,clip} end end end end
+			item:SetAttribute("BuildKitUiClosing",true)
+			local pending=#exits
+			local function complete() pending-=1; if pending <= 0 and versions[id] == version then item.Visible=false; item:SetAttribute("BuildKitUiClosing",nil) end end
+			if pending == 0 then complete() else for _,entry in ipairs(exits) do play(entry[1],entry[2],complete) end end
+		end
+	end
+	function controller.updateState(nextState)
+		for id,node in pairs(authored) do
+	for _,clip in ipairs(node.animations or {}) do
+			if clip.trigger == "state" and state[clip.stateKey] ~= nextState[clip.stateKey] and (clip.stateValue == nil or clip.stateValue == nextState[clip.stateKey]) and visible(id) then play(id,clip) end
+		end end
+		state=copy(nextState)
+	end
+	function controller.destroy()
+		if disposed then return end; disposed=true; controller.stop(); for _,connection in ipairs(connections) do connection:Disconnect() end
+	end
+	if not hasAnimations then return controller end
+	connections[#connections+1]=game:GetService("RunService").Heartbeat:Connect(function()
+		if disposed then return end
+		if reduced() then controller.stop(); return end
+		local entries={}; for _,entry in pairs(active) do entries[#entries+1]=entry end; table.sort(entries,function(a,b) return a.sequence < b.sequence end)
+		local samples={};
+	local now=os.clock()
+		for _,entry in ipairs(entries) do
+			local elapsed=now-entry.start-(entry.clip.delay or 0)
+			if elapsed >= 0 then
+				local duration=entry.clip.keyframes[#entry.clip.keyframes].time;
+	local repeats=entry.clip["repeat"] or 0
+				local done=repeats ~= -1 and elapsed >= duration*(repeats+1);
+	local cycle=done and repeats or math.floor(elapsed/duration);
+	local time=done and duration or elapsed%duration
+				if entry.clip.direction == "alternate" and cycle%2 == 1 then time=duration-time end
+				local values=UiEffects.sample(entry.clip,time)
+				if done then finish(entry,false); if entry.clip.fill == "forwards" then contextsById[entry.id].apply(values) end
+				else samples[entry.id]=samples[entry.id] or {}; for key,value in pairs(values) do samples[entry.id][key]=value end end
+			end
+		end
+		for id,values in pairs(samples) do contextsById[id].apply(values) end
+	end)
+	for id,item in pairs(nodes) do
+		connections[#connections+1]=item.MouseEnter:Connect(function() controller.trigger("hover",id) end)
+		connections[#connections+1]=item.SelectionGained:Connect(function() controller.trigger("hover",id) end)
+		local function stopHover() for target,node in pairs(authored) do
+	for _,clip in ipairs(node.animations or {}) do if clip.trigger == "hover" and (clip.sourceId or target) == id then local entry=active[target .. "\0" .. clip.id]; if entry then finish(entry,true) elseif clip.fill == "forwards" and contextsById[target].reset then contextsById[target].reset() end end end end end
+		connections[#connections+1]=item.MouseLeave:Connect(stopHover); connections[#connections+1]=item.SelectionLost:Connect(stopHover)
+		connections[#connections+1]=item.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch or input.KeyCode == Enum.KeyCode.ButtonA or input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.Space then controller.trigger("press",id) end end)
+		if item:IsA("GuiButton") then connections[#connections+1]=item.Activated:Connect(function() if visible(id) then controller.trigger("action",id) end end) end
+		controller.trigger("mount",id); controller.trigger("show",id)
+	end
+	return controller
+end
+
+--#region exports
+return {
+	element = UiEffects.element,
+	visible = UiEffects.visible,
+	shapePoints = UiEffects.shapePoints,
+	validateNode = UiEffects.validateNode,
+	validateTree = UiEffects.validateTree,
+	needsContent = UiEffects.needsContent,
+	needsGroup = UiEffects.needsGroup,
+	decorate = UiEffects.decorate,
+	sample = UiEffects.sample,
+	runtime = UiEffects.runtime,
+}
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX14">
 				<Properties>
 					<string name="Name">Handlers</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -4180,7 +4965,19 @@ local RUNTIME_SOURCE = require(script.Parent.Core).RUNTIME_SOURCE
 local HttpService = require(script.Parent.Core).HttpService
 local StageCommit = require(script.Parent.StageCommit)
 local FxParts = require(script.Parent.FxParts)
+local MeshImport = require(script.Parent.MeshImport)
+local Detail = require(script.Parent.Detail)
+local AvatarPreview = require(script.Parent.AvatarPreview)
+local UiEffects = require(script.Parent.UiEffects)
 --#endregion
+
+local insertAvatar
+local function optionalTarget(target, fallback)
+	if target == nil then return fallback end
+	local inst = findInst(target)
+	if not inst then error("target not found: " .. tostring(target)) end
+	return inst
+end
 
 local VIEW_DIRS = {
 	front = Vector3.new(0, 0.15, 1),
@@ -5492,7 +6289,7 @@ local function p4BulkTargets(args, label)
 			for _, inst in ipairs(root:GetDescendants()) do table.insert(candidates, inst) end
 		end
 		for _, inst in ipairs(candidates) do
-			local ok = (root == workspace or inst == root or inst:IsDescendantOf(root))
+			local ok = (inst == root or inst:IsDescendantOf(root))
 			if ok and nameQ then
 				local name = string.lower(inst.Name)
 				ok = sel.exact == true and name == nameQ or sel.exact ~= true and string.find(name, nameQ, 1, true) ~= nil
@@ -6310,8 +7107,7 @@ function handlers.sound(args)
 	local SoundService = game:GetService("SoundService")
 
 	if mode == "list" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		local out = {}
 		for _, d in ipairs(host:GetDescendants()) do
 			if d:IsA("Sound") then
@@ -6323,8 +7119,7 @@ function handlers.sound(args)
 	end
 
 	if mode == "remove" then
-		local host = args.target and findInst(args.target) or SoundService
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, SoundService)
 		return recorded("BuildKit sound remove", function()
 			local removed = 0
 			for _, d in ipairs(host:GetDescendants()) do
@@ -6339,12 +7134,7 @@ function handlers.sound(args)
 
 	if mode ~= "add" then error("sound mode must be add, remove, or list") end
 
-	local parent = SoundService
-	if args.target ~= nil then
-		local inst = findInst(args.target)
-		if not inst then error("target not found: " .. tostring(args.target)) end
-		parent = inst
-	end
+	local parent = optionalTarget(args.target, SoundService)
 	local soundId = soundAssetId(args.soundId, "sound add")
 	return recorded("BuildKit sound", function()
 		local s = Instance.new("Sound")
@@ -6373,8 +7163,7 @@ function handlers.constraint(args)
 	local mode = string.lower(tostring(args.mode or "add"))
 
 	if mode == "list" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		local out = {}
 		for _, d in ipairs(host:GetDescendants()) do
 			if d:IsA("Constraint") or d:IsA("WeldConstraint") or d:IsA("Motor6D") then
@@ -6386,8 +7175,7 @@ function handlers.constraint(args)
 	end
 
 	if mode == "remove" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		return recorded("BuildKit constraint remove", function()
 			local removed = 0
 			for _, d in ipairs(host:GetDescendants()) do
@@ -6554,8 +7342,7 @@ end
 -- it didn't pre-name. Read-only.
 function handlers.find(args)
 	local CS = game:GetService("CollectionService")
-	local root = (args.root and findInst(args.root)) or workspace
-	if not root then error("find root not found: " .. tostring(args.root)) end
+	local root = optionalTarget(args.root, workspace)
 	local limit = math.clamp(tonumber(args.limit) or 50, 1, 500)
 	local nameQ = args.name and string.lower(tostring(args.name)) or nil
 	local exact = args.exact == true
@@ -6565,7 +7352,7 @@ function handlers.find(args)
 	local center, radius
 	if type(args.near) == "table" then
 		local n = args.near
-		if n.target then local ti = findInst(n.target); if ti then center = (bboxOf(ti)) end
+		if n.target then center = (bboxOf(optionalTarget(n.target, workspace)))
 		elseif type(n.point) == "table" and #n.point == 3 then center = Vector3.new(n.point[1], n.point[2], n.point[3]) end
 		radius = tonumber(n.radius) or 50
 	end
@@ -6573,7 +7360,7 @@ function handlers.find(args)
 	local out = {}
 	for _, inst in ipairs(candidates) do
 		local ok = true
-		if args.tag and root ~= workspace and inst ~= root and not inst:IsDescendantOf(root) then ok = false end
+		if args.tag and inst ~= root and not inst:IsDescendantOf(root) then ok = false end
 		if ok and nameQ then
 			local ln = string.lower(inst.Name)
 			ok = exact and (ln == nameQ) or (not exact and string.find(ln, nameQ, 1, true) ~= nil)
@@ -6651,9 +7438,25 @@ end
 function handlers.script(args)
 	local mode = args.mode or "read"
 	local function lineCount(src) return select(2, src:gsub("\n", "\n")) + 1 end
-	if mode == "list" then
-		local root = (args.target and findInst(args.target)) or game
-		if not root then error("script list root not found: " .. tostring(args.target)) end
+	if mode == "snapshot" then
+		local root = optionalTarget(args.target, game)
+		local editor = game:GetService("ScriptEditorService")
+		local out, bytes = {}, 0
+		local instances = root:GetDescendants()
+		if root:IsA("LuaSourceContainer") then table.insert(instances, 1, root) end
+		for _, inst in ipairs(instances) do
+			if inst:IsA("LuaSourceContainer") then
+				local source = editor:GetEditorSource(inst)
+				bytes += #source
+				if #out >= 1000 or bytes > 8 * 1024 * 1024 then error("Script snapshot exceeds 1000 scripts / 8 MiB; choose a narrower root") end
+				local dmPath, node = {}, inst
+				while node and node ~= game do table.insert(dmPath, 1, node.Name); node = node.Parent end
+				out[#out + 1] = { path = inst:GetFullName(), dmPath = dmPath, class = inst.ClassName, source = source }
+			end
+		end
+		return { mode = mode, scripts = out, count = #out, bytes = bytes }
+	elseif mode == "list" then
+		local root = optionalTarget(args.target, game)
 		local out = {}
 		for _, d in ipairs(root:GetDescendants()) do
 			if d:IsA("LuaSourceContainer") then
@@ -6664,8 +7467,7 @@ function handlers.script(args)
 	elseif mode == "find" then
 		local q = tostring(args.query or "")
 		if q == "" then error("script find needs query") end
-		local root = (args.target and findInst(args.target)) or game
-		if not root then error("script find root not found: " .. tostring(args.target)) end
+		local root = optionalTarget(args.target, game)
 		local limit = math.clamp(tonumber(args.limit) or 100, 1, 500)
 		local matches = {}
 		for _, d in ipairs(root:GetDescendants()) do
@@ -6800,7 +7602,7 @@ function handlers.group(args)
 	else
 		local m = findInst(args.target)
 		if not m then error("weld target not found: " .. tostring(args.target)) end
-		local anchor = m.PrimaryPart or (m:IsA("BasePart") and m) or m:FindFirstChildWhichIsA("BasePart", true)
+		local anchor = (m:IsA("Model") and m.PrimaryPart) or (m:IsA("BasePart") and m) or m:FindFirstChildWhichIsA("BasePart", true)
 		if not anchor then error("weld: no BasePart under " .. m:GetFullName()) end
 		local made = 0
 		recorded("BuildKit weld", function()
@@ -6855,13 +7657,16 @@ function handlers.checkpoint(args)
 			error("no checkpoint named " .. tostring(name))
 		end
 		return recorded("BuildKit restore " .. name, function()
-			local cur = cp.parent and cp.parent:FindFirstChild(cp.origName)
-			if cur then
-				cur.Parent = nil -- ponytail: Parent=nil not Destroy() so undo of a restore works
-			end
+			local cur = cp.instance
+			if cur.Parent ~= nil and cur.Parent ~= cp.parent then error("checkpoint target moved; save a new checkpoint") end
 			local fresh = cp.clone:Clone()
+			if not fresh then error("checkpoint is not archivable") end
 			fresh.Name = cp.origName
 			fresh.Parent = cp.parent or workspace
+			if cur.Parent ~= nil then
+				cur.Parent = nil -- ponytail: Parent=nil not Destroy() so undo of a restore works
+			end
+			cp.instance = fresh
 			return { mode = "restore", name = name, restored = fresh:GetFullName() }
 		end)
 	end
@@ -6869,12 +7674,16 @@ function handlers.checkpoint(args)
 	if not inst then
 		error("target not found: " .. tostring(args.target))
 	end
-	if checkpoints[name] and checkpoints[name].clone then
-		checkpoints[name].clone:Destroy()
+	if not checkpoints[name] then
+		local count = 0
+		for _ in pairs(checkpoints) do count += 1 end
+		if count >= 32 then error("checkpoint limit reached (32); reuse an existing checkpoint name") end
 	end
 	local clone = inst:Clone()
+	if not clone then error("checkpoint target is not archivable") end
 	clone.Parent = nil -- ponytail: parentless + held by `checkpoints` ref = undo-proof; never enters the datamodel
-	checkpoints[name] = { clone = clone, parent = inst.Parent, origName = inst.Name }
+	if checkpoints[name] then checkpoints[name].clone:Destroy() end
+	checkpoints[name] = { clone = clone, parent = inst.Parent, origName = inst.Name, instance = inst }
 	local c, sz = bboxOf(inst)
 	return { mode = "save", name = name, of = inst:GetFullName(), size = { r1(sz.X), r1(sz.Y), r1(sz.Z) } }
 end
@@ -6898,20 +7707,25 @@ function handlers.navcheck(args)
 		WaypointSpacing = args.waypointSpacing or 4,
 	})
 	local ok, err = pcall(function() path:ComputeAsync(from, to) end)
-	local old = workspace:FindFirstChild("BuildKitNavPath") -- clear any prior viz
-	if old then old:Destroy() end
 	local res = { from = { r1(from.X), r1(from.Y), r1(from.Z) }, to = { r1(to.X), r1(to.Y), r1(to.Z) } }
-	if not ok then res.status = "Error"; res.error = tostring(err); return res end
+	if not ok then path:Destroy(); res.status = "Error"; res.error = tostring(err); return res end
 	local wps = path:GetWaypoints()
 	res.status = path.Status.Name
 	res.reachable = (path.Status == Enum.PathStatus.Success)
+	path:Destroy()
 	res.waypointCount = #wps
 	local len, jumps = 0, 0
 	for i = 2, #wps do len = len + (wps[i].Position - wps[i - 1].Position).Magnitude end
 	for _, w in ipairs(wps) do if w.Action == Enum.PathWaypointAction.Jump then jumps = jumps + 1 end end
 	res.pathLength, res.jumps = r1(len), jumps
 	if args.visualize and #wps > 0 then
+		local old = workspace:FindFirstChild("BuildKitNavPath")
+		if old then
+			if old:GetAttribute("BuildKitNavPreview") ~= true then error("BuildKitNavPath already exists and is not an owned preview") end
+			old:Destroy()
+		end
 		local folder = Instance.new("Folder"); folder.Name = "BuildKitNavPath"; folder.Parent = workspace
+		folder:SetAttribute("BuildKitNavPreview", true)
 		for _, w in ipairs(wps) do
 			local m = Instance.new("Part")
 			m.Shape = Enum.PartType.Ball; m.Size = Vector3.new(0.6, 0.6, 0.6); m.Position = w.Position
@@ -7045,7 +7859,7 @@ end
 -- flags Precise-collision MeshParts, unanchored geometry, far-from-origin parts, big
 -- models, StreamingEnabled. fix=true lowers Precise->Box CollisionFidelity (one undo).
 function handlers.optimize(args)
-	local root = findInst(args.target) or workspace
+	local root = optionalTarget(args.target, workspace)
 	local parts, meshParts, unanchored, decals, far = 0, 0, 0, 0, 0
 	local precise, bigModels = {}, {}
 	for _, d in ipairs(root:GetDescendants()) do
@@ -7055,8 +7869,7 @@ function handlers.optimize(args)
 			if d.Position.Magnitude > 10000 then far = far + 1 end
 			if d:IsA("MeshPart") then
 				meshParts = meshParts + 1
-				-- selene: allow(incorrect_standard_library_use) -- CollisionFidelity.Precise exists in Roblox; selene 0.31's bundled std is stale
-				if d.CollisionFidelity == Enum.CollisionFidelity.Precise then precise[#precise + 1] = d end
+				if d.CollisionFidelity == Enum.CollisionFidelity.PreciseConvexDecomposition then precise[#precise + 1] = d end
 			end
 		elseif d:IsA("Decal") or d:IsA("Texture") then
 			decals = decals + 1
@@ -7349,6 +8162,33 @@ local SYNC_CLASSES = { Script = true, LocalScript = true, ModuleScript = true }
 function handlers.sync(args)
 	local items = args.items or {}
 	if #items == 0 then error("sync: no items") end
+	-- Targeted edits reuse sync, but compare against the editor buffer at the write boundary.
+	-- Keep guarded edits single-script so an editor retry cannot partially apply a batch.
+	if #items == 1 and items[1].expectedSource ~= nil then
+		local item = items[1]
+		if type(item.expectedSource) ~= "string" or type(item.source) ~= "string" or #item.source > 2 * 1024 * 1024 then error("sync: invalid guarded source") end
+		if type(item.dmPath) ~= "table" or #item.dmPath < 2 then error("sync: invalid guarded path") end
+		local inst = game:GetService(item.dmPath[1])
+		for i = 2, #item.dmPath do
+			local child, matches = nil, 0
+			for _, candidate in ipairs(inst:GetChildren()) do
+				if candidate.Name == item.dmPath[i] then child = candidate; matches += 1 end
+			end
+			if matches ~= 1 then error("sync: guarded path is missing or ambiguous") end
+			inst = child
+		end
+		if not inst:IsA("LuaSourceContainer") or inst.ClassName ~= item.className then error("sync: guarded target changed class") end
+		return recorded("BuildKit Script Edit", function()
+			local stale = false
+			game:GetService("ScriptEditorService"):UpdateSourceAsync(inst, function(current)
+				if current ~= item.expectedSource then stale = true; return nil end
+				return item.source
+			end)
+			if stale then error("sync: script changed after preview; refresh before applying") end
+			return { items = { { path = inst:GetFullName(), action = "updated" } }, updated = 1, created = 0, replaced = 0 }
+		end)
+	end
+	for _, item in ipairs(items) do if item.expectedSource ~= nil then error("sync: guarded edits require exactly one item") end end
 	return recorded("BuildKit Sync", function()
 		local Selection = game:GetService("Selection")
 		local synced, results = {}, {}
@@ -7439,12 +8279,22 @@ function handlers.build(spec, stageContext)
 	local ownsLock = stageContext == nil
 	local ok, result = pcall(function()
 		return recorded("BuildKit build " .. tostring(spec.kind), function()
-		prepSpec(spec) -- apply era preset + real-proportion default size before building
 		FxParts.buildWarnings = {} -- reset primitive-guard warnings for this build (shared upvalue with makePart)
 		local model
-		if spec.kind == "room" then
-			model = buildRoom(spec)
-		elseif spec.kind == "stairs" then
+		local isAvatarPreview = false
+		if spec.meshImport or spec.mesh then
+			model = MeshImport.build(spec, stageContext)
+		elseif spec.avatar then
+			local built = AvatarPreview.build(spec, function(args, private)
+				return insertAvatar(args, private)
+			end)
+			model = built.model
+			isAvatarPreview = true
+		else
+			prepSpec(spec) -- apply era preset + real-proportion default size before building
+			if spec.kind == "room" then
+				model = buildRoom(spec)
+			elseif spec.kind == "stairs" then
 			model = buildStairs(spec)
 		elseif spec.kind == "slab" then
 			model = buildSlab(spec)
@@ -7482,11 +8332,15 @@ function handlers.build(spec, stageContext)
 			model = buildProp(spec)
 		else
 			error("unknown build kind: " .. tostring(spec.kind))
+			end
 		end
-		-- opt-in quality pass (csg shell / weathering), then make it parametric
-		applyQuality(model, spec)
-		tagBuildKit(model, spec)
-		watchBuildKit(model)
+		-- Avatar previews are already assembled by Roblox and must never enter the
+		-- primitive quality/CSG or parametric regeneration paths.
+		if not isAvatarPreview then
+			applyQuality(model, spec)
+			tagBuildKit(model, spec)
+			watchBuildKit(model)
+		end
 		local parts = 0
 		for _, d in ipairs(model:GetDescendants()) do
 			if d:IsA("BasePart") then
@@ -7594,6 +8448,7 @@ local UI_FONT_NAMES = {
 }
 
 local UI_NODE_KEYS = {
+	shape=true,texture=true,rotation=true,opacity=true,clip=true,mask=true,locked=true,textStroke=true,dropShadow=true,highlight=true,animations=true,
 	id = true, type = true, name = true, text = true, title = true, variant = true, font = true, size = true,
 	anchor = true, position = true, offset = true, fill = true, align = true, padding = true, gradient = true, manualLayout = true,
 	gap = true, value = true, label = true, showValue = true, image = true, placeholder = true,
@@ -7635,6 +8490,8 @@ for _, item in ipairs(gui:GetDescendants()) do
 end
 
 local applying = false
+local effectsModule = gui:FindFirstChild("BuildKitUiEffects")
+local effects = nil
 local MAX_RUNTIME_STRING_LENGTH = 4096
 local function isFiniteNumber(value)
 	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -7658,7 +8515,7 @@ local function applyBinding(binding)
 	end
 	local value = state[binding.key]
 	if binding.property == "visible" and item:IsA("GuiObject") then
-		item.Visible = value == true
+		if effects then effects.setVisible(binding.nodeId,value == true) else item.Visible = value == true end
 	elseif binding.property == "text" and isTextNode(item) then
 		item.Text = displayValue(value)
 		local overlay = item:FindFirstChild("BuildKitUiButtonText")
@@ -7769,7 +8626,7 @@ local function isEffectivelyVisible(item)
 	end
 	local current = item
 	while current and current ~= gui do
-		if current:IsA("GuiObject") and not current.Visible then
+		if current:IsA("GuiObject") and (not current.Visible or current:GetAttribute("BuildKitUiClosing")) then
 			return false
 		end
 		current = current.Parent
@@ -7791,6 +8648,7 @@ local function dispatch(actions, input)
 	local okApply, applyError = pcall(function()
 		state = nextState
 		applyBindings(data.bindings)
+		if effects then effects.updateState(state) end
 	end)
 	applying = false
 	if not okApply then
@@ -7798,6 +8656,9 @@ local function dispatch(actions, input)
 	end
 end
 
+-- Mount motion before input listeners so click-triggered clips see the source's pre-dispatch visibility.
+applyBindings(data.bindings)
+if effectsModule and data.root and data.theme then effects = require(effectsModule).runtime(data.root,nodes,state,data.theme) end
 for _, interaction in ipairs(data.interactions or {}) do
 	local item = nodes[interaction.nodeId]
 	if item then
@@ -7827,6 +8688,7 @@ if not okInitial then
 end
 gui:SetAttribute("BuildKitUiRuntimeActive", true)
 gui:SetAttribute("BuildKitUiRuntimeMode", "simulation")
+gui.Destroying:Connect(function() if effects then effects.destroy() end end)
 ]==]
 
 local function uiError(message)
@@ -8144,6 +9006,7 @@ local function validateUiDocument(spec)
 	local visible = {}
 	local parents = {}
 	local nodeCount = validateUiNode(spec.root, 0, seen, nodeTypes, clickable, visible, parents, nil)
+	UiEffects.validateTree(spec.root,cleanState)
 	if nodeCount > UI_LIMITS.nodes then
 		uiError("document exceeds " .. tostring(UI_LIMITS.nodes) .. " nodes")
 	end
@@ -8288,6 +9151,8 @@ local function validateUiDocument(spec)
 		end
 	end
 	local runtimeData = {
+		root = spec.root,
+		theme = type(spec.theme) == "table" and gmerge(GUI_DEFAULT_THEME,spec.theme) or GUI_DEFAULT_THEME,
 		initialState = cleanState,
 		interactions = cleanInteractions,
 		bindings = cleanBindings,
@@ -8499,6 +9364,9 @@ local function installUiDocument(doc)
 		data.Parent = newGui
 
 		local runtime = Instance.new("LocalScript")
+		local effectsModule = script.Parent.UiEffects:Clone()
+		effectsModule.Name = "BuildKitUiEffects"
+		effectsModule.Parent = newGui
 		runtime.Name = "BuildKitUiRuntime"
 		runtime.Source = UI_RUNTIME_SOURCE
 		runtime.Parent = newGui
@@ -8579,7 +9447,7 @@ local function clearPreview(coreGui, name)
 	local n = 0
 	for _, ch in ipairs(coreGui:GetChildren()) do
 		local tag = ch:GetAttribute("BuildKitPreview")
-		if (name == nil and tag ~= nil) or tag == name then
+		if tag ~= nil and (name == nil or tag == name) then
 			ch:Destroy()
 			n += 1
 		end
@@ -9006,7 +9874,7 @@ local function seatAllAccessories(model)
 	return seated, issues, debug
 end
 
-function handlers.avatar_insert(args)
+insertAvatar = function(args, returnModel)
 	if type(args.assets) ~= "table" then
 		error("avatar_insert needs an assets array")
 	end
@@ -9091,7 +9959,9 @@ function handlers.avatar_insert(args)
 		-- Parent before anything else: layered clothing handles are welded onto the body when the
 		-- character joins the world. Anchoring them first freezes each handle at its asset-local
 		-- CFrame, which scatters the garment across the place instead of dressing the character.
-		model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
+		-- Equivalent to the legacy destination expression:
+		-- model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
+		Detail.adoptModel(model, args.parent)
 		local p = args.position
 		if type(p) == "table" and #p == 3 then
 			model:PivotTo(CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0))
@@ -9130,6 +10000,11 @@ function handlers.avatar_insert(args)
 			end
 		end
 		local _, size = model:GetBoundingBox()
+		model:SetAttribute("BuildKitAvatarVersion", 1)
+		model:SetAttribute("BuildKitAvatarOutfit", HttpService:JSONEncode({
+			assets = args.assets, bodyColors = args.bodyColors, scales = args.scales,
+			rigType = rigType.Name, hideHead = args.hideHead == true, hideFace = args.hideFace == true,
+		}))
 		-- Reference points so a misplacement can be triangulated from the result alone:
 		-- where the R6 torso is, where the adapter cage for it is, and where each
 		-- garment handle ended up versus its attachment-derived target.
@@ -9148,7 +10023,7 @@ function handlers.avatar_insert(args)
 				end
 			end
 		end
-		return {
+		local metadata = {
 			model = model.Name,
 			rigType = rigType.Name,
 			requestedRigType = requestedRigType.Name,
@@ -9166,7 +10041,13 @@ function handlers.avatar_insert(args)
 			skipped = skipped,
 			size = { r1(size.X), r1(size.Y), r1(size.Z) },
 		}
+		if returnModel then return { model = model, metadata = metadata } end
+		return metadata
 	end)
+end
+
+function handlers.avatar_insert(args)
+	return insertAvatar(args, false)
 end
 
 --#region exports (generated — do not hand-edit)
@@ -9175,7 +10056,7 @@ return { handlers = handlers, CHEST_LID_SOURCE = CHEST_LID_SOURCE }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX14">
+			<Item class="ModuleScript" referent="RBX15">
 				<Properties>
 					<string name="Name">StageCommit</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -9243,6 +10124,33 @@ local function validateBuildSpec(spec, index)
 	if type(spec) ~= "table" then error("stage commit op " .. index .. ": build args must be an object") end
 	if not BUILD_KINDS[spec.kind] then error("stage commit op " .. index .. ": unknown build kind: " .. tostring(spec.kind)) end
 	vector(spec.center, "stage commit op " .. index .. " center")
+	if spec.avatar ~= nil then
+		if spec.kind ~= "prop" or type(spec.avatar) ~= "table" or spec.avatar.version ~= 1 then
+			error("stage commit op " .. index .. ": avatar preview requires prop avatar version 1")
+		end
+		if spec.meshImport ~= nil or spec.mesh ~= nil or spec.csg ~= nil then
+			error("stage commit op " .. index .. ": avatar preview cannot use mesh or CSG")
+		end
+		vector(spec.avatar.originalSize, "stage commit op " .. index .. " avatar originalSize", true)
+		if type(spec.avatar.outfit) ~= "table" or type(spec.avatar.outfit.assets) ~= "table" then
+			error("stage commit op " .. index .. ": avatar outfit is invalid")
+		end
+		if type(spec.parts) ~= "table" or #spec.parts ~= 1 then
+			error("stage commit op " .. index .. ": avatar preview needs one proxy part")
+		end
+		local proxy = spec.parts[1]
+		if type(proxy) ~= "table" or (proxy.shape ~= nil and string.lower(tostring(proxy.shape)) ~= "box") or proxy.op ~= nil or proxy.negate ~= nil then
+			error("stage commit op " .. index .. ": avatar proxy must be a plain box")
+		end
+		vector(proxy.size, "stage commit op " .. index .. " avatar proxy size", true)
+		local ratio = proxy.size[1] / spec.avatar.originalSize[1]
+		for axis = 2, 3 do
+			local other = proxy.size[axis] / spec.avatar.originalSize[axis]
+			if math.abs(other - ratio) > 0.001 * math.max(1, math.max(other, ratio)) then
+				error("stage commit op " .. index .. ": avatar preview proxy must use uniform scaling")
+			end
+		end
+	end
 	if spec.kind ~= "prop" then
 		vector(spec.size, "stage commit op " .. index .. " size", true)
 	elseif spec.parts ~= nil then
@@ -9538,7 +10446,7 @@ return { commit = commit, enter = enter, leave = leave }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX15">
+			<Item class="ModuleScript" referent="RBX16">
 				<Properties>
 					<string name="Name">Poll</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -9555,6 +10463,7 @@ local findInst = require(script.Parent.Geometry).findInst
 local bboxOf = require(script.Parent.Geometry).bboxOf
 local partsOf = require(script.Parent.Geometry).partsOf
 local r1 = require(script.Parent.Geometry).r1
+local TerrainStream = require(script.Parent.TerrainStream)
 --#endregion
 
 -- ---------- long-poll loop ---------------------------------------------------
@@ -9574,7 +10483,7 @@ end
 
 local function post(path, body)
 	local ok, res = pcall(function()
-		HttpService:RequestAsync({
+		return HttpService:RequestAsync({
 			Url = BASE .. path,
 			Method = "POST",
 			Headers = reqHeaders(),
@@ -9681,6 +10590,7 @@ local function bboxOfRegion(inst, region)
 	local min, max
 	local count = 0
 	for _, part in ipairs(partsOf(inst)) do
+		if part:IsA("Terrain") then continue end
 		local position = part.Position
 		if inRegion({ position.X, position.Y, position.Z }, region) then
 			count += 1
@@ -9705,14 +10615,8 @@ local function bboxOfRegion(inst, region)
 end
 
 local function bboxDump(inst, scope)
-	local center, size, totalParts
-	if scope.region then
-		center, size, totalParts = bboxOfRegion(inst, scope.region)
-		if not center then return emptyDump(scope, "complete") end
-	else
-		center, size = bboxOf(inst)
-		totalParts = #partsOf(inst)
-	end
+	local center, size, totalParts = bboxOfRegion(inst, scope.region)
+	if not center then return emptyDump(scope, "complete") end
 	local path = inst:GetFullName()
 	return {
 		parts = {{
@@ -9736,6 +10640,120 @@ local function bboxDump(inst, scope)
 		lod = "bbox",
 		scope = scope,
 	}
+end
+
+local function captureTerrain(raw)
+	if type(raw) ~= "table" then error("terrainRegion must be min/max") end
+	local lo, hi = vector3Table(raw.min, "terrain min"), vector3Table(raw.max, "terrain max")
+	local dimensions, count = {}, 1
+	for axis = 1, 3 do
+		if lo[axis] >= hi[axis] or math.abs(lo[axis]) > 100000 or math.abs(hi[axis]) > 100000 then error("invalid terrain bounds") end
+		lo[axis], hi[axis] = math.floor(lo[axis] / 4) * 4, math.ceil(hi[axis] / 4) * 4
+		dimensions[axis] = (hi[axis] - lo[axis]) / 4
+		if dimensions[axis] > 256 then error("terrain region exceeds 256 voxels per axis") end
+		count *= dimensions[axis]
+	end
+	if count > 1048576 then error("terrain region exceeds 1048576 voxels; reduce bounds") end
+	local terrain = workspace.Terrain
+	local palette, indices, cells = {}, {}, {}
+	-- Bound each native allocation to 32^3 cells. The wire keeps global cell
+	-- coordinates so the renderer shares occupancy and normals across chunks.
+	for bx = 0, dimensions[1] - 1, 32 do
+	for by = 0, dimensions[2] - 1, 32 do
+	for bz = 0, dimensions[3] - 1, 32 do
+		local sx, sy, sz = math.min(32, dimensions[1] - bx), math.min(32, dimensions[2] - by), math.min(32, dimensions[3] - bz)
+		local chunkMin = Vector3.new(lo[1] + bx * 4, lo[2] + by * 4, lo[3] + bz * 4)
+		local materials, occupancy = terrain:ReadVoxels(Region3.new(chunkMin, chunkMin + Vector3.new(sx, sy, sz) * 4), 4)
+	for x = 1, sx do
+	for y = 1, sy do
+	for z = 1, sz do
+		local material, amount = materials[x][y][z], occupancy[x][y][z]
+		if material ~= Enum.Material.Air and amount > 0 then
+			if #cells >= 262144 then error("terrain capture exceeds 262144 occupied voxels; reduce bounds") end
+			if indices[material] == nil then
+				local color = material == Enum.Material.Water and terrain.WaterColor or terrain:GetMaterialColor(material)
+				local okMaterials, use2022 = pcall(function() return game:GetService("MaterialService").Use2022Materials end)
+				indices[material] = #palette
+				palette[#palette + 1] = { name = material.Name, materialVersion = okMaterials and (use2022 and 2022 or 2014) or 0, color = { math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255) }, opacity = material == Enum.Material.Water and 1 - terrain.WaterTransparency or 1 }
+			end
+			cells[#cells + 1] = { bx + x - 1, by + y - 1, bz + z - 1, indices[material], amount }
+		end
+	end
+	end
+	end
+	end
+	end
+	end
+	return { version = 1, resolution = 4, origin = lo, dimensions = dimensions, palette = palette, cells = cells }
+end
+
+local function captureEnvironment(inst, dump)
+	local lighting = game:GetService("Lighting")
+	local function rgb(color) return { color.R * 255, color.G * 255, color.B * 255 } end
+	local function xyz(value) return { value.X, value.Y, value.Z } end
+	local env = {
+		version = 1, ambient = rgb(lighting.Ambient), outdoorAmbient = rgb(lighting.OutdoorAmbient),
+		brightness = lighting.Brightness, exposure = lighting.ExposureCompensation, globalShadows = lighting.GlobalShadows,
+		shadowSoftness = lighting.ShadowSoftness,
+		clockTime = lighting.ClockTime,
+		sunDirection = xyz(lighting:GetSunDirection()), moonDirection = xyz(lighting:GetMoonDirection()),
+		fogColor = rgb(lighting.FogColor), fogStart = lighting.FogStart, fogEnd = lighting.FogEnd,
+		diffuseScale = lighting.EnvironmentDiffuseScale, specularScale = lighting.EnvironmentSpecularScale,
+		lights = {}, warnings = {},
+	}
+	if not pcall(function() return game:GetService("MaterialService").Use2022Materials end) then
+		env.warnings[#env.warnings + 1] = "Studio restricts the material-version read; material version is unknown, not legacy"
+	end
+	local sky = lighting:FindFirstChildOfClass("Sky")
+	if sky then
+		env.skybox = { sky.SkyboxRt, sky.SkyboxLf, sky.SkyboxUp, sky.SkyboxDn, sky.SkyboxBk, sky.SkyboxFt }
+		env.skyOrientation = xyz(sky.SkyboxOrientation)
+		env.celestialBodiesShown = sky.CelestialBodiesShown
+		env.starCount = sky.StarCount
+		env.moon = { texture = sky.MoonTextureId, angularSize = sky.MoonAngularSize }
+		env.sun = { texture = sky.SunTextureId, angularSize = sky.SunAngularSize }
+	end
+	local sources = lighting:GetChildren()
+	if workspace.CurrentCamera then
+		for _, child in ipairs(workspace.CurrentCamera:GetChildren()) do sources[#sources + 1] = child end
+	end
+	for _, effect in ipairs(sources) do
+		if effect:IsA("BloomEffect") and effect.Enabled then env.bloom = { strength = effect.Intensity, radius = effect.Size / 56, threshold = effect.Threshold }
+		elseif effect:IsA("ColorCorrectionEffect") and effect.Enabled then env.colorCorrection = { brightness = effect.Brightness, contrast = effect.Contrast, saturation = effect.Saturation, tint = rgb(effect.TintColor) }
+		elseif effect:IsA("Atmosphere") then
+			env.atmosphere = { density = effect.Density, haze = effect.Haze, color = rgb(effect.Color), decay = rgb(effect.Decay), offset = effect.Offset, glare = effect.Glare }
+			env.warnings[#env.warnings + 1] = "Atmospheric scattering is approximated by distance fog"
+		elseif (effect:IsA("SunRaysEffect") or effect:IsA("DepthOfFieldEffect") or effect:IsA("BlurEffect")) and effect.Enabled then env.warnings[#env.warnings + 1] = effect.ClassName .. " is not reproduced"
+		end
+	end
+	local lightCount = 0
+	for _, light in ipairs(inst:GetDescendants()) do
+		if light:IsA("Light") and light.Enabled then
+			local parent = light.Parent
+			if parent:IsA("Attachment") or parent:IsA("BasePart") then
+				lightCount += 1
+				if #env.lights < 32 then
+					local cf = parent:IsA("Attachment") and parent.WorldCFrame or parent.CFrame
+					local direction = (light:IsA("PointLight") or parent:IsA("Attachment")) and Vector3.new(0, 0, -1) or Vector3.FromNormalId(light.Face)
+					local position = cf.Position
+					if parent:IsA("BasePart") and not light:IsA("PointLight") then position = cf:PointToWorldSpace(direction * parent.Size / 2) end
+					env.lights[#env.lights + 1] = { kind = light.ClassName, color = rgb(light.Color), brightness = light.Brightness, range = light.Range, shadows = light.Shadows, position = xyz(position), direction = xyz(cf:VectorToWorldSpace(direction)), angle = not light:IsA("PointLight") and light.Angle or nil }
+				end
+			end
+		end
+	end
+	if lightCount > 32 then env.warnings[#env.warnings + 1] = tostring(lightCount - 32) .. " lights exceed the 32-light preview budget" end
+	local groups, groupNames = {}, {}
+	for _, part in ipairs(dump.parts) do
+		local name = part.collisionGroup or "Default"
+		if not groups[name] and #groupNames < 32 then groups[name] = {}; groupNames[#groupNames + 1] = name end
+	end
+	local physics = game:GetService("PhysicsService")
+	for _, a in ipairs(groupNames) do
+		for _, b in ipairs(groupNames) do groups[a][b] = physics:CollisionGroupsAreCollidable(a, b) end
+	end
+	dump.collisionGroups = groups
+	return env
 end
 
 local function scopedSceneDump(args, allowMissing)
@@ -9765,6 +10783,13 @@ local function scopedSceneDump(args, allowMissing)
 	end
 	dump.lod = scope.lod
 	dump.scope = scope
+	dump.environment = captureEnvironment(inst, dump)
+	if args and args.terrainRegion ~= nil then
+		dump.terrain = captureTerrain(args.terrainRegion); dump.omittedTerrain = 0
+	elseif (not args or args.terrain ~= false) and (inst == workspace or inst == workspace.Terrain) then
+		local ok, result = pcall(TerrainStream.info, scope.region)
+		if ok then dump.terrainStream = result; dump.omittedTerrain = 0 else dump.terrainError = tostring(result) end
+	end
 	return dump
 end
 
@@ -9774,6 +10799,8 @@ end
 handlers.scene_dump = function(args)
 	return scopedSceneDump(args, false)
 end
+handlers.terrain_stream = TerrainStream.handle
+plugin.Unloading:Connect(TerrainStream.dispose)
 
 -- The plugin owns the autosync timer. It reads the Edit datamodel directly, then pushes
 -- changed snapshots to the MCP bridge; the Node side only persists/fans them out to SSE.
@@ -9929,7 +10956,165 @@ return { post = post, configureLiveSync = configureLiveSync }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX16">
+			<Item class="ModuleScript" referent="RBX17">
+				<Properties>
+					<string name="Name">TerrainStream</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Read-only terrain transport. Tiles carry a two-cell normal halo and exact RLE
+-- samples, so adjacent independently meshed tiles agree without a giant snapshot.
+local HttpService = game:GetService("HttpService")
+local Terrain = workspace.Terrain
+local Stream = {}
+local SESSION = HttpService:GenerateGUID(false)
+local CELLS, HALO, STUDS = 32, 2, 128
+local revision, lastCount, autoRegion = 0, nil, nil
+local cache, cacheOrder, cacheBytes = {}, {}, 0
+local nativeReads, cacheHits, readSeconds = 0, 0, 0
+local lastBatchAt = -math.huge
+
+local function invalidate()
+	revision += 1
+	cache, cacheOrder, cacheBytes = {}, {}, 0
+end
+local history = game:GetService("ChangeHistoryService")
+local connections = { Terrain.Changed:Connect(invalidate), history.OnUndo:Connect(invalidate), history.OnRedo:Connect(invalidate) }
+
+local function finite(n)
+	return type(n) == "number" and n == n and math.abs(n) < math.huge
+end
+local function regionOf(raw)
+	if type(raw) ~= "table" then error("terrain bounds must be min/max") end
+	local lo, hi = raw.min, raw.max
+	if raw.center then
+		if not finite(raw.radius) or raw.radius <= 0 then error("invalid terrain radius") end
+		lo, hi = {}, {}
+		for i = 1, 3 do
+			if not finite(raw.center[i]) then error("invalid terrain center") end
+			lo[i], hi[i] = raw.center[i] - raw.radius, raw.center[i] + raw.radius
+		end
+	end
+	if type(lo) ~= "table" or type(hi) ~= "table" or #lo ~= 3 or #hi ~= 3 then error("terrain bounds must be min/max vectors") end
+	local result = { min = {}, max = {} }
+	local tiles = 1
+	for i = 1, 3 do
+		if not finite(lo[i]) or not finite(hi[i]) or lo[i] >= hi[i] or math.abs(lo[i]) > 99000 or math.abs(hi[i]) > 99000 then error("invalid terrain bounds") end
+		result.min[i] = math.floor(lo[i] / STUDS) * STUDS
+		result.max[i] = math.ceil(hi[i] / STUDS) * STUDS
+		tiles *= (result.max[i] - result.min[i]) / STUDS
+	end
+	if tiles > 4096 then error("terrain bounds exceed 4096 tiles; narrow the bounds or use nearby loading") end
+	return result
+end
+
+local function defaultRegion()
+	local center = workspace.CurrentCamera and workspace.CurrentCamera.Focus.Position or Vector3.zero
+	local lo, hi = center - Vector3.new(256, 128, 256), center + Vector3.new(256, 128, 256)
+	for _, part in ipairs(workspace:GetDescendants()) do
+		if part:IsA("BasePart") and not part:IsA("Terrain") then
+			local half, cf = part.Size / 2, part.CFrame
+			local r, u, l = cf.RightVector, cf.UpVector, cf.LookVector
+			local extent = Vector3.new(math.abs(r.X)*half.X + math.abs(u.X)*half.Y + math.abs(l.X)*half.Z, math.abs(r.Y)*half.X + math.abs(u.Y)*half.Y + math.abs(l.Y)*half.Z, math.abs(r.Z)*half.X + math.abs(u.Z)*half.Y + math.abs(l.Z)*half.Z)
+			lo, hi = lo:Min(part.Position - extent), hi:Max(part.Position + extent)
+		end
+	end
+	return regionOf({ min = {lo.X, lo.Y, lo.Z}, max = {hi.X, hi.Y, hi.Z} })
+end
+
+function Stream.info(raw, refresh)
+	local count = Terrain:CountCells()
+	if refresh or (lastCount ~= nil and count ~= lastCount) then invalidate() end
+	lastCount = count
+	if not raw and (not autoRegion or refresh) then autoRegion = defaultRegion() end
+	return { version = 1, kind = "terrain-stream", session = SESSION, revision = revision, chunkCells = CELLS, halo = HALO, estimatedCells = count, autoBounds = raw == nil, region = raw and regionOf(raw) or autoRegion }
+end
+
+local function readTile(key)
+	local id = table.concat(key, ",")
+	if cache[id] then cacheHits += 1; return cache[id] end
+	local started = os.clock()
+	nativeReads += 1
+	local lo = Vector3.new(key[1]*STUDS - HALO*4, key[2]*STUDS - HALO*4, key[3]*STUDS - HALO*4)
+	local side = CELLS + HALO*2
+	local materials, occupancy = Terrain:ReadVoxels(Region3.new(lo, lo + Vector3.new(side, side, side)*4), 4)
+	local palette, ids, runs = {}, {}, {}
+	local run, index, coreCount = nil, 0, 0
+	for z = 1, side do
+	for y = 1, side do
+	for x = 1, side do
+		local material, amount = materials[x][y][z], occupancy[x][y][z]
+		if material ~= Enum.Material.Air and amount > 0 then
+			if ids[material] == nil then
+				local color = material == Enum.Material.Water and Terrain.WaterColor or Terrain:GetMaterialColor(material)
+				local okMaterials, use2022 = pcall(function() return game:GetService("MaterialService").Use2022Materials end)
+				ids[material] = #palette
+				palette[#palette + 1] = { name = material.Name, materialVersion = okMaterials and (use2022 and 2022 or 2014) or 0, color = {math.round(color.R*255), math.round(color.G*255), math.round(color.B*255)}, opacity = material == Enum.Material.Water and 1 - Terrain.WaterTransparency or 1 }
+			end
+			local materialId = ids[material]
+			if run and run[1] + run[2] == index and run[3] == materialId and run[4] == amount then run[2] += 1
+			else run = {index, 1, materialId, amount}; runs[#runs + 1] = run end
+			if x > HALO and x <= CELLS + HALO and y > HALO and y <= CELLS + HALO and z > HALO and z <= CELLS + HALO then coreCount += 1 end
+		else run = nil end
+		index += 1
+	end
+	end
+	end
+	local packet = { key = key, palette = palette, runs = runs, coreCount = coreCount }
+	-- Bound cache memory; empty tiles remain cheap. No occupancy quantization.
+	local bytes = #runs*96 + #palette*256 + 128
+	while #cacheOrder >= 1024 or (#cacheOrder > 0 and cacheBytes + bytes > 32*1024*1024) do
+		local oldest = table.remove(cacheOrder, 1)
+		cacheBytes -= cache[oldest]._bytes
+		cache[oldest] = nil
+	end
+	packet._bytes = bytes
+	cache[id] = packet
+	cacheOrder[#cacheOrder + 1] = id
+	cacheBytes += bytes
+	readSeconds += os.clock() - started
+	return packet
+end
+
+function Stream.handle(args)
+	if type(args) ~= "table" then error("invalid terrain request") end
+	if args.action == "info" then return Stream.info(args.region, args.refresh == true) end
+	if args.action ~= "read" or args.session ~= SESSION or args.revision ~= revision then error("terrain snapshot changed; refresh terrain") end
+	if type(args.keys) ~= "table" or #args.keys < 1 or #args.keys > 4 then error("terrain reads require 1 to 4 tile keys") end
+	local seen = {}
+	for _, key in ipairs(args.keys) do
+		if type(key) ~= "table" or #key ~= 3 then error("invalid terrain tile key") end
+		for i = 1, 3 do if not finite(key[i]) or key[i] % 1 ~= 0 or math.abs(key[i]) > 772 then error("invalid terrain tile key") end end
+		local id = table.concat(key, ",")
+		if seen[id] then error("duplicate terrain tile key") end
+		seen[id] = true
+	end
+	-- Reserve HTTP capacity for autosync/other tools (poll + result per batch).
+	local delay = .35 - (os.clock() - lastBatchAt)
+	if delay > 0 then task.wait(delay) end
+	lastBatchAt = os.clock()
+	local packets = {}
+	for _, key in ipairs(args.keys) do
+		local packet = readTile(key)
+		packets[#packets + 1] = { key = packet.key, palette = packet.palette, runs = packet.runs, coreCount = packet.coreCount }
+		-- Yield between bounded reads, not inside a tile's consistent sample.
+		task.wait()
+		if args.revision ~= revision then error("terrain snapshot changed; refresh terrain") end
+	end
+	return { version = 1, session = SESSION, revision = revision, tiles = packets, metrics = { nativeReads = nativeReads, cacheHits = cacheHits, readSeconds = readSeconds } }
+end
+
+function Stream.dispose()
+	for _, connection in ipairs(connections) do connection:Disconnect() end
+	connections = {}
+	cache, cacheOrder, cacheBytes = {}, {}, 0
+end
+
+--#region exports
+return { info = Stream.info, handle = Stream.handle, dispose = Stream.dispose }
+--#endregion
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX18">
 				<Properties>
 					<string name="Name">Toolbar</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -9983,6 +11168,1025 @@ end)
 
 --#region exports (generated — do not hand-edit)
 return { toolbar = toolbar }
+--#endregion
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX19">
+				<Properties>
+					<string name="Name">Telemetry</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Test-session telemetry. Settings persist in Studio, but collection is only
+-- enabled while Studio is actually running a Play/Run test session.
+local plugin = require(script.Parent.Ctx).plugin
+local Core = require(script.Parent.Core)
+local handlers = require(script.Parent.Handlers).handlers
+local HttpService = Core.HttpService
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+
+local Telemetry = {}
+local running, sessionId, count = false, nil, 0
+local interval, maxSamples = 2, 1800
+local timings, eventConnection, eventObject = {}, nil, nil
+local generation, exhausted, wasRuntime = 0, false, false
+
+local function inTestRuntime() return RunService:IsStudio() and RunService:IsRunning() end
+local function headers()
+	local h = { ["Content-Type"] = "application/json" }
+	if Core.BRIDGE_TOKEN ~= "" then h["X-BuildKit-Token"] = Core.BRIDGE_TOKEN end
+	return h
+end
+local function post(record)
+	return pcall(function() HttpService:RequestAsync({ Url = Core.BASE .. "/telemetry/ingest", Method = "POST", Headers = headers(), Body = HttpService:JSONEncode(record) }) end)
+end
+local function number(name)
+	local ok, value = pcall(function() return Stats[name] end)
+	return ok and type(value) == "number" and value == value and value < math.huge and value > -math.huge and value or nil
+end
+local function totalMemory()
+	local ok, value = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
+	return ok and type(value) == "number" and value == value and value < math.huge and value > -math.huge and value or nil
+end
+local function memoryCategories()
+	local ok, enabled = pcall(function() return Stats.MemoryTrackingEnabled end)
+	if not ok or not enabled then return nil end
+	local okRaw, raw = pcall(function() return Stats:GetMemoryUsageMbAllCategories() end)
+	if not okRaw or type(raw) ~= "table" then return nil end
+	local result = {}
+	for key, value in pairs(raw) do if type(key) == "string" and type(value) == "number" and value == value and value < math.huge and value > -math.huge then result[key] = value end end
+	return next(result) and result or nil
+end
+local function clampInterval(value) return math.clamp(tonumber(value) or 2, 0.25, 60) end
+local function clampSamples(value) return math.clamp(math.floor(tonumber(value) or 1800), 1, 100000) end
+local function sample()
+	if not running or not inTestRuntime() then return end
+	local record = { kind = "perf", sessionId = sessionId, testSession = true, ts = DateTime.now():ToIsoDate(), stats = {
+		FrameTime = number("FrameTime"), HeartbeatTime = number("HeartbeatTime"), PhysicsStepTime = number("PhysicsStepTime"),
+		RenderCPUFrameTime = number("RenderCPUFrameTime"), RenderGPUFrameTime = number("RenderGPUFrameTime"), InstanceCount = number("InstanceCount"), totalMemoryMb = totalMemory(),
+	}, memoryCategories = memoryCategories() }
+	if next(timings) then record.timings = timings; timings = {} end
+	post(record); count += 1
+	if count >= maxSamples then exhausted, running = true, false end
+end
+local function status()
+	return { enabled = plugin:GetSetting("bk_telemetryEnabled") == true, intervalSeconds = interval, maxSamples = maxSamples, running = running, sessionId = sessionId, samples = count, testRuntime = inTestRuntime() }
+end
+local function ensureAnalyticsEvent()
+	if not inTestRuntime() or plugin:GetSetting("bk_telemetryEnabled") ~= true or not running then
+		if eventConnection then eventConnection:Disconnect(); eventConnection = nil end
+		eventObject = nil
+		return nil
+	end
+	local server = game:GetService("ServerScriptService")
+	local found = server:FindFirstChild("BuildKitAnalytics")
+	if found and not found:IsA("BindableEvent") then return nil end
+	if not found then found = Instance.new("BindableEvent"); found.Name = "BuildKitAnalytics"; found.Parent = server end
+	if eventObject ~= found then
+		if eventConnection then eventConnection:Disconnect() end
+		eventObject = found
+		eventConnection = found.Event:Connect(function(kind, data) if running and type(kind) == "string" then Telemetry.event(kind, data) end end)
+	end
+	return found
+end
+function Telemetry.start(options)
+	options = options or {}
+	if options.enabled ~= true or running or not inTestRuntime() then return false end
+	interval, maxSamples = clampInterval(options.intervalSeconds or interval), clampSamples(options.maxSamples or maxSamples)
+	sessionId, count, running, exhausted, generation = tostring(options.sessionId or HttpService:GenerateGUID(false)), 0, true, false, generation + 1
+	ensureAnalyticsEvent()
+	local myGeneration = generation
+	task.spawn(function()
+		local elapsed = 0
+		while running and generation == myGeneration do elapsed += RunService.Heartbeat:Wait(); if elapsed >= interval then elapsed -= interval; sample() end end
+	end)
+	return sessionId
+end
+function Telemetry.stop() running = false; generation += 1; return sessionId, count end
+function Telemetry.event(name, data)
+	if not running or not inTestRuntime() or type(name) ~= "string" or #name == 0 or #name > 128 then return false end
+	post({ kind = "event", sessionId = sessionId, testSession = true, ts = DateTime.now():ToIsoDate(), name = name, data = data }); return true
+end
+function Telemetry.profile(name, callback)
+	if type(callback) ~= "function" then error("Telemetry.profile needs a callback") end
+	debug.profilebegin(tostring(name))
+	local started = os.clock()
+	local packed = table.pack(pcall(callback))
+	debug.profileend()
+	if running and type(name) == "string" then timings[name] = (timings[name] or 0) + (os.clock() - started) * 1000 end
+	if not packed[1] then error(packed[2]) end
+	return table.unpack(packed, 2, packed.n)
+end
+local function configure(args)
+	args = args or {}
+	if args.enabled ~= nil and type(args.enabled) ~= "boolean" then error("telemetry enabled must be boolean") end
+	local wasEnabled = plugin:GetSetting("bk_telemetryEnabled") == true
+	if args.intervalSeconds ~= nil then interval = clampInterval(args.intervalSeconds); plugin:SetSetting("bk_telemetryIntervalSeconds", interval) end
+	if args.maxSamples ~= nil then maxSamples = clampSamples(args.maxSamples); plugin:SetSetting("bk_telemetryMaxSamples", maxSamples) end
+	if args.enabled ~= nil then plugin:SetSetting("bk_telemetryEnabled", args.enabled); if args.enabled and not wasEnabled then exhausted = false end end
+	if plugin:GetSetting("bk_telemetryEnabled") ~= true and running then Telemetry.stop() end
+	return status()
+end
+interval, maxSamples = clampInterval(plugin:GetSetting("bk_telemetryIntervalSeconds")), clampSamples(plugin:GetSetting("bk_telemetryMaxSamples"))
+handlers.telemetry = function(args)
+	args = args or {}; local action = tostring(args.action or args.mode or ((args.enabled ~= nil or args.intervalSeconds ~= nil or args.maxSamples ~= nil) and "configure" or "status"))
+	if action == "status" or args.readOnly == true then return status() end
+	if action == "configure" or action == "set" then return configure(args) end
+	error("unknown telemetry action: " .. action)
+end
+task.spawn(function()
+	while true do
+		local runtime = inTestRuntime()
+		if runtime then
+			if plugin:GetSetting("bk_telemetryEnabled") == true and not running and not exhausted then Telemetry.start({ enabled = true, intervalSeconds = interval, maxSamples = maxSamples })
+			elseif plugin:GetSetting("bk_telemetryEnabled") ~= true and running then Telemetry.stop() end
+		elseif wasRuntime then
+			if running then Telemetry.stop() end
+			exhausted = false
+		end
+		wasRuntime = runtime
+		RunService.Heartbeat:Wait()
+	end
+end)
+return Telemetry
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX20">
+				<Properties>
+					<string name="Name">Animation</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Animation authoring bridge handler. Parent registration is intentionally explicit:
+-- local Animation = require(script.Parent.Animation)
+-- handlers.animation_apply = Animation.apply
+local Core = require(script.Parent.Core)
+local Geometry = require(script.Parent.Geometry)
+
+local Animation = {}
+local recorded = Core.recorded
+local findInst = Geometry.findInst
+
+local RIGS = {
+	R6 = { HumanoidRootPart = true, Torso = true, Head = true, ["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true },
+	R15 = {
+		HumanoidRootPart = true, LowerTorso = true, UpperTorso = true, Head = true,
+		LeftUpperArm = true, LeftLowerArm = true, LeftHand = true,
+		RightUpperArm = true, RightLowerArm = true, RightHand = true,
+		LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true,
+		RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
+	},
+}
+
+local function finite(value, label)
+	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+		error(label .. " must be finite")
+	end
+	return value
+end
+
+local function vector(value, label)
+	if type(value) ~= "table" or #value ~= 3 then error(label .. " must be [x,y,z]") end
+	return Vector3.new(finite(value[1], label .. "[1]"), finite(value[2], label .. "[2]"), finite(value[3], label .. "[3]"))
+end
+
+local function resolveParent(value)
+	if type(value) ~= "string" or #value < 1 or #value > 512 or string.find(value, "[%c]") then error("animation parent must be a printable DataModel path") end
+	local parent = findInst(value)
+	if not parent then error("animation parent not found: " .. value) end
+	return parent
+end
+
+local function enumValue(enum, value, label)
+	if type(value) ~= "string" then error(label .. " must be a string") end
+	local ok, result = pcall(function() return enum[value] end)
+	if not ok or result == nil then error("unknown " .. label .. ": " .. value) end
+	return result
+end
+
+local function buildPose(node, rig, parent, budget, depth)
+	if depth > 16 or budget.remaining <= 0 then error("animation pose budget exceeded") end
+	budget.remaining -= 1
+	if type(node) ~= "table" or node.className ~= "Pose" or type(node.name) ~= "string" then error("invalid Pose node") end
+	if not RIGS[rig][node.name] then error("unknown " .. rig .. " joint: " .. node.name) end
+	local props = node.properties or {}
+	local cframe = props.CFrame or {}
+	local position = vector(cframe.position, node.name .. ".CFrame.position")
+	local rotation = vector(cframe.rotation, node.name .. ".CFrame.rotation")
+	local pose = Instance.new("Pose")
+	pose.Parent = parent
+	pose.Name = node.name
+	pose.CFrame = CFrame.new(position) * CFrame.Angles(rotation.X, rotation.Y, rotation.Z)
+	pose.EasingStyle = enumValue(Enum.PoseEasingStyle, props.EasingStyle or "Linear", "PoseEasingStyle")
+	pose.EasingDirection = enumValue(Enum.PoseEasingDirection, props.EasingDirection or "Out", "PoseEasingDirection")
+	pose.Weight = math.clamp(finite(props.Weight or 1, "Pose.Weight"), 0, 1)
+	local children = node.children or {}
+	if type(children) ~= "table" then error(node.name .. ".children must be an array") end
+	for _, child in ipairs(children) do buildPose(child, rig, pose, budget, depth + 1) end
+	return pose
+end
+
+local function buildSequence(args, budget)
+	if type(args) ~= "table" then error("animation_apply args must be a table") end
+	local sequenceData = args.sequence
+	if type(sequenceData) ~= "table" or sequenceData.className ~= "KeyframeSequence" then error("animation_apply requires a KeyframeSequence") end
+	local rig = args.rig or sequenceData.properties and sequenceData.properties.Rig or "R15"
+	if not RIGS[rig] then error("animation rig must be R6 or R15") end
+	local properties = sequenceData.properties or {}
+	local name = sequenceData.name or properties.Name
+	if type(name) ~= "string" or #name < 1 or #name > 120 or string.find(name, "[%c]") then error("animation name must be printable and 1-120 characters") end
+	local frames = sequenceData.children
+	if type(frames) ~= "table" or #frames < 1 or #frames > 50000 then error("animation needs 1-50000 baked keyframes") end
+	local created
+	local ok, failure = pcall(function()
+		created = Instance.new("KeyframeSequence")
+		created.Name = name
+		created.Loop = properties.Loop == true or properties.Looping == true
+		created.Priority = enumValue(Enum.AnimationPriority, properties.Priority or "Action", "AnimationPriority")
+		local previous = -1
+		for index, frame in ipairs(frames) do
+			if type(frame) ~= "table" or frame.className ~= "Keyframe" then error("invalid Keyframe " .. index) end
+			local time = finite(frame.properties and frame.properties.Time, "Keyframe.Time")
+			if time < 0 or time < previous then error("keyframe times must be ordered and non-negative") end
+			previous = time
+			local keyframe = Instance.new("Keyframe")
+			keyframe.Name = frame.name or ("Keyframe_" .. tostring(time))
+			keyframe.Time = time
+			keyframe.Parent = created
+			for _, poseNode in ipairs(frame.children or {}) do
+				if poseNode.className == "KeyframeMarker" then
+					local value = poseNode.properties and poseNode.properties.Value
+					if type(value) ~= "string" or #value > 8000 then error("invalid keyframe comment") end
+					local marker = Instance.new("KeyframeMarker")
+					marker.Name = poseNode.name
+					marker.Value = value
+					marker.Parent = keyframe
+				else buildPose(poseNode, rig, keyframe, budget, 1) end
+			end
+		end
+	end)
+	if not ok then
+		if created then created:Destroy() end
+		error(failure)
+	end
+	return created
+end
+
+function Animation.apply(args)
+	if type(args) ~= "table" then error("animation_apply args must be a table") end
+	local parent = resolveParent(args.parent or "ReplicatedStorage")
+	local entries = args.sequences or { args }
+	if type(entries) ~= "table" or #entries < 1 or #entries > 8 then error("animation needs 1-8 sequences") end
+	local created, old, names = {}, {}, {}
+	local budget = { remaining = 100000 }
+	local ok, failure = pcall(function()
+		-- Build and validate every unparented sequence before replacing existing data.
+		for _, entry in ipairs(entries) do
+			local sequence = buildSequence(entry, budget)
+			table.insert(created, sequence)
+			if names[sequence.Name] then error("duplicate animation name") end
+			names[sequence.Name] = true
+			local existing = parent:FindFirstChild(sequence.Name)
+			if existing and not existing:IsA("KeyframeSequence") then error("animation name is already used by another instance") end
+			if existing then table.insert(old, existing) end
+		end
+		recorded("BuildKit animations", function()
+			for _, sequence in ipairs(created) do sequence.Parent = parent end
+			for _, existing in ipairs(old) do existing:Destroy() end
+		end)
+	end)
+	if not ok then
+		for _, sequence in ipairs(created) do sequence:Destroy() end
+		error(failure)
+	end
+	local results = {}
+	for _, sequence in ipairs(created) do table.insert(results, { name = sequence.Name, keyframes = #sequence:GetChildren() }) end
+	return { ok = true, parent = parent:GetFullName(), sequences = results }
+end
+
+return Animation
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX21">
+				<Properties>
+					<string name="Name">Vfx</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- VFX insertion: the Node-side contract stays JSON-safe; this module owns the
+-- Roblox-only NumberRange/NumberSequence/ColorSequence conversion.
+local Core = require(script.Parent.Core)
+local VfxRuntime = require(script.Parent.VfxRuntime)
+local handlers = require(script.Parent.Handlers).handlers
+local recorded = Core.recorded
+
+local MAX_EFFECTS = 16
+local MAX_KEYS = 32
+local MAX_NAME = 80
+local MAX_TEXTURE = 512
+
+local function finite(value, label)
+	local number = tonumber(value)
+	if not number or number ~= number or number == math.huge or number == -math.huge then error(label .. " must be finite") end
+	return number
+end
+
+local function bounded(value, label, low, high)
+	local number = finite(value, label)
+	if number < low or number > high then error(label .. " must be between " .. low .. " and " .. high) end
+	return number
+end
+
+local function point(value, label)
+	if type(value) ~= "table" or #value ~= 3 then error(label .. " must be [x,y,z]") end
+	return Vector3.new(finite(value[1], label .. ".x"), finite(value[2], label .. ".y"), finite(value[3], label .. ".z"))
+end
+
+local function range(value, label, high)
+	if type(value) ~= "table" or #value ~= 2 then error(label .. " must be [min,max]") end
+	local a, b = bounded(value[1], label .. ".min", 0, high), bounded(value[2], label .. ".max", 0, high)
+	if a > b then error(label .. ".min must not exceed max") end
+	return NumberRange.new(a, b)
+end
+
+local function keys(value, label, converter)
+	if type(value) ~= "table" or #value < 1 or #value > MAX_KEYS then error(label .. " must contain 1-" .. MAX_KEYS .. " keys") end
+	local result = {}
+	local previous = -1
+	for index, item in ipairs(value) do
+		if type(item) ~= "table" then error(label .. "[" .. index .. "] must be an object") end
+		local time = bounded(item.time, label .. "[" .. index .. "].time", 0, 1)
+		if time < previous then error(label .. " times must be sorted") end
+		previous = time
+		result[index] = converter(item, time, label .. "[" .. index .. ".value")
+	end
+	return result
+end
+
+local function numberSequence(value, label, high)
+	return NumberSequence.new(keys(value, label, function(item, time, valueLabel)
+		return NumberSequenceKeypoint.new(time, bounded(item.value, valueLabel, 0, high or 1))
+	end))
+end
+
+local function colorSequence(value, label)
+	return ColorSequence.new(keys(value, label, function(item, time, valueLabel)
+		local rgb = item.color
+		if type(rgb) ~= "table" or #rgb ~= 3 then error(valueLabel .. ".color must be [r,g,b]") end
+		return ColorSequenceKeypoint.new(time, Color3.fromRGB(
+			bounded(rgb[1], valueLabel .. ".r", 0, 255),
+			bounded(rgb[2], valueLabel .. ".g", 0, 255),
+			bounded(rgb[3], valueLabel .. ".b", 0, 255)
+		))
+	end))
+end
+
+local function text(value, label, maxLength, required)
+	if type(value) ~= "string" or #value == 0 or #value > maxLength then error(label .. " must be a non-empty string of at most " .. maxLength .. " characters") end
+	return value
+end
+
+local function texture(value)
+	if value == nil or value == "" then return "" end
+	local result = text(value, "Texture", MAX_TEXTURE, false)
+	if not result:match("^rbxassetid://%d+$") then error("Texture must be an rbxassetid:// number") end
+	return result
+end
+
+local function childPath(root, value)
+	if value == nil or value == "" then return root end
+	if value == "Workspace" or value == "workspace" or value == "game.Workspace" then return root end
+	value = tostring(value):gsub("^game%.Workspace%.", ""):gsub("^Workspace%.", ""):gsub("^workspace%.", "")
+	local current = root
+	for segment in tostring(value):gmatch("[^%.]+") do
+		if segment == "" or #segment > 120 or segment:find("[^%w_ %-]" ) then error("parent contains an invalid path segment") end
+		current = current:FindFirstChild(segment)
+		if not current then error("parent not found: " .. tostring(value)) end
+	end
+	return current
+end
+
+local function validateRequest(args)
+	if type(args) ~= "table" or args.version ~= 1 then error("vfx_insert requires contract version 1") end
+	local name = text(args.name, "name", MAX_NAME, true)
+	if type(args.effects) ~= "table" or #args.effects < 1 or #args.effects > MAX_EFFECTS then error("effects must contain 1-" .. MAX_EFFECTS .. " entries") end
+	local target = childPath(workspace, args.parent)
+	if not target:IsA("Model") and not target:IsA("Folder") and not target:IsA("BasePart") then error("parent must resolve to a Model, Folder, or BasePart") end
+	return name, target
+end
+
+local function attachHost(root, position, label)
+	local host = Instance.new("Part")
+	host.Name = label
+	host.Size = Vector3.new(0.2, 0.2, 0.2)
+	host.Transparency = 1
+	host.CanCollide = false
+	host.CanTouch = false
+	host.CanQuery = false
+	host.Anchored = true
+	host.Position = position
+	host.Parent = root
+	return host
+end
+
+local function addEffect(root, raw, index)
+	if type(raw) ~= "table" then error("effects[" .. index .. "] must be an object") end
+	local className = raw.className
+	if className ~= "ParticleEmitter" and className ~= "Beam" and className ~= "Trail" then error("effects[" .. index .. "].className is unsupported") end
+	local properties = raw.properties
+	if type(properties) ~= "table" then error("effects[" .. index .. "].properties is required") end
+	local attachments = raw.attachments
+	if type(attachments) ~= "table" or attachments.a0 == nil or attachments.a1 == nil then error("effects[" .. index .. "].attachments.a0/a1 are required") end
+	local a0, a1 = point(attachments.a0, "effects[" .. index .. ".attachments.a0"), point(attachments.a1, "effects[" .. index .. ".attachments.a1")
+	local host = attachHost(root, a0, "VfxHost" .. index)
+	local attachment0 = Instance.new("Attachment")
+	attachment0.Name = "Attachment0"
+	attachment0.Position = Vector3.zero
+	attachment0.Parent = host
+	local attachment1 = Instance.new("Attachment")
+	attachment1.Name = "Attachment1"
+	attachment1.Position = a1 - a0
+	attachment1.Parent = host
+	local effect = Instance.new(className)
+	effect.Parent = host -- Keep failures owned by the unparented root's cleanup.
+	effect.Name = text(raw.name or className, "effects[" .. index .. "].name", MAX_NAME, true)
+	if className == "ParticleEmitter" then
+		effect.Rate = bounded(properties.Rate, "Rate", 0, 10000)
+		effect.Lifetime = range(properties.Lifetime, "Lifetime", 60)
+		effect.Speed = range(properties.Speed, "Speed", 500)
+		effect.Size = numberSequence(properties.Size, "Size", 100)
+		effect.Transparency = numberSequence(properties.Transparency, "Transparency")
+		effect.Color = colorSequence(properties.Color, "Color")
+		effect.Texture = texture(properties.Texture)
+		effect.Parent = attachment0
+	elseif className == "Beam" then
+		effect.Width0 = bounded(properties.Width0, "Width0", 0.001, 100)
+		effect.Width1 = bounded(properties.Width1, "Width1", 0.001, 100)
+		effect.Transparency = numberSequence(properties.Transparency, "Transparency")
+		effect.Color = colorSequence(properties.Color, "Color")
+		effect.Texture = texture(properties.Texture)
+		effect.Attachment0 = attachment0
+		effect.Attachment1 = attachment1
+		effect.Parent = host
+	else
+		effect.WidthScale = numberSequence(properties.WidthScale, "WidthScale", 100)
+		effect.Lifetime = bounded(properties.Lifetime, "Lifetime", 0, 60)
+		effect.Transparency = numberSequence(properties.Transparency, "Transparency")
+		effect.Color = colorSequence(properties.Color, "Color")
+		effect.Texture = texture(properties.Texture)
+		effect.Attachment0 = attachment0
+		effect.Attachment1 = attachment1
+		effect.Parent = host
+	end
+	return effect
+end
+
+function handlers.vfx_insert(args)
+	return recorded("BuildKit insert VFX", function()
+		if type(args) == "table" and args.version == 2 then
+			local target = childPath(workspace, args.parent)
+			if not target:IsA("Model") and not target:IsA("Folder") and not target:IsA("BasePart") then error("parent must be a Model, Folder or BasePart") end
+			local project = args.project
+			local json = game:GetService("HttpService"):JSONEncode(project)
+			if #json > 1024 * 1024 then error("VFX project exceeds 1 MiB") end
+			local runtimeModule = script.Parent.VfxRuntime
+			local root, records = VfxRuntime.build(project, target)
+			local ok, result = pcall(function()
+				local equals = "="; while json:find("]" .. equals .. "]", 1, true) do equals ..= "=" end
+				local player = Instance.new("ModuleScript"); player.Name = "VfxPlayer"
+				player.Source = "local Runtime = (function()\n" .. runtimeModule.Source .. "\nend)()\nlocal project = game:GetService(\"HttpService\"):JSONDecode([" .. equals .. "[" .. json .. "]" .. equals .. "])\nreturn {project=project,play=function(parent,origin,options) return Runtime.play(project,parent,origin,options) end}"
+				player.Parent = root
+				root:SetAttribute("BuildKitVfxVersion", 2)
+				root:SetAttribute("BuildKitVfxProject", json)
+				-- Static authoring preview. Playback stays explicit through VfxPlayer.play().
+				VfxRuntime.sample(records, math.min(project.duration * .3, 1), CFrame.identity, math.huge)
+				for _, record in ipairs(records) do if record.effect then record.effect.Enabled = false end end
+				return { name = root.Name, parent = root:GetFullName(), effects = #records, runtime = player:GetFullName(), note = "Require VfxPlayer from a LocalScript and call play(parent, origin); no gameplay or auto-play script was added" }
+			end)
+			if not ok then root:Destroy(); error(result) end
+			return result
+		end
+		local name, target = validateRequest(args)
+		local root = Instance.new("Model")
+		root.Name = name
+		local ok, result = pcall(function()
+			local effects = {}
+			for index, raw in ipairs(args.effects) do effects[index] = addEffect(root, raw, index) end
+			root.Parent = target
+			return { name = root.Name, parent = root:GetFullName(), effects = #effects }
+		end)
+		if not ok then root:Destroy(); error(result) end
+		return result
+	end)
+end
+
+return true
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX22">
+				<Properties>
+					<string name="Name">VfxRuntime</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Shared native runtime used by Studio insertion and exported client modules.
+local RunService = game:GetService("RunService")
+local Runtime = {}
+local function vec(v) return Vector3.new(v[1], v[2], v[3]) end
+local function rgb(v) return Color3.fromRGB(v[1], v[2], v[3]) end
+local function sample(keys, t, color)
+	local a, b = keys[1], keys[#keys]
+	for i = 2, #keys do if t <= keys[i].time then a, b = keys[i - 1], keys[i]; break end end
+	local u = b.time == a.time and 0 or math.clamp((t - a.time) / (b.time - a.time), 0, 1)
+	return color and rgb(a.color):Lerp(rgb(b.color), u) or a.value + (b.value - a.value) * u
+end
+local function numberSequence(keys)
+	local result = {}; for _, k in ipairs(keys) do table.insert(result, NumberSequenceKeypoint.new(k.time, k.value)) end
+	return NumberSequence.new(result)
+end
+local function colorSequence(keys)
+	local result = {}; for _, k in ipairs(keys) do table.insert(result, ColorSequenceKeypoint.new(k.time, rgb(k.color))) end
+	return ColorSequence.new(result)
+end
+local function motion(layer, time)
+	local t = math.clamp(time - layer.start, 0, layer.duration)
+	if layer.motion == "line" then return vec(layer.travel) * (t / layer.duration) end
+	if layer.motion == "orbit" then local a = t * layer.motionSpeed; return Vector3.new(layer.travel[1] * (math.cos(a) - 1), layer.travel[2] * math.sin(a), layer.travel[3] * math.sin(a)) end
+	return Vector3.zero
+end
+local function angles(v) return CFrame.Angles(math.rad(v[1]), math.rad(v[2]), math.rad(v[3])) end
+local function part(parent, name, size)
+	local p = Instance.new("Part"); p.Name = name; p.Anchored = true; p.CanCollide = false; p.CanTouch = false; p.CanQuery = false; p.CastShadow = false; p.Size = size; p.Transparency = 1; p.Parent = parent; return p
+end
+local function attachment(host, cf)
+	local a = Instance.new("Attachment"); a.CFrame = cf; a.Parent = host; return a
+end
+local function texture(value)
+	if value == "" or value:match("^rbxassetid://%d+$") or value == "rbxasset://textures/particles/sparkles_main.dds" or value == "rbxasset://textures/particles/smoke_main.dds" or value == "rbxasset://textures/particles/fire_main.dds" then return value end
+	error("Unsupported native VFX texture")
+end
+local function triangle(parent, a, b, c, pieces)
+	local ab, ac, bc = b - a, c - a, c - b
+	if ab:Dot(ab) > ac:Dot(ac) and ab:Dot(ab) > bc:Dot(bc) then c, a = a, c
+	elseif ac:Dot(ac) > bc:Dot(bc) then a, b = b, a end
+	ab, ac, bc = b - a, c - a, c - b
+	if ac:Cross(ab).Magnitude < 0.00001 then return end
+	local right = ac:Cross(ab).Unit; local up = bc:Cross(right).Unit; local back = bc.Unit; local height = math.abs(ab:Dot(up))
+	for _, item in ipairs({ { (a + b) / 2, right, up, back, math.abs(ab:Dot(back)) }, { (a + c) / 2, -right, up, -back, math.abs(ac:Dot(back)) } }) do
+		if item[5] > 0.00001 then
+			local p = Instance.new("WedgePart"); p.Anchored = true; p.CanCollide = false; p.CanTouch = false; p.CanQuery = false; p.CastShadow = false; p.Material = Enum.Material.Neon; p.Transparency = 1; p.Parent = parent
+			table.insert(pieces, { object = p, size = Vector3.new(.015, height, item[5]), cf = CFrame.fromMatrix(item[1], item[2], item[3], item[4]) })
+		end
+	end
+end
+local function shape(record)
+	local e, host = record.layer.effect, record.host; local d = vec(e.dimensions)
+	if e.shape == "ring" or e.shape == "slash" then
+		local previous
+		for i = 0, 48 do
+			local t = i / 48; local a = t * math.rad(e.arc); local taper = e.shape == "slash" and math.sin(math.pi * t) or 1
+			local radial = Vector3.new(math.cos(a) * d.X, math.sin(a) * d.Y, 0)
+			local pos = radial * (.5 - e.thickness * taper / 2)
+			local normal = Vector3.zAxis; local up = radial.Unit; local right = up:Cross(normal).Unit
+			local cf = CFrame.fromMatrix(pos, right, up, normal); local at = attachment(host, cf)
+			table.insert(record.attachments, { object = at, cf = cf })
+			local width = math.max(.001, radial.Magnitude * e.thickness * taper)
+			if previous then
+				local beam = Instance.new("Beam"); beam.Attachment0 = previous.object; beam.Attachment1 = at; beam.FaceCamera = false; beam.Width0 = previous.width; beam.Width1 = width; beam.Segments = 1; beam.LightEmission = e.lightEmission; beam.Brightness = e.brightness; beam.Texture = texture(e.texture); beam.Enabled = false; beam.Parent = host
+				table.insert(record.beams, { object = beam, width0 = previous.width, width1 = width })
+			end
+			previous = { object = at, width = width }
+		end
+	elseif e.shape == "dome" then
+		-- ponytail: bounded faceted hemisphere, no mesh upload or EditableMesh permissions required.
+		local function point(ring, segment) local phi = ring / 8 * math.pi / 2; local theta = segment / 24 * math.pi * 2; return Vector3.new(math.sin(phi) * math.cos(theta) * d.X / 2, math.cos(phi) * d.Y / 2, math.sin(phi) * math.sin(theta) * d.Z / 2) end
+		for ring = 0, 7 do for segment = 0, 23 do
+			local a, b, c, f = point(ring, segment), point(ring + 1, segment), point(ring + 1, segment + 1), point(ring, segment + 1)
+			triangle(host, a, b, c, record.pieces); triangle(host, a, c, f, record.pieces)
+		end end
+	else
+		local p = part(host, e.shape, d); p.Material = e.lightEmission > .5 and Enum.Material.Neon or Enum.Material.SmoothPlastic
+		local cf = CFrame.identity
+		if e.shape == "sphere" then p.Shape = Enum.PartType.Ball
+		elseif e.shape == "cylinder" then p.Shape = Enum.PartType.Cylinder; d = Vector3.new(d.Y, d.X, d.Z); cf = CFrame.Angles(0, 0, math.pi / 2) end
+		table.insert(record.pieces, { object = p, size = d, cf = cf })
+	end
+end
+
+function Runtime.build(project, parent)
+	assert(type(project) == "table" and project.version == 2 and type(project.layers) == "table" and #project.layers >= 1 and #project.layers <= 16, "Invalid VFX project")
+	assert(type(project.duration) == "number" and project.duration > 0 and project.duration <= 60, "Invalid VFX duration")
+	assert(typeof(parent) == "Instance", "VFX parent must be an Instance")
+	local root = Instance.new("Model"); root.Name = project.name; local records = {}
+	local ok, err = pcall(function()
+		for _, layer in ipairs(project.layers) do
+			local e = layer.effect; local host = part(root, e.name, Vector3.new(.1, .1, .1)); local record = { layer = layer, host = host, pieces = {}, beams = {}, attachments = {} }; table.insert(records, record)
+			host:SetAttribute("VfxLayerId", layer.id); host:SetAttribute("EmitDelay", layer.start); host:SetAttribute("EmitDuration", layer.duration); host:SetAttribute("EmitCount", layer.emitCount)
+			if e.kind == "emitter" or e.kind == "beam" or e.kind == "trail" then
+				local a0, a1 = attachment(host, CFrame.identity), attachment(host, CFrame.new(vec(e.attachment1) - vec(e.attachment0)))
+				local fx = Instance.new(e.kind == "emitter" and "ParticleEmitter" or e.kind == "beam" and "Beam" or "Trail"); fx.Parent = host; record.effect = fx
+				fx.Name = e.name; fx.Color = colorSequence(e.colors); fx.Transparency = numberSequence(e.transparency); fx.Texture = texture(e.texture); fx.LightEmission = e.lightEmission; fx.LightInfluence = 0; fx.Enabled = false
+				if e.kind == "emitter" then
+					fx.Parent = a0; fx.Rate = e.rate; fx.Lifetime = NumberRange.new(unpack(e.lifetime)); fx.Speed = NumberRange.new(unpack(e.speed)); fx.Size = numberSequence(e.size); fx.EmissionDirection = Enum.NormalId[e.direction]; fx.SpreadAngle = Vector2.new(unpack(e.spread)); fx.Acceleration = vec(e.acceleration); fx.Drag = e.drag; fx.Rotation = NumberRange.new(unpack(e.rotation)); fx.RotSpeed = NumberRange.new(unpack(e.rotSpeed)); fx.LockedToPart = e.lockedToPart; fx.Brightness = e.brightness
+				else
+					fx.Attachment0 = a0; fx.Attachment1 = a1; fx.FaceCamera = true
+					if e.kind == "beam" then fx.Width0 = e.width; fx.Width1 = e.width1; fx.CurveSize0 = e.curve0; fx.CurveSize1 = e.curve1; fx.TextureSpeed = e.textureSpeed; fx.TextureLength = e.textureLength; fx.Segments = 32; fx.Brightness = e.brightness
+					else fx.WidthScale = NumberSequence.new(math.min(1, e.width)); fx.Lifetime = e.lifetime[2]; fx.TextureLength = e.textureLength end
+				end
+			elseif e.kind == "shape" then shape(record)
+			elseif e.kind == "light" then local light = Instance.new("PointLight"); light.Range = e.lightRange; light.Enabled = false; light.Parent = host; record.light = light
+			elseif e.kind ~= "screen" then error("Unsupported VFX kind") end
+		end
+		assert(#root:GetDescendants() <= 16000, "Native VFX instance budget exceeded")
+		root.Parent = parent
+	end)
+	if not ok then root:Destroy(); error(err) end
+	return root, records
+end
+
+function Runtime.sample(records, time, origin, previous)
+	for _, record in ipairs(records) do
+		local layer = record.layer; local e = layer.effect; local age = time - layer.start; local t = math.clamp(age / layer.duration, 0, 1)
+		local active = layer.enabled and age >= 0 and age < layer.duration
+		local spin = layer.spin or { 0, 0, 0 }; local rotation = {}; for i = 1, 3 do rotation[i] = layer.orientation[i] + spin[i] * math.max(0, age) end
+		local cf = origin * CFrame.new(vec(e.attachment0) + motion(layer, time)) * angles(rotation); record.host.CFrame = cf
+		if record.effect then
+			record.effect.Enabled = active and (e.kind ~= "emitter" or layer.mode == "continuous")
+			if e.kind == "emitter" and layer.mode == "burst" and layer.enabled and previous < layer.start and time >= layer.start then record.effect:Emit(layer.emitCount) end
+		end
+		local color = sample(e.colors, t, true); local transparency = active and sample(e.transparency, t, false) or 1
+		local scale = layer.scale and sample(layer.scale, t, false) or 1; scale = math.max(.0001, scale)
+		for _, piece in ipairs(record.pieces) do local pos = piece.cf.Position; piece.object.CFrame = cf * CFrame.new(pos * scale) * piece.cf.Rotation; piece.object.Size = piece.size * scale; piece.object.Color = color; piece.object.Transparency = transparency end
+		for _, at in ipairs(record.attachments) do at.object.CFrame = CFrame.new(at.cf.Position * scale) * at.cf.Rotation end
+		for _, beam in ipairs(record.beams) do beam.object.Enabled = active; beam.object.Width0 = beam.width0 * scale; beam.object.Width1 = beam.width1 * scale; beam.object.Color = ColorSequence.new(color); beam.object.Transparency = NumberSequence.new(transparency) end
+		if record.light then record.light.Enabled = active; record.light.Color = color; record.light.Brightness = e.brightness * (1 - transparency) end
+		if record.screen then record.screen.BackgroundColor3 = color; record.screen.BackgroundTransparency = transparency; record.screen.Visible = active end
+	end
+end
+
+function Runtime.play(project, parent, origin, options)
+	assert(RunService:IsClient(), "VFX playback must run on the client")
+	options = options or {}; parent = parent or workspace; origin = origin or CFrame.identity
+	local root, records = Runtime.build(project, parent); local extras = {}; local connection; local stopped = false
+	local function stop()
+		if stopped then return end; stopped = true; if connection then connection:Disconnect() end
+		for _, instance in ipairs(extras) do instance:Destroy() end; root:Destroy()
+	end
+	local ok, err = pcall(function()
+		local camera = workspace.CurrentCamera
+		if project.bloom and project.bloom.strength > 0 and camera then local bloom = Instance.new("BloomEffect"); bloom.Name = "BuildKitVfxGlow"; bloom.Intensity = project.bloom.strength; bloom.Size = 8 + project.bloom.radius * 48; bloom.Threshold = project.bloom.threshold; bloom.Parent = camera; table.insert(extras, bloom) end
+		for _, record in ipairs(records) do if record.layer.effect.kind == "screen" then
+			local gui = Instance.new("ScreenGui"); table.insert(extras, gui); gui.Name = "BuildKitVfxScreen"; gui.IgnoreGuiInset = true; gui.ResetOnSpawn = false; gui.DisplayOrder = 100; gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+			local frame = Instance.new("Frame"); frame.Size = UDim2.fromScale(1, 1); frame.BorderSizePixel = 0; frame.BackgroundTransparency = 1; frame.Parent = gui; record.screen = frame
+			if record.layer.effect.screenMode == "vignette" then
+				-- Native gradient approximation stays local; never edits the game's Lighting or camera properties.
+				local gradient = Instance.new("UIGradient"); gradient.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(.25, .8), NumberSequenceKeypoint.new(.5, 1), NumberSequenceKeypoint.new(.75, .8), NumberSequenceKeypoint.new(1, 0) }); gradient.Parent = frame
+			end
+		end end
+		local elapsed, previous, cycle = 0, -0.000001, 0
+		local looping = options.looping; if looping == nil then looping = project.looping end
+		local function originNow() local cf = type(origin) == "function" and origin() or origin; assert(typeof(cf) == "CFrame", "VFX origin must resolve to a CFrame"); return cf end
+		local initial = options.clock and options.clock() or 0
+		assert(type(initial) == "number" and initial == initial and initial >= 0 and initial <= project.duration, "Invalid VFX clock")
+		Runtime.sample(records, initial, originNow(), previous); previous = initial
+		connection = RunService.Heartbeat:Connect(function(dt)
+			if stopped then return end
+			local success, failure = pcall(function()
+				if not root.Parent then stop(); return end
+				elapsed = options.clock and options.clock() or elapsed + dt
+				if type(elapsed) ~= "number" or elapsed ~= elapsed or elapsed < 0 or elapsed == math.huge then stop(); return end
+				local nextCycle = math.floor(elapsed / project.duration)
+				if not looping and elapsed >= project.duration then stop(); return end
+				local time = looping and elapsed % project.duration or elapsed
+				if nextCycle ~= cycle then for _, record in ipairs(records) do if record.effect and (record.effect:IsA("ParticleEmitter") or record.effect:IsA("Trail")) then record.effect:Clear() end end; previous = -0.000001; cycle = nextCycle end
+				Runtime.sample(records, time, originNow(), previous); previous = time
+			end)
+			if not success then stop(); warn("BuildKit VFX stopped: " .. tostring(failure)) end
+		end)
+	end)
+	if not ok then stop(); error(err) end
+	return { root = root, stop = stop, isPlaying = function() return not stopped end }
+end
+return Runtime
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX23">
+				<Properties>
+					<string name="Name">MeshImport</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Studio-side FBX asset materialization. The model asset ID comes from the
+-- approved Open Cloud Model upload; it is never treated as a raw MeshId.
+local InsertService = game:GetService("InsertService")
+local Detail = require(script.Parent.Detail)
+local getOrMakeModel = Detail.getOrMakeModel
+
+local MeshImport = {}
+local MAX_NAME = 80
+
+local function finite(value, label)
+	local number = tonumber(value)
+	if not number or number ~= number or number == math.huge or number == -math.huge then error(label .. " must be finite") end
+	return number
+end
+
+local function vector(value, label)
+	if type(value) ~= "table" or #value ~= 3 then error(label .. " must be [x,y,z]") end
+	return Vector3.new(finite(value[1], label .. ".x"), finite(value[2], label .. ".y"), finite(value[3], label .. ".z"))
+end
+
+local function assetId(value)
+	local number = tonumber(value)
+	if not number or number < 1 or number % 1 ~= 0 or number > 9007199254740991 then error("mesh assetId must be a positive integer") end
+	return number
+end
+
+local function cleanScripts(root)
+	local removed = 0
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("Script") or descendant:IsA("LocalScript") or descendant:IsA("ModuleScript") then
+			descendant:Destroy()
+			removed += 1
+		end
+	end
+	return removed
+end
+
+local function meshParts(root)
+	local result = {}
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("MeshPart") then result[#result + 1] = descendant end
+	end
+	if #result == 0 then error("uploaded model contains no MeshParts") end
+	return result
+end
+
+local function uniformScale(source, size)
+	local bounds = source.originalBounds
+	if type(bounds) ~= "table" or type(bounds.size) ~= "table" then error("mesh import original bounds are required") end
+	local original = vector(bounds.size, "mesh original bounds size")
+	local ratios = {
+		math.max(size.X, 0.001) / math.max(original.X, 0.001),
+		math.max(size.Y, 0.001) / math.max(original.Y, 0.001),
+		math.max(size.Z, 0.001) / math.max(original.Z, 0.001),
+	}
+	local spread = math.max(ratios[1], ratios[2], ratios[3]) - math.min(ratios[1], ratios[2], ratios[3])
+	if spread > 0.001 * math.max(1, ratios[1], ratios[2], ratios[3]) then
+		error("mesh import only supports uniform scaling")
+	end
+	return ratios[1]
+end
+
+local function proxySpec(spec)
+	local parts = spec.parts
+	local proxy = type(parts) == "table" and parts[1]
+	if type(proxy) ~= "table" then error("mesh import requires a mesh-bounds proxy part") end
+	local center = vector(spec.center or { 0, 0, 0 }, "mesh center")
+	local offset = vector(proxy.pos or { 0, 0, 0 }, "mesh proxy position")
+	local size = vector(proxy.size, "mesh proxy size")
+	local rotation = vector(proxy.rot or { 0, 0, 0 }, "mesh proxy rotation")
+	return center + offset, size, rotation
+end
+
+local function applyProxyTransform(root, center, size, rotation, scale)
+	local target = CFrame.new(center) * CFrame.Angles(math.rad(rotation.X), math.rad(rotation.Y), math.rad(rotation.Z))
+	-- Establish the live proxy transform first. The imported asset's own pivot is
+	-- deliberately ignored; the proxy center is the canonical Stage placement.
+	root:PivotTo(target)
+	root:ScaleTo(scale)
+	local boundsFrame = root:GetBoundingBox()
+	local translation = center - boundsFrame.Position
+	root:PivotTo(CFrame.new(translation) * root:GetPivot())
+end
+
+function MeshImport.prepare(spec)
+	spec = spec or {}
+	local source = spec.meshImport or spec.mesh
+	if type(source) ~= "table" then error("mesh import marker is required") end
+	local id = assetId(source.assetId or spec.assetId)
+	local name = tostring(source.name or spec.name or ("Mesh_" .. id))
+	if #name == 0 or #name > MAX_NAME or name:find("[%c]" ) then error("mesh name is invalid") end
+	-- Validate the live proxy before LoadAsset or model creation. A rejected
+	-- nonuniform edit must not consume an asset or leave a destructive partial root.
+	local center, size, rotation = proxySpec(spec)
+	local scale = uniformScale(source, size)
+	local ok, asset = pcall(function() return InsertService:LoadAsset(id) end)
+	if not ok or not asset then error("LoadAsset(" .. id .. ") failed: " .. tostring(asset)) end
+	return { asset = asset, id = id, name = name, center = center, size = size, rotation = rotation, scale = scale }
+end
+
+function MeshImport.build(spec, stageContext, prepared)
+	spec = spec or {}
+	local source = spec.meshImport or spec.mesh
+	if type(source) ~= "table" then error("mesh import marker is required") end
+	local plan = prepared or MeshImport.prepare(spec)
+	local id, name = plan.id, plan.name
+	local center, size, rotation, scale = plan.center, plan.size, plan.rotation, plan.scale
+	local asset = plan.asset
+	local root
+	local createdRoot = false
+	local success, failure = pcall(function()
+		-- getOrMakeModel is the shared routing point for ordinary builds, private
+		-- StageCommit candidates, and in-place parametric regeneration. Do not use
+		-- stageContext as a parent: it is only the active transaction token.
+		root = getOrMakeModel(spec.parent, name)
+		createdRoot = Detail._regenTarget == nil
+		root.Name = name
+		local removedScripts = cleanScripts(asset)
+		local sourceModel = asset:IsA("Model") and asset or asset:FindFirstChildOfClass("Model")
+		if sourceModel then
+			for _, child in ipairs(sourceModel:GetChildren()) do child.Parent = root end
+		else
+			for _, child in ipairs(asset:GetChildren()) do child.Parent = root end
+		end
+		asset:Destroy()
+		local parts = meshParts(root)
+		for _, part in ipairs(parts) do part.Anchored = true end
+		applyProxyTransform(root, center, size, rotation, scale)
+		root:SetAttribute("BuildKitMeshImport", true)
+		root:SetAttribute("BuildKitMeshAssetId", id)
+		root:SetAttribute("BuildKitMeshParts", #parts)
+		root:SetAttribute("BuildKitMeshScriptsRemoved", removedScripts)
+	end)
+	if not success then
+		if asset then pcall(function() asset:Destroy() end) end
+		if root and createdRoot then pcall(function() root:Destroy() end) end
+		error(failure)
+	end
+	return root
+end
+
+--#region exports (generated — do not hand-edit)
+return { build = MeshImport.build, prepare = MeshImport.prepare }
+--#endregion
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX24">
+				<Properties>
+					<string name="Name">AvatarPreview</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Avatar preview is a real Roblox avatar model, not a second primitive prop.
+-- The callback is supplied by Handlers so this module does not create a
+-- Handlers <-> AvatarPreview require cycle.
+--#region imports (generated — do not hand-edit)
+local bboxOf = require(script.Parent.Geometry).bboxOf
+local pivotWorld = require(script.Parent.Geometry).pivotWorld
+--#endregion
+
+local HttpService = game:GetService("HttpService")
+local MAX_POSE_JOINTS = 64
+
+local function vector(value, label, positive)
+	if type(value) ~= "table" or #value ~= 3 then error(label .. " must be [x,y,z]") end
+	for i = 1, 3 do
+		local n = tonumber(value[i])
+		if not n or n ~= n or n == math.huge or n == -math.huge or (positive and n <= 0) then
+			error(label .. " must contain finite " .. (positive and "positive " or "") .. "numbers")
+		end
+	end
+	return Vector3.new(tonumber(value[1]), tonumber(value[2]), tonumber(value[3]))
+end
+
+local function applyPose(model, pose)
+	if type(pose) ~= "table" then return end
+	local poseCount = 0
+	for _ in pairs(pose) do
+		poseCount += 1
+		if poseCount > MAX_POSE_JOINTS then error("avatar pose exceeds " .. MAX_POSE_JOINTS .. " joints") end
+	end
+	local byParent, matched = {}, {}
+	for _, joint in ipairs(model:GetDescendants()) do
+		if joint:IsA("Motor6D") and joint.Part0 and joint.Part1 then
+			local key = pose[joint.Name] and joint.Name or joint.Part1.Name
+			local entry = pose[key]
+			if type(entry) == "table" then
+				if matched[key] then error("avatar pose joint is ambiguous: " .. key) end
+				matched[key] = true
+				local position = vector(entry.position, "avatar pose position")
+				local rotation = vector(entry.rotation, "avatar pose rotation")
+				joint.Transform = CFrame.new(position) * CFrame.Angles(math.rad(rotation.X), math.rad(rotation.Y), math.rad(rotation.Z))
+			end
+			byParent[joint.Part0] = byParent[joint.Part0] or {}
+			table.insert(byParent[joint.Part0], joint)
+		end
+	end
+	for key in pairs(pose) do
+		if not matched[key] and key ~= "HumanoidRootPart" then error("avatar pose joint not found: " .. tostring(key)) end
+	end
+	-- Studio edit mode does not solve Motor6D.Transform for anchored parts. Apply
+	-- the effective joint CFrame explicitly, then settle the hierarchy in parent-
+	-- before-child order for the same result the runtime animator would produce.
+	local visited = {}
+	local function settle(part)
+		if visited[part] then return end
+		visited[part] = true
+		for _, joint in ipairs(byParent[part] or {}) do
+			if visited[joint.Part1] then error("avatar Motor6D hierarchy contains a cycle") end
+			joint.Part1.CFrame = part.CFrame * joint.C0 * joint.Transform * joint.C1:Inverse()
+			settle(joint.Part1)
+		end
+	end
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if root then settle(root) end
+	for _, joint in ipairs(model:GetDescendants()) do
+		if joint:IsA("Weld") and joint.Name == "BuildKitAdapterWeld" and joint.Part0 and joint.Part1 then
+			joint.Part1.CFrame = joint.Part0.CFrame * joint.C0 * joint.C1:Inverse()
+		end
+	end
+	-- AccessoryWelds are also not solved once their body is anchored. Move only
+	-- the accessory side, preserving the body-side CFrame and the weld offsets.
+	for _, joint in ipairs(model:GetDescendants()) do
+		if joint:IsA("Weld") and joint.Name == "AccessoryWeld" and joint.Part0 and joint.Part1 then
+			local part0Accessory = joint.Part0:FindFirstAncestorOfClass("Accessory") ~= nil
+			local part1Accessory = joint.Part1:FindFirstAncestorOfClass("Accessory") ~= nil
+			if part0Accessory and not part1Accessory then
+				joint.Part0.CFrame = joint.Part1.CFrame * joint.C1 * joint.C0:Inverse()
+			elseif part1Accessory and not part0Accessory then
+				joint.Part1.CFrame = joint.Part0.CFrame * joint.C0 * joint.C1:Inverse()
+			end
+		end
+	end
+end
+
+local function uniformScale(target, original)
+	local scale = target.X / original.X
+	for _, ratio in ipairs({ target.Y / original.Y, target.Z / original.Z }) do
+		if math.abs(ratio - scale) > 0.001 * math.max(1, math.max(ratio, scale)) then
+			error("avatar preview proxy must use uniform scaling")
+		end
+	end
+	return scale
+end
+
+local function build(spec, insertAvatar)
+	if type(spec) ~= "table" or spec.kind ~= "prop" then error("avatar preview requires a prop build") end
+	local marker = spec.avatar
+	if type(marker) ~= "table" or marker.version ~= 1 then error("avatar preview requires avatar version 1") end
+	if type(marker.outfit) ~= "table" then error("avatar preview requires an outfit") end
+	if spec.meshImport ~= nil or spec.mesh ~= nil or spec.csg ~= nil then
+		error("avatar preview cannot use mesh or CSG")
+	end
+	if type(spec.parts) ~= "table" or #spec.parts ~= 1 then error("avatar preview requires exactly one proxy part") end
+	local part = spec.parts[1]
+	if type(part) ~= "table" or (part.shape ~= nil and string.lower(tostring(part.shape)) ~= "box") or part.op ~= nil or part.negate ~= nil then
+		error("avatar preview proxy must be a plain box part")
+	end
+	local targetSize = vector(part.size, "avatar preview proxy size", true)
+	local originalSize = vector(marker.originalSize, "avatar originalSize", true)
+	local scale = uniformScale(targetSize, originalSize)
+	local center = vector(spec.center or { 0, 0, 0 }, "avatar preview center")
+	local offset = vector(part.pos or { 0, 0, 0 }, "avatar preview part pos")
+	local rotation = vector(part.rot or { 0, 0, 0 }, "avatar preview part rot")
+	local result = insertAvatar({
+		assets = marker.outfit.assets,
+		bodyColors = marker.outfit.bodyColors,
+		rigType = marker.outfit.rigType,
+		scales = marker.outfit.scales,
+		hideHead = marker.outfit.hideHead,
+		hideFace = marker.outfit.hideFace,
+		name = spec.name or "BuildKitAvatar",
+		parent = spec.parent,
+		anchored = true,
+	}, true)
+	local model = result.model
+	if not model then error("avatar preview insertion returned no model") end
+	local ok, failure = pcall(function()
+		applyPose(model, marker.pose)
+		model:ScaleTo(scale)
+		local afterCenter = bboxOf(model)
+		local destination = center + offset
+		local turn = CFrame.Angles(math.rad(rotation.X), math.rad(rotation.Y), math.rad(rotation.Z))
+		-- Use the rendered avatar bounds, not HumanoidRootPart, as the anchor. This
+		-- keeps hats, layered clothing, and asymmetric heads centered like the GLB.
+		pivotWorld(model, CFrame.new(destination) * turn * CFrame.new(-afterCenter))
+	end)
+	if not ok then
+		pcall(function() model:Destroy() end)
+		error(failure)
+	end
+	local destination = center + offset
+	model:SetAttribute("BuildKitAvatarVersion", 1)
+	model:SetAttribute("BuildKitAvatarOriginalSize", originalSize)
+	model:SetAttribute("BuildKitAvatarScale", scale)
+	model:SetAttribute("BuildKitAvatarRootCFrame", model:GetPivot())
+	local encoded, ok = nil, false
+	ok, encoded = pcall(function() return HttpService:JSONEncode(marker.outfit) end)
+	if ok then model:SetAttribute("BuildKitAvatarOutfit", encoded) end
+	if marker.pose then
+		local poseOk, poseJson = pcall(function() return HttpService:JSONEncode(marker.pose) end)
+		if poseOk then model:SetAttribute("BuildKitAvatarPose", poseJson) end
+	end
+	return {
+		model = model,
+		metadata = result.metadata,
+		avatar = { version = 1, outfit = marker.outfit, originalSize = marker.originalSize, pose = marker.pose },
+		center = destination,
+		scale = scale,
+		boundsCenter = bboxOf(model),
+		boundsSize = select(2, bboxOf(model)),
+	}
+end
+
+--#region exports (generated — do not hand-edit)
+return { build = build }
 --#endregion
 ]]></ProtectedString>
 				</Properties>

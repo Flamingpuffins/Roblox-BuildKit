@@ -63,6 +63,33 @@ local function validateBuildSpec(spec, index)
 	if type(spec) ~= "table" then error("stage commit op " .. index .. ": build args must be an object") end
 	if not BUILD_KINDS[spec.kind] then error("stage commit op " .. index .. ": unknown build kind: " .. tostring(spec.kind)) end
 	vector(spec.center, "stage commit op " .. index .. " center")
+	if spec.avatar ~= nil then
+		if spec.kind ~= "prop" or type(spec.avatar) ~= "table" or spec.avatar.version ~= 1 then
+			error("stage commit op " .. index .. ": avatar preview requires prop avatar version 1")
+		end
+		if spec.meshImport ~= nil or spec.mesh ~= nil or spec.csg ~= nil then
+			error("stage commit op " .. index .. ": avatar preview cannot use mesh or CSG")
+		end
+		vector(spec.avatar.originalSize, "stage commit op " .. index .. " avatar originalSize", true)
+		if type(spec.avatar.outfit) ~= "table" or type(spec.avatar.outfit.assets) ~= "table" then
+			error("stage commit op " .. index .. ": avatar outfit is invalid")
+		end
+		if type(spec.parts) ~= "table" or #spec.parts ~= 1 then
+			error("stage commit op " .. index .. ": avatar preview needs one proxy part")
+		end
+		local proxy = spec.parts[1]
+		if type(proxy) ~= "table" or (proxy.shape ~= nil and string.lower(tostring(proxy.shape)) ~= "box") or proxy.op ~= nil or proxy.negate ~= nil then
+			error("stage commit op " .. index .. ": avatar proxy must be a plain box")
+		end
+		vector(proxy.size, "stage commit op " .. index .. " avatar proxy size", true)
+		local ratio = proxy.size[1] / spec.avatar.originalSize[1]
+		for axis = 2, 3 do
+			local other = proxy.size[axis] / spec.avatar.originalSize[axis]
+			if math.abs(other - ratio) > 0.001 * math.max(1, math.max(other, ratio)) then
+				error("stage commit op " .. index .. ": avatar preview proxy must use uniform scaling")
+			end
+		end
+	end
 	if spec.kind ~= "prop" then
 		vector(spec.size, "stage commit op " .. index .. " size", true)
 	elseif spec.parts ~= nil then

@@ -38,6 +38,18 @@ diagnostics, mount location, cleanup, state ownership, and image availability.
 Browser interaction is a simulation; run the exported UI in Roblox before claiming
 runtime compatibility. Do not replace the user's package versions without need.
 
+React Stories can preview an absolute synced workspace or the shared HUD document.
+Workspace library entries store a root/story/controls link, not a source snapshot;
+include the source project in a handoff that needs portability. HUD JSON export is
+the portable document route. Keep generated React companion modules beside their
+component and distinguish generated files from handwritten source before regeneration.
+
+Avatar, VFX, Animation, Director, UI libraries, and test telemetry are user-local
+BuildKit state, not repository source. Use their model save/export operations and
+returned artifact paths; don't edit private JSON stores as a shortcut. Exporting
+source or images does not install or publish them. Preserve unsaved browser drafts
+when reloading to pick up model saves.
+
 For portability changes, scan tracked files and intended new files for personal
 absolute paths, launch-directory assumptions, and leaked artifacts. Test from a
 different working directory where applicable. Report static checks separately

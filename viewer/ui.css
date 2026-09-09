@@ -52,7 +52,7 @@ button,
   transition: border-color .15s ease, background .15s ease, transform .15s ease, opacity .15s ease;
 }
 
-#workbench > .topbar button:hover:not(:disabled),
+#workbench > #toolbar button:hover:not(:disabled),
 .control-column button:hover:not(:disabled),
 .file-button:hover {
   border-color: #526887;
@@ -88,7 +88,6 @@ button:disabled { cursor: wait; opacity: .52; transform: none; }
   padding: 24px clamp(16px, 3vw, 42px) 20px;
 }
 
-.topbar,
 .section-heading,
 .card-heading,
 .card-actions,
@@ -104,12 +103,6 @@ button:disabled { cursor: wait; opacity: .52; transform: none; }
   align-items: center;
 }
 
-.topbar {
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 24px;
-  margin-bottom: 26px;
-}
 
 .brand-lockup { min-width: 0; }
 
@@ -508,7 +501,7 @@ html.capture-mode body {
   padding: 0;
 }
 
-.capture-mode .topbar,
+.capture-mode #toolbar,
 .capture-mode .section-heading,
 .capture-mode .control-column,
 .capture-mode .preview-note,
@@ -555,7 +548,6 @@ html.capture-mode body {
 
 @media (max-width: 920px) {
   .workbench { padding-top: 18px; }
-  .topbar { align-items: flex-start; flex-direction: column; gap: 15px; }
   .top-actions { width: 100%; }
   .top-actions button { flex: 1 1 130px; }
   .workspace-grid { grid-template-columns: minmax(0, 1fr); }
@@ -600,20 +592,6 @@ body { overflow: hidden; }
   grid-template-rows: auto minmax(0, 1fr);
 }
 
-.topbar {
-  position: relative;
-  z-index: 20;
-  min-height: 48px;
-  height: auto;
-  margin: 0;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--seam);
-  background: var(--chrome);
-  align-items: center;
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: 12px;
-}
 
 .brand-lockup { display: flex; flex: 0 1 auto; align-items: center; gap: 9px; min-width: 0; }
 .brand-lockup .eyebrow { margin: 0; color: var(--ink-3); }
@@ -694,8 +672,6 @@ body { overflow: hidden; }
 @media (max-width: 700px) {
   html, body { overflow: auto; }
   .workbench { display: block; height: auto; min-height: 100vh; overflow: visible; }
-  .topbar { height: auto; min-height: 48px; flex-wrap: wrap; padding: 7px 9px; }
-  .topbar { flex-direction: row; }
   .brand-lockup { flex: 1 1 auto; }
   .brand-lockup .eyebrow { display: none; }
   .mode-actions { order: 3; width: 100%; margin-left: 0; }
@@ -732,13 +708,13 @@ body { overflow: hidden; }
     overflow: visible;
     resize: none;
   }
-  .topbar > .status-bar { order: 4; flex-basis: 100%; }
+  #toolbar > .status-bar { order: 4; flex-basis: 100%; }
 }
 
 html.capture-mode,
 html.capture-mode body { width: 100vw; height: 100vh; min-height: 100%; overflow: hidden; background: transparent; }
 html.capture-mode .workbench { width: 100vw; height: 100vh; min-height: 0; overflow: hidden; }
-html.capture-mode .topbar,
+html.capture-mode #toolbar,
 html.capture-mode .panel-menu,
 html.capture-mode .section-heading,
 html.capture-mode .control-column,
@@ -1240,8 +1216,8 @@ html.positioning-mode .renderer-pan-layer > .preview-root {
   position: absolute;
   z-index: 40;
   top: calc(100% + 6px);
-  left: 0;
-  right: auto;
+  left: auto;
+  right: 0;
   width: min(190px, calc(100vw - 16px));
   max-height: min(70vh, 420px);
   overflow: auto;
@@ -1252,7 +1228,8 @@ html.positioning-mode .renderer-pan-layer > .preview-root {
    panels. Keep them available from one compact source menu without letting
    either surface consume renderer space or appear in the Panels menu. */
 #data-menu .data-popover {
-  left: 0;
+  left: auto;
+  right: 0;
   width: min(560px, calc(100vw - 16px));
   max-height: min(78vh, 720px);
   overflow: auto;
@@ -1519,7 +1496,7 @@ html.preview-mode-try #data-menu { display: none !important; }
 html.preview-mode-try .preview-heading-tools { pointer-events: auto; }
 
 @media (max-width: 700px) {
-  #panels-menu .panel-menu { left: 0; width: min(190px, calc(100vw - 16px)); }
+  #panels-menu .panel-menu { left: auto; right: 0; width: min(190px, calc(100vw - 16px)); }
   .section-heading { align-items: flex-start; flex-wrap: wrap; gap: 6px; }
   .preview-explorer-actions { width: 100%; }
   .preview-heading-tools { width: 100%; }
