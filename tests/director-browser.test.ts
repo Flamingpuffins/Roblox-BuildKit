@@ -9,7 +9,7 @@ import { DEFAULT_DIRECTOR_SCENE, directorSceneSchema } from "../src/director.js"
 const viewer = fileURLToPath(new URL("../viewer/", import.meta.url));
 const { grid: _defaultGrid, ...legacyLighting } = DEFAULT_DIRECTOR_SCENE.lighting;
 const fixture = { ...DEFAULT_DIRECTOR_SCENE, cast: [], lighting: { ...legacyLighting, ground: true } };
-let browser: Browser, server: Server, base: string, saved: any;
+let browser: Browser | null = null, server: Server, base: string, saved: any;
 const errors: string[] = [];
 const terrainFixture = { version:1, resolution:4, origin:[0,0,0], dimensions:[1,1,1], palette:[{ name:'Grass', color:[40,120,30], opacity:1 }], cells:[[0,0,0,0,1]] };
 let holdDefaults = false;
@@ -50,24 +50,24 @@ beforeAll(async () => {
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as any).port}`;
-  // Use Chromium's explicit CPU renderer on GPU-less CI hosts, not the host's ANGLE default.
-  browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 30_000);
-afterAll(async () => { await browser?.close(); await new Promise<void>(resolve => server?.close(() => resolve())); });
+afterAll(async () => { await new Promise<void>(resolve => server?.close(() => resolve())); });
 afterEach(async () => {
-  // A timed-out test's async function keeps running past the timeout, so its page can
-  // outlive the test and starve the next test's newPage()/goto() on the shared browser.
-  const pages = await browser?.pages() ?? [];
-  await Promise.all(pages.slice(1).map(page => page.close().catch(() => {})));
+  // Each test gets its own browser process (see open()) so a heavy or timed-out test
+  // can't accumulate GPU-less software-rendering overhead onto the tests that follow it.
+  await browser?.close().catch(() => {});
+  browser = null;
 });
 
 async function open(capture = false) {
   errors.length = 0;
+  // Use Chromium's explicit CPU renderer on GPU-less CI hosts, not the host's ANGLE default.
+  browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage();
   await page.evaluateOnNewDocument(() => { try { localStorage.removeItem('buildkit.director.panels.v4'); } catch {} });
   page.on("pageerror", error => errors.push(String(error)));
   await page.setViewport({ width: 1280, height: 900 });
-  await page.goto(`${base}/director.html${capture ? "?capture=1" : ""}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/director.html${capture ? "?capture=1" : ""}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForFunction(() => Boolean((window as any).__buildkitDirectorReady), { timeout: 60_000 });
   return page;
 }
@@ -104,7 +104,7 @@ describe("Director browser integration", () => {
       expect(await page.$eval('#terrain-remove', node => (node as HTMLButtonElement).disabled)).toBe(true);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
   it('splits prop sources into accessible AI and User tabs without Studio capture or a preset dropdown', async () => {
     const page = await open();
     try {
@@ -125,7 +125,7 @@ describe("Director browser integration", () => {
       await page.waitForFunction(() => document.querySelectorAll('#user-presets button').length === 1);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
   it('opens shot thumbnails in a large modal, preserves the scene, and dismisses outside the photo or with Escape', async () => {
     const page = await open();
     try {
@@ -154,7 +154,7 @@ describe("Director browser integration", () => {
       expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.props)).toEqual([]);
       expect(errors).toEqual([]);
     } finally { saved = undefined; await page.close(); }
-  }, 90_000);
+  }, 150_000);
   it('undoes and redoes grouped lighting, camera and prop edits, supports history jumps, and preserves text undo', async () => {
     const page = await open();
     // Report the stalled browser step before the overall test deadline hides it.
@@ -199,7 +199,7 @@ describe("Director browser integration", () => {
       expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.history().canRedo)).toBe(false);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
   it("omits the top transform buttons while retaining keyboard shortcut guidance", async () => {
     const page = await open();
     try {
@@ -207,7 +207,7 @@ describe("Director browser integration", () => {
       expect(await page.$eval("#camera-help", node => node.textContent)).toContain("F Move");
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
   it("captures unconfigured image and skybox modes with the selected solid color and reports the fallback", async () => {
     const page = await open(true);
     try {
@@ -229,7 +229,7 @@ describe("Director browser integration", () => {
       expect(result.uploadClicks).toBe(0);
       for (const item of result.results) { expect(item.samePixels).toBe(true); expect(item.warning).toContain('solid-color fallback'); expect(item.status).toContain('solid-color fallback'); }
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
   it("wraps a saved panorama around the camera instead of stretching a flat backdrop", async () => {
     const page = await open();
     try {
@@ -264,7 +264,7 @@ describe("Director browser integration", () => {
       await page.waitForFunction(() => (window as any).__buildkitDirectorReady.scene.lighting.backgroundMode === "skybox");
       expect(errors).toEqual([]);
     } finally { saved = undefined; await page.close(); }
-  }, 90_000);
+  }, 150_000);
 
   it("uses Stage-style gizmos, commits drags, and excludes editor visuals from captures", async () => {
     const page = await open();
@@ -339,7 +339,7 @@ describe("Director browser integration", () => {
       await page.goto("about:blank");
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
 
   it("owns its canvas, applies camera changes, saves/restores them and separates grid from ground", async () => {
     const page = await open();
@@ -417,7 +417,7 @@ describe("Director browser integration", () => {
       const layout = await page.evaluate(() => { const box = document.querySelector("#director-viewport canvas")!.getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, overflow: document.documentElement.scrollWidth }; });
       expect(layout.left).toBeGreaterThanOrEqual(0); expect(layout.right).toBeLessThanOrEqual(421); expect(layout.top).toBeGreaterThanOrEqual(0); expect(layout.bottom).toBeLessThanOrEqual(761); expect(layout.overflow).toBeLessThanOrEqual(421);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
 
   it("keeps a scene set before delayed defaults resolve", async () => {
     holdDefaults = true;
@@ -435,7 +435,7 @@ describe("Director browser integration", () => {
       releaseDefaults?.(); releaseDefaults = null;
       await page.close();
     }
-  }, 90_000);
+  }, 150_000);
 
   it("uploads an image backdrop, renders it through the actual capture path, and saves/restores it", async () => {
     saved = undefined;
@@ -499,7 +499,7 @@ describe("Director browser integration", () => {
       const restored = await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.lighting);
       expect(restored.backdrop).toMatch(/^data:image\//);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
 
   it("keeps the latest backdrop when an earlier image decode resolves last", async () => {
     const page = await open();
@@ -546,7 +546,7 @@ describe("Director browser integration", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.lighting.backdrop)).toBe(uploads.second);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
 
   it("selects a prop from Explorer, edits its inspector fields, frames it, and deletes it", async () => {
       const page = await open();
@@ -597,7 +597,7 @@ describe("Director browser integration", () => {
       expect(await page.$('#explorer button[aria-label="Select Framed crate"]')).toBeNull();
       expect(await page.$('#inspector input[aria-label="Name"]')).toBeNull();
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
 
   it("renders an image prop through the renderer and returns a pixel-bearing PNG", async () => {
     const page = await open(true);
@@ -620,5 +620,5 @@ describe("Director browser integration", () => {
       expect(result.canvas).toEqual([640, 360]); expect(result.redPixels).toBeGreaterThan(100); expect(result.libraryDisplay).toBe("none"); expect(result.panelsVisible).toBe(0);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 90_000);
+  }, 150_000);
 });
