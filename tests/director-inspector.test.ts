@@ -62,6 +62,7 @@ describe("Director inspector", () => {
       expect(result).toMatchObject({ preserved: "30", geometry: true, jointOption: 2, primary: "Torso", secondary: "Joint: UpperTorso", keptCollapsed: true });
       expect(result.pose.poses.UpperTorso.rotation[0]).toBeCloseTo(Math.PI / 6);
       await page.setViewport({ width: 764, height: 900 });
+      await page.waitForFunction(() => document.querySelector("#inspector .director-inspector-vector") !== null);
       const layout = await page.evaluate(() => {
         const panel = document.querySelector("#inspector") as HTMLElement;
         panel.style.width = "170px";

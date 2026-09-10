@@ -55,9 +55,10 @@ afterAll(async () => { await new Promise<void>(resolve => server?.close(() => re
 afterEach(async () => {
   // Each test gets its own browser process (see open()) so a heavy or timed-out test
   // can't accumulate GPU-less software-rendering overhead onto the tests that follow it.
+  // Closing it can itself be slow under CI load, past vitest's default 10s hook timeout.
   await browser?.close().catch(() => {});
   browser = null;
-});
+}, 30_000);
 
 async function open(capture = false) {
   errors.length = 0;
