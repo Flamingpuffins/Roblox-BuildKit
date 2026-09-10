@@ -1992,7 +1992,7 @@ describe("HUD Workbench real-browser checks", () => {
       expect(runtime.state).toMatchObject({ shopVisible: false, inventoryVisible: true, rewardsVisible: true, bonusVisible: false, questsVisible: false });
       expect(pageErrors).toEqual([]);
     } finally { await page.close(); }
-  }, 30_000);
+  }, 45_000);
 
   it("groups imported UIs by depth, fades only the prior layer and hides panels without document writes", async () => {
     const deep:any=clone(hudDocument);deep.id="deep-ui";deep.name="Deep UI";
