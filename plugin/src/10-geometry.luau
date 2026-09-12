@@ -3,6 +3,7 @@
 --#endregion
 
 -- ---------- geometry helpers -------------------------------------------------
+local HttpService = game:GetService("HttpService")
 local function colorOf(arr, default)
 	if arr and #arr == 3 then
 		return Color3.fromRGB(arr[1], arr[2], arr[3])
@@ -183,6 +184,11 @@ end
 
 local function visualFields(inst)
 	local fields = {}
+	local okMaterials, use2022 = pcall(function() return game:GetService("MaterialService").Use2022Materials end)
+	-- A restricted property read is unknown, not proof that legacy materials are enabled.
+	fields.materialVersion = okMaterials and (use2022 and 2022 or 2014) or 0
+	fields.canCollide = primitiveProperty(inst, "CanCollide")
+	fields.collisionGroup = primitiveProperty(inst, "CollisionGroup")
 	local reflectance = primitiveProperty(inst, "Reflectance")
 	if type(reflectance) == "number" then
 		fields.reflectance = r1(reflectance)
@@ -525,13 +531,15 @@ local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedBy
 end
 
 local function sceneDump(inst, cap, includePart, precise)
-	local parts = partsOf(inst)
-	if includePart then
-		local scoped = {}
-		for _, part in ipairs(parts) do
-			if includePart(part) then table.insert(scoped, part) end
+	local parts, omittedTerrain = {}, 0
+	for _, part in ipairs(partsOf(inst)) do
+		-- Terrain inherits BasePart but Size is not voxel geometry. Never serialize
+		-- that container as a solid box or let it consume the part budget.
+		if part:IsA("Terrain") then
+			omittedTerrain += 1
+		elseif not includePart or includePart(part) then
+			table.insert(parts, part)
 		end
-		parts = scoped
 	end
 	local out = {}
 	local entryByPart = {}
@@ -549,9 +557,9 @@ local function sceneDump(inst, cap, includePart, precise)
 			name = p.Name,
 			class = p.ClassName,
 			shape = shapeOf(p),
-			pos = { r1(p.Position.X), r1(p.Position.Y), r1(p.Position.Z) },
-			rot = { r1(rx), r1(ry), r1(rz) },
-			size = { r1(p.Size.X), r1(p.Size.Y), r1(p.Size.Z) },
+			pos = { p.Position.X, p.Position.Y, p.Position.Z },
+			rot = { rx, ry, rz },
+			size = { p.Size.X, p.Size.Y, p.Size.Z },
 			color = {
 				math.floor(p.Color.R * 255 + 0.5),
 				math.floor(p.Color.G * 255 + 0.5),
@@ -568,6 +576,17 @@ local function sceneDump(inst, cap, includePart, precise)
 		if precise then
 			entry.cframe = { p.CFrame:GetComponents() }
 			entry.exactSize = { p.Size.X, p.Size.Y, p.Size.Z }
+			-- Raw native Color3 channels; `color` above remains rounded 0..255
+			-- display serialization. Do not infer native quantization from it.
+			entry.colorNormalized = { p.Color.R, p.Color.G, p.Color.B }
+			entry.canQuery = p.CanQuery
+			entry.canCollide = p.CanCollide
+			entry.canTouch = p.CanTouch
+			entry.inWorkspace = p:IsDescendantOf(workspace)
+			-- DataModelMesh children (including SpecialMesh, BlockMesh and
+			-- CylinderMesh) can replace, scale or offset a Part's visible surface.
+			-- Texture asset lists do not describe their geometry eligibility.
+			entry.hasGeometryOverride = p:FindFirstChildWhichIsA("DataModelMesh") ~= nil
 		end
 		if p.Transparency > 0 then
 			entry.transparency = r1(p.Transparency)
@@ -586,7 +605,7 @@ local function sceneDump(inst, cap, includePart, precise)
 			entry.csgPartsJson = csgJson
 			local csgCenter = p:GetAttribute("BuildKitCsgCenter")
 			if typeof(csgCenter) == "Vector3" then
-				entry.csgCenter = { r1(csgCenter.X), r1(csgCenter.Y), r1(csgCenter.Z) }
+				entry.csgCenter = { csgCenter.X, csgCenter.Y, csgCenter.Z }
 			end
 			local csgScale = p:GetAttribute("BuildKitCsgScale")
 			if type(csgScale) == "number" then entry.csgScale = csgScale end
@@ -595,13 +614,106 @@ local function sceneDump(inst, cap, includePart, precise)
 		entryByPart[p] = entry
 	end
 	local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)
+	local admitted = {}
+	for _, part in ipairs(parts) do
+		if entryByPart[part] then admitted[part] = true end
+	end
+	local avatars = {}
+	local seenAvatars = {}
+	local function isAvatarModel(model)
+		return model:IsA("Model") and (model:GetAttribute("BuildKitAvatarVersion") == 1 or model:FindFirstChildOfClass("Humanoid") ~= nil)
+	end
+	local function decodeAttribute(model, name)
+		local raw = model:GetAttribute(name)
+		if type(raw) ~= "string" or raw == "" then return nil end
+		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+		return ok and type(decoded) == "table" and decoded or nil
+	end
+	local function legacyOutfit(model, humanoid)
+		local okDescription, description = pcall(function() return humanoid:GetAppliedDescription() end)
+		if not okDescription or not description then return nil end
+		local outfit = { assets = {}, bodyColors = {}, scales = {}, rigType = humanoid.RigType.Name, hideHead = false, hideFace = false }
+		for field, typeId in pairs({ Head = 17, Face = 18, Torso = 27, RightArm = 28, LeftArm = 29, LeftLeg = 30, RightLeg = 31, Shirt = 11, Pants = 12, GraphicTShirt = 2 }) do
+			local id = tonumber(description[field])
+			if id and id > 0 then outfit.assets[#outfit.assets + 1] = { id = id, typeId = typeId } end
+		end
+		local types = { Hat = 8, Hair = 41, Face = 42, Neck = 43, Shoulder = 44, Front = 45, Back = 46, Waist = 47, Eyebrow = 76, Eyelash = 77, TShirt = 64, Shirt = 65, Pants = 66, Jacket = 67, Sweater = 68, Shorts = 69, LeftShoe = 70, RightShoe = 71, DressSkirt = 72 }
+		local okAccessories, accessories = pcall(function() return description:GetAccessories(true) end)
+		if not okAccessories then return nil end
+		for _, accessory in ipairs(accessories) do
+			local typeId = types[accessory.AccessoryType.Name]
+			if not typeId then return nil end
+			outfit.assets[#outfit.assets + 1] = { id = accessory.AssetId, typeId = typeId, order = accessory.IsLayered and accessory.Order or nil }
+		end
+		if #outfit.assets > 64 then return nil end
+		for key, field in pairs({ head = "HeadColor", torso = "TorsoColor", leftArm = "LeftArmColor", rightArm = "RightArmColor", leftLeg = "LeftLegColor", rightLeg = "RightLegColor" }) do
+			outfit.bodyColors[key] = description[field]:ToHex()
+		end
+		for key, field in pairs({ height = "HeightScale", width = "WidthScale", head = "HeadScale", depth = "DepthScale", proportion = "ProportionScale", bodyType = "BodyTypeScale" }) do
+			outfit.scales[key] = description[field]
+		end
+		local head = model:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			outfit.hideHead = head.Transparency >= 1
+			local face = head:FindFirstChild("face") or head:FindFirstChild("Face")
+			outfit.hideFace = face ~= nil and face:IsA("Decal") and face.Transparency >= 1
+		end
+		return outfit
+	end
+	local function addAvatar(model)
+		if seenAvatars[model] or #avatars >= 32 then return end
+		seenAvatars[model] = true
+		local partPaths = {}
+		local complete = true
+		for _, child in ipairs(model:GetDescendants()) do
+			if child:IsA("BasePart") then
+				partPaths[#partPaths + 1] = fullPathOf(child)
+				if not admitted[child] then complete = false end
+			end
+		end
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local outfit = decodeAttribute(model, "BuildKitAvatarOutfit")
+		if not outfit and humanoid then outfit = legacyOutfit(model, humanoid) end
+		local rootPart = model:FindFirstChild("HumanoidRootPart")
+		if not rootPart or not rootPart:IsA("BasePart") or not outfit then return end
+		local root = rootPart.CFrame
+		local scale = model:GetScale()
+		local pose = {}
+		local jointCount = 0
+		for _, joint in ipairs(model:GetDescendants()) do
+			if joint:IsA("Motor6D") and joint.Part0 and joint.Part1 then
+				jointCount += 1
+				if jointCount > 64 or pose[joint.Name] then complete = false; break end
+				local transform = joint.C0:Inverse() * joint.Part0.CFrame:Inverse() * joint.Part1.CFrame * joint.C1
+				local rx, ry, rz = transform:ToEulerAnglesXYZ()
+				local p = transform.Position / scale
+				pose[joint.Name] = { position = { p.X, p.Y, p.Z }, rotation = { math.deg(rx), math.deg(ry), math.deg(rz) } }
+			end
+		end
+		avatars[#avatars + 1] = {
+			path = fullPathOf(model),
+			name = model.Name,
+			outfit = outfit,
+			rootCFrame = { root:GetComponents() },
+			scale = scale,
+			pose = pose,
+			partPaths = partPaths,
+			complete = complete,
+		}
+	end
+	if isAvatarModel(inst) then addAvatar(inst) end
+	for _, child in ipairs(inst:GetDescendants()) do
+		if isAvatarModel(child) then addAvatar(child) end
+	end
 	return {
 		parts = out,
+		omittedTerrain = omittedTerrain,
 		totalParts = #parts,
 		dumped = #out,
 		truncated = #parts > limit,
 		coverage = #parts > limit and "truncated" or "complete",
 		tree = treeNode(inst, inst, rootPath, entryByPart, totalByNode, dumpedByNode, true),
+		avatars = avatars,
 	}
 end
 

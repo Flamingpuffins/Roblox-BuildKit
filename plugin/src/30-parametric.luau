@@ -51,18 +51,22 @@ end
 
 local function watchBuildKit(model)
 	if _watched[model] or not model:GetAttribute("BuildKitKind") then return end
-	_watched[model] = true
-	model.AttributeChanged:Connect(function(attr)
+	local connections = {}
+	_watched[model] = connections
+	connections[1] = model.AttributeChanged:Connect(function(attr)
 		-- ignore internal tags + ignore changes made BY a regen
 		if not REGEN_ATTRIBUTES[attr] or _regenBusy[model] or _pending[model] then return end
 		_pending[model] = true
 		task.defer(function() -- debounce so multi-attribute edits batch into one rebuild
 			_pending[model] = nil
-	if model.Parent and Parametric.regenBuildKit then Parametric.regenBuildKit(model) end
+			if model.Parent and Parametric.regenBuildKit then Parametric.regenBuildKit(model) end
 		end)
 	end)
-	model.AncestryChanged:Connect(function()
-		if not model.Parent then _watched[model] = nil end
+	connections[2] = model.AncestryChanged:Connect(function()
+		if not model.Parent then
+			for _, connection in ipairs(connections) do connection:Disconnect() end
+			_watched[model] = nil
+		end
 	end)
 end
 

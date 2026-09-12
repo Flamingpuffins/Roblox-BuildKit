@@ -1,0 +1,117 @@
+{
+  "sceneDump": {
+    "complete": {
+      "coverage": "complete",
+      "totalParts": 1,
+      "dumped": 1,
+      "truncated": false,
+      "parts": [
+        {
+          "name": "Trunk",
+          "class": "Part",
+          "shape": "Block",
+          "pos": [4, 2, 8],
+          "rot": [0.174533, 0.349066, -0.523599],
+          "size": [2, 4, 1],
+          "color": [117, 82, 48],
+          "material": "WoodPlanks",
+          "transparency": 0.12,
+          "reflectance": 0.05,
+          "castShadow": true,
+          "materialVariant": "Aged",
+          "anchored": true,
+          "path": "Workspace.OakTree.Trunk",
+          "fullPath": "Workspace.OakTree.Trunk",
+          "relativePath": "OakTree.Trunk",
+          "parentPath": "Workspace.OakTree",
+          "relativeParentPath": "OakTree",
+          "assets": [
+            {
+              "kind": "Texture",
+              "id": 123456789,
+              "face": "Front",
+              "color": [255, 255, 255],
+              "studsPerTileU": 2,
+              "studsPerTileV": 2
+            }
+          ]
+        }
+      ]
+    },
+    "truncated": {
+      "coverage": "truncated",
+      "totalParts": 801,
+      "dumped": 1,
+      "truncated": true,
+      "parts": [
+        {
+          "name": "Trunk",
+          "class": "Part",
+          "shape": "Block",
+          "pos": [4, 2, 8],
+          "rot": [0.174533, 0.349066, -0.523599],
+          "size": [2, 4, 1],
+          "color": [117, 82, 48],
+          "material": "WoodPlanks",
+          "anchored": true,
+          "path": "Workspace.OakTree.Trunk",
+          "fullPath": "Workspace.OakTree.Trunk",
+          "assets": []
+        }
+      ]
+    }
+  },
+  "build": {
+    "rotationConvention": "part.rot is degrees consumed by CFrame.Angles (XYZ)",
+    "request": {
+      "kind": "prop",
+      "center": [4, 2, 8],
+      "parts": [
+        {
+          "name": "Trunk",
+          "shape": "box",
+          "pos": [0, 0, 0],
+          "size": [2, 4, 1],
+          "rot": [10, 20, -30],
+          "color": [117, 82, 48],
+          "material": "WoodPlanks",
+          "transparency": 0.12
+        }
+      ]
+    }
+  },
+  "edit": {
+    "rotationConvention": "degrees consumed by CFrame.Angles",
+    "request": {
+      "target": "Workspace.OakTree.Trunk",
+      "op": "rotate",
+      "degrees": [10, 20, -30]
+    }
+  },
+  "place": {
+    "request": {
+      "prefab": "OakTrunk",
+      "name": "OakLine",
+      "line": {
+        "from": [0, 0, 0],
+        "to": [10, 0, 0],
+        "spacing": 5
+      },
+      "ground": true,
+      "snap": 1,
+      "rotate": "align"
+    },
+    "response": {
+      "verb": "line",
+      "prefab": "OakTrunk",
+      "placed": 3,
+      "skipped": 0,
+      "group": "Placements/OakLine",
+      "bounds": {
+        "center": [5, 2, 0],
+        "size": [12, 4, 1]
+      },
+      "sample": ["OakTrunk_001", "OakTrunk_003"]
+    }
+  }
+}

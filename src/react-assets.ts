@@ -88,10 +88,16 @@ export function loadPreviewImage(value: string, options: Options): Promise<Previ
 }
 
 const localContent: Record<string,{relative:string;contentType:string}> = {
+  Moon:{relative:"sky/moon.jpg",contentType:"image/jpeg"},
+  Sun:{relative:"sky/sun.jpg",contentType:"image/jpeg"},
   FredokaOne:{relative:"fonts/FredokaOne-Regular.ttf",contentType:"font/ttf"},
   SourceSansPro:{relative:"fonts/SourceSansPro-Regular.ttf",contentType:"font/ttf"},
   GuiImagePlaceholder:{relative:"textures/ui/GuiImagePlaceholder.png",contentType:"image/png"},
+  WaterNormal:{relative:"../PlatformContent/pc/textures/water/normal_01.dds",contentType:"image/vnd-ms.dds"},
+  PlasticColor:{relative:"../PlatformContent/pc/textures/plastic/diffuse.dds",contentType:"image/vnd-ms.dds"},
+  PlasticNormal:{relative:"../PlatformContent/pc/textures/plastic/normal.dds",contentType:"image/vnd-ms.dds"},
 };
+for (const face of ['rt','lf','up','dn','bk','ft']) localContent[`Sky${face}`] = { relative:`../PlatformContent/pc/textures/sky/sky512_${face}.tex`, contentType:'image/vnd-ms.dds' };
 export async function readRobloxContent(name: string) {
   if(!Object.hasOwn(localContent,name))throw new Error("Unknown built-in preview asset");
   const item=localContent[name];
@@ -102,7 +108,10 @@ export async function readRobloxContent(name: string) {
     try {
       const entries=await readdir(versions,{withFileTypes:true});
       const candidates=await Promise.all(entries.filter(e=>e.isDirectory()&&e.name.startsWith("version-")).slice(0,50).map(async e=>({dir:path.join(versions,e.name),time:(await stat(path.join(versions,e.name))).mtimeMs})));
-      roots.push(...candidates.sort((a,b)=>b.time-a.time).map(e=>path.join(e.dir,"content")));
+      for(const candidate of candidates.sort((a,b)=>b.time-a.time)) {
+        try { if((await stat(path.join(candidate.dir,"RobloxStudioBeta.exe"))).isFile())roots.push(path.join(candidate.dir,"content")); }
+        catch { /* A Player-only installation is not a Studio asset source. */ }
+      }
     } catch { /* Roblox is not installed */ }
   }
   for(const root of roots)try {return {bytes:await readFile(path.join(root,item.relative)),contentType:item.contentType};}catch{/* try another installed version */}

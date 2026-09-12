@@ -56,6 +56,8 @@ export const avatarInsertRequest = z.object({
   bodyColors: z.object({ head: hex, torso: hex, leftArm: hex, rightArm: hex, leftLeg: hex, rightLeg: hex }).partial().optional(),
   scales: scalesSchema.optional(),
   rigType: z.enum(["R15", "R6"]).default("R15"),
+  hideHead: z.boolean().default(false),
+  hideFace: z.boolean().default(false),
   name: z.string().trim().min(1).max(80).optional(),
   parent: z.string().trim().min(1).max(80).optional(),
   position: z.array(z.number().finite()).length(3).optional(),

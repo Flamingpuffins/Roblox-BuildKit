@@ -15,6 +15,8 @@
 // The generated source is a plain string artifact; it is never run on this server.
 
 import { normalizeGuiSpec, isUiFontName, type Theme } from "./gui.js";
+import { readFileSync } from "node:fs";
+import { EFFECT_KEYS } from "../viewer/ui-effects.js";
 import { compileUiRuntime, validateStateForRuntime, type UiDocument, type UiNode, type UiNodeType, type UiBinding, type UiRuntime, type UiAction, type UiScalar } from "./ui-workbench.js";
 
 export type ReactExportFile = { name: string; source: string };
@@ -26,6 +28,8 @@ export type ReactExportOptions = {
   previewState?: Record<string, UiScalar>;
   /** Emit a `<Name>.example.client.luau` mount/unmount example alongside the component. Defaults to true. */
   includeMountExample?: boolean;
+  /** Include a standalone .story.luau module beside the generated component. */
+  includeStory?: boolean;
 };
 /** Reducer data baked into the generated demo wrapper, exposed here so callers (and tests) can check action-sequence equivalence against compileUiRuntime without parsing Lua. */
 export type ReactReducerData = {
@@ -56,7 +60,7 @@ function luaString(value: string): string {
     else if (ch === "\n") out += "\\n";
     else if (ch === "\r") out += "\\r";
     else if (ch === "\t") out += "\\t";
-    else if (code < 0x20 || code === 0x7f) out += `\\${code}`;
+    else if (code < 0x20 || code === 0x7f) out += `\\${String(code).padStart(3, "0")}`;
     else out += ch;
   }
   return out + '"';
@@ -143,7 +147,7 @@ function luaScalar(value: UiScalar): string {
 }
 
 function fontExpr(name: string | undefined, fallback: string): string {
-  const resolved = name && isUiFontName(name) ? name : fallback;
+  const resolved = name && isUiFontName(name) ? name : isUiFontName(fallback) ? fallback : "Gotham";
   return `Enum.Font.${resolved}`;
 }
 
@@ -249,11 +253,11 @@ function bindingIndex(runtime: UiRuntime): BindingIndex {
 }
 
 type ExportContext = {
+  effects: boolean;
   theme: Theme;
   bindings: BindingIndex;
   diagnostics: ReactExportDiagnostic[];
   placeholderImages: boolean;
-  usedImageIds: Set<string>;
   document: UiDocument;
 };
 
@@ -262,17 +266,15 @@ function stateReadExpr(ctx: ExportContext, nodeId: string, property: "text" | "v
   const binding = ctx.bindings.get(`${nodeId} ${property}`);
   if (!binding) return literalExpr;
   const initial = runtime.initialState[binding.key];
-  const fallback = property === "value" ? luaNum(Number(initial))
-    : property === "visible" ? String(Boolean(initial))
-    : luaString(String(initial));
-  return `(props.state and props.state[${luaString(binding.key)}] ~= nil) and props.state[${luaString(binding.key)}] or ${fallback}`;
+  const read = `(if props.state and props.state[${luaString(binding.key)}] ~= nil then props.state[${luaString(binding.key)}] else ${luaScalar(initial)})`;
+  return property === "text" ? `tostring(${read})` : read;
 }
 
-function containerVisibleExpr(ctx: ExportContext, node: UiNode, runtime: UiRuntime): string | null {
+function visibleExpr(ctx: ExportContext, node: UiNode, runtime: UiRuntime): string | null {
   const binding = ctx.bindings.get(`${node.id} visible`);
   if (!binding) return node.visible === false ? "false" : null;
-  const initial = Boolean(runtime.initialState[binding.key]);
-  return `(props.state and props.state[${luaString(binding.key)}] ~= nil) and props.state[${luaString(binding.key)}] or ${String(initial)}`;
+  if (ctx.effects) return `UiEffects.visible(${runtime.initialState[binding.key] === true ? "true" : "false"}, ${stateReadExpr(ctx, node.id, "visible", "true", runtime)})`;
+  return stateReadExpr(ctx, node.id, "visible", "true", runtime);
 }
 
 // ---- per-node-type emission (mirrors buildNodeImpl in 90-gui.luau) ----------
@@ -281,7 +283,6 @@ function emitImage(ctx: ExportContext, node: UiNode, field: string): { expr: str
   const raw = node.image ?? "";
   if (raw.startsWith("image:")) {
     const id = raw.slice("image:".length);
-    ctx.usedImageIds.add(id);
     const image = ctx.document.images.find((candidate) => candidate.id === id);
     if (image?.assetId) return { expr: luaString(`rbxassetid://${image.assetId}`), placeholder: false };
     ctx.diagnostics.push({
@@ -405,15 +406,15 @@ function emitBar(ctx: ExportContext, node: UiNode, runtime: UiRuntime): string {
   children.push(["Fill", createElement("Frame", fillProps, fillChildren)]);
   if (node.label || node.showValue) {
     const labelText = node.showValue
-      ? `${node.label ? `${node.label}  ` : ""}" .. tostring(math.floor((${valueExpr}) * 100)) .. "%`
-      : (node.label ?? "");
+      ? `${luaString(node.label ? `${node.label}  ` : "")} .. tostring(math.floor((${valueExpr}) * 100)) .. "%"`
+      : luaString(node.label ?? "");
     children.push(["BarLabel", createElement("TextLabel", [
       ["BackgroundTransparency", "1"],
       ["Size", "UDim2.new(1, 0, 1, 0)"],
       ["Font", fontExpr(node.font, theme.font.caption as string)],
       ["TextSize", luaNum(theme.font.captionSize as number)],
       ["TextColor3", colorExpr(theme.palette.text)],
-      ["Text", luaString(labelText)],
+      ["Text", labelText],
       ["ZIndex", "2"],
     ])]);
   }
@@ -445,7 +446,7 @@ function emitIcon(ctx: ExportContext, node: UiNode, runtime: UiRuntime): string 
 
 function emitInput(ctx: ExportContext, node: UiNode, runtime: UiRuntime): string {
   const theme = ctx.theme;
-  const textExpr = stateReadExpr(ctx, node.id, "text", luaString(node.text ?? ""), runtime);
+  const textExpr = `tostring(${stateReadExpr(ctx, node.id, "value", luaString(node.text ?? ""), runtime)})`;
   const changeHandler = `function(rbx)\n        if props.onInteraction then\n          props.onInteraction(${luaString(node.id)}, "input", rbx.Text)\n        end\n      end`;
   const props: PropEntry[] = [
     ["BackgroundColor3", colorExpr(node.bg ?? theme.palette.surfaceAlt)],
@@ -489,12 +490,12 @@ function emitSpacer(node: UiNode, theme: Theme): string {
   return createElement("Frame", props);
 }
 
-function emitContainer(ctx: ExportContext, node: UiNode, layoutDir: "vertical" | "horizontal" | "grid" | null, runtime: UiRuntime): string {
+function emitContainer(ctx: ExportContext, node: UiNode, runtime: UiRuntime): string {
   const theme = ctx.theme;
   const t = node.type;
   const scroll = node.scroll === true && (t === "panel" || t === "list" || t === "grid");
   const manualLayout = node.manualLayout === true;
-  const className = scroll ? "ScrollingFrame" : "Frame";
+  const className = scroll ? "ScrollingFrame" : node.mask === "rounded" || node.mask === "ellipse" ? "CanvasGroup" : "Frame";
   const props: PropEntry[] = [];
   if (scroll) {
     const scrollAxis = t === "grid" ? "xy" : node.fill === "horizontal" ? "x" : "y";
@@ -512,8 +513,6 @@ function emitContainer(ctx: ExportContext, node: UiNode, layoutDir: "vertical" |
     props.push(["BackgroundColor3", colorExpr(node.bg ?? theme.palette.surface)]);
   }
   props.push(["Size", "UDim2.new(0, 300, 0, 200)"]);
-  const visibleExpr = containerVisibleExpr(ctx, node, runtime);
-  if (visibleExpr !== null) props.push(["Visible", visibleExpr]);
   emitCommonPostProps(node, props);
 
   const children: Array<[string, string]> = [];
@@ -564,17 +563,25 @@ function emitContainer(ctx: ExportContext, node: UiNode, layoutDir: "vertical" |
     });
   }
 
-  const element = createElement(className, props, children);
-  return applyPlacementAndSize(element, node, layoutDir !== null);
+  if (node.shape || node.texture || node.dropShadow || node.highlight) {
+    const modifiers = new Set(["Corner", "Stroke", "Gradient"]);
+    const content = children.filter(([key]) => !modifiers.has(key));
+    return createElement(className, props, [
+      ...children.filter(([key]) => modifiers.has(key)),
+      ["BuildKitUiContent", createElement("Frame", [["Name", luaString("BuildKitUiContent")], ["BackgroundTransparency", "1"], ["BorderSizePixel", "0"], ["Size", "UDim2.fromScale(1, 1)"], ["ZIndex", luaNum((node.zindex ?? 1) + 1)]], content)],
+    ]);
+  }
+  return createElement(className, props, children);
 }
 
 /** Sets LayoutOrder on an already-built element's outer props table via a lightweight source rewrite. */
 function withLayoutOrder(elementSrc: string, order: number): string {
-  return elementSrc.replace(/^React\.createElement\(([^,]+), \{\n/, (_match, className) => `React.createElement(${className}, {\n      LayoutOrder = ${order},\n`);
+  return elementSrc.replace(/^(UiEffects\.element\()?React\.createElement\(([^,]+), \{\n/, (_match, wrapper, className) => `${wrapper || ""}React.createElement(${className}, {\n      LayoutOrder = ${order},\n`);
 }
 
-function applyPlacementAndSize(elementSrc: string, node: UiNode, inLayout: boolean): string {
-  const extra: PropEntry[] = [];
+function applyPlacementAndSize(elementSrc: string, node: UiNode, inLayout: boolean, visible: string | null): string {
+  const extra: PropEntry[] = [["Name", luaString(node.name || node.id)]];
+  if (visible !== null) extra.push(["Visible", visible]);
   const size = parseSize(node.size);
   if (size) {
     extra.push(["Size", size.udim2]);
@@ -601,6 +608,8 @@ function applyPlacementAndSize(elementSrc: string, node: UiNode, inLayout: boole
     }
   }
   if (!extra.length) return elementSrc;
+  // Replace only the outer table's single-line defaults; nested children are indented further.
+  for (const [key] of extra) elementSrc = elementSrc.replace(new RegExp(`^ {6}${key} = [^\\n]*,\\n`, "m"), "");
   return elementSrc.replace(/^React\.createElement\(([^,]+), \{\n/, () => {
     const lines = extra.map(([key, value]) => `      ${key} = ${value},`).join("\n");
     const className = /^React\.createElement\(([^,]+),/.exec(elementSrc)![1];
@@ -610,14 +619,67 @@ function applyPlacementAndSize(elementSrc: string, node: UiNode, inLayout: boole
 
 function emitNode(ctx: ExportContext, node: UiNode, layoutDir: "vertical" | "horizontal" | "grid" | null, runtime: UiRuntime): string {
   const type: UiNodeType = node.type;
-  if (type === "label") return emitLabel(ctx, node, runtime);
-  if (type === "button") return emitButton(ctx, node, runtime);
-  if (type === "bar") return emitBar(ctx, node, runtime);
-  if (type === "icon") return emitIcon(ctx, node, runtime);
-  if (type === "input") return emitInput(ctx, node, runtime);
-  if (type === "divider") return applyPlacementAndSize(emitDivider(node, ctx.theme), node, layoutDir !== null);
-  if (type === "spacer") return applyPlacementAndSize(emitSpacer(node, ctx.theme), node, layoutDir !== null);
-  return emitContainer(ctx, node, layoutDir, runtime); // panel | list | grid
+  const element = type === "label" ? emitLabel(ctx, node, runtime)
+    : type === "button" ? emitButton(ctx, node, runtime)
+    : type === "bar" ? emitBar(ctx, node, runtime)
+    : type === "icon" ? emitIcon(ctx, node, runtime)
+    : type === "input" ? emitInput(ctx, node, runtime)
+    : type === "divider" ? emitDivider(node, ctx.theme)
+    : type === "spacer" ? emitSpacer(node, ctx.theme)
+    : emitContainer(ctx, node, runtime);
+  const placed = applyPlacementAndSize(element, node, layoutDir !== null, visibleExpr(ctx, node, runtime));
+  return ctx.effects ? `UiEffects.element(${placed.replace(/^(React\.createElement\([^,]+, \{\n)/, `$1      [React.Ref] = function(value) effectNodes.current[${luaString(node.id)}] = value end,\n`)}, ${luaString(node.id)}, EFFECT_ROOT, EFFECT_THEME)` : placed;
+}
+
+function luaData(value: unknown): string {
+  if (value === null || value === undefined) return "nil";
+  if (typeof value === "string") return luaString(value);
+  if (typeof value === "number") return luaNum(value);
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (Array.isArray(value)) return `{ ${value.map(luaData).join(", ")} }`;
+  return `{ ${Object.entries(value as Record<string, unknown>).map(([key, item]) => `[${luaString(key)}] = ${luaData(item)}`).join(", ")} }`;
+}
+
+function effectsDocument(ctx: ExportContext, root: UiNode): UiNode {
+  const node = structuredClone(root);
+  if (node.texture?.kind === "image") {
+    const resolved = emitImage(ctx, { ...node, image: node.texture.image }, "background texture");
+    // Missing assets are already diagnosed above; placeholders do not invent asset IDs.
+    if (resolved.placeholder) {
+      delete node.texture;
+      // Placeholder rendering cannot animate an absent image; keep unrelated tracks.
+      for (const clip of node.animations || []) for (const frame of clip.keyframes) { delete frame.values.textureOffset; delete frame.values.textureOpacity; }
+      node.animations = node.animations?.filter(clip => Object.keys(clip.keyframes[0].values).length);
+    }
+    else {
+      const raw = node.texture.image!;
+      node.texture.image = raw.startsWith("image:") ? `rbxassetid://${ctx.document.images.find(image => image.id === raw.slice(6))!.assetId}` : /^\d+$/.test(raw) ? `rbxassetid://${raw}` : raw;
+    }
+  }
+  if (node.children) node.children = node.children.map(child => effectsDocument(ctx, child));
+  return node;
+}
+
+function effectsHooks(): string {
+  return `  local effectNodes = React.useRef({})
+  local effectController = React.useRef(nil)
+  React.useEffect(function()
+    local controller = UiEffects.runtime(EFFECT_ROOT, effectNodes.current, props.state or INITIAL_STATE, EFFECT_THEME)
+    effectController.current = controller
+    return function() controller.destroy(); effectController.current = nil end
+  end, {})
+  React.useEffect(function()
+    local controller = effectController.current
+    if not controller then return end
+    local state = props.state or INITIAL_STATE
+    for nodeId, key in pairs(VISIBLE_BINDINGS) do
+      local value = state[key]
+      if value == nil then value = INITIAL_STATE[key] end
+      controller.setVisible(nodeId, value == true)
+    end
+    controller.updateState(state)
+  end, { props.state })
+`;
 }
 
 // ---- reducer data (Phase 2: standalone demo wrapper) -------------------------
@@ -861,17 +923,19 @@ function fileHeader(document: UiDocument, revision: number | undefined): string 
 export function exportReactLua(document: UiDocument, revision: number | undefined, options: ReactExportOptions = {}): ReactExportResult {
   const runtime = compileUiRuntime(document);
   const theme = normalizeGuiSpec({ name: document.name, theme: document.theme, root: document.root }).theme as Theme;
+  const hasEffects = (node: UiNode): boolean => EFFECT_KEYS.some(key => Object.hasOwn(node, key)) || (node.children ?? []).some(hasEffects);
   const ctx: ExportContext = {
+    effects: hasEffects(document.root),
     theme,
     bindings: bindingIndex(runtime),
     diagnostics: [],
     placeholderImages: options.placeholderImages === true,
-    usedImageIds: new Set(),
     document,
   };
 
   const bodySrc = emitNode(ctx, document.root, null, runtime);
   const componentName = safeComponentName(document.id);
+  const effectRoot = ctx.effects ? effectsDocument(ctx, document.root) : null;
 
   const reducerData = buildReducerData(document, runtime);
   if (options.previewState !== undefined) {
@@ -880,9 +944,11 @@ export function exportReactLua(document: UiDocument, revision: number | undefine
 
   const source = `${fileHeader(document, revision)}
 ${emitReducerData(reducerData)}
+${effectRoot ? `local UiEffects = require(script.Parent:WaitForChild(${luaString(`${componentName}.effects`)}))\nlocal EFFECT_ROOT = ${luaData(effectRoot)}\nlocal EFFECT_THEME = ${luaData(theme)}\n` : ""}
 
 local function ${componentName}(props)
   props = props or {}
+${ctx.effects ? effectsHooks() : ""}
   return ${indent(bodySrc, 2)}
 end
 
@@ -899,6 +965,10 @@ return { ${componentName} = ${componentName}, ${componentName}Demo = ${component
   }
   const generatedFileName = `${componentName}.generated.luau`;
   const files: ReactExportFile[] = [{ name: generatedFileName, source }];
+  if (ctx.effects) files.push({ name: `${componentName}.effects.luau`, source: readFileSync(new URL("../plugin/src/92-ui-effects.luau", import.meta.url), "utf8") });
+  if (options.includeStory === true) {
+    files.push({ name: `${componentName}.story.luau`, source: `-- Generated HUD story; edit the BuildKit document and re-export.\nlocal React = require(game:GetService("ReplicatedStorage").Packages.React)\nlocal Hud = require(script.Parent:WaitForChild(${luaString(`${componentName}.generated`)}))\nreturn { story = function() return React.createElement(Hud.${componentName}Demo) end }\n` });
+  }
   if (options.includeMountExample !== false) {
     files.push({ name: `${componentName}.example.client.luau`, source: emitMountExample(componentName, generatedFileName) });
   }

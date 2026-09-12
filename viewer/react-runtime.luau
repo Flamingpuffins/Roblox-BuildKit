@@ -47,6 +47,7 @@ local function hook(initial)
  return hooks[key]
 end
 local React = {}
+React.Ref = "ref"
 React.Fragment = "__Fragment"
 React.Event = setmetatable({}, {__index=function(_,key) return "@event:"..key end})
 React.Change = setmetatable({}, {__index=function(_,key) return "@change:"..key end})
@@ -122,6 +123,22 @@ local function require(target)
  cache[path]=value; return value
 end
 previewGlobals=setmetatable({game=game,workspace=workspace,Instance=Instance,task=task,typeof=typeof,Enum=Enum,UDim=UDim,UDim2=UDim2,Vector2=Vector2,Vector3=Vector3,Color3=Color3,ColorSequence=ColorSequence,ColorSequenceKeypoint=ColorSequenceKeypoint,NumberSequence=NumberSequence,NumberSequenceKeypoint=NumberSequenceKeypoint,Rect=Rect,Font=Font,TweenInfo=TweenInfo},{__index=getfenv()})
+local effectTrees = setmetatable({}, {__mode="k"})
+previewGlobals.__buildkitUiEffectsElement=function(element,id,root,theme)
+ local indexed=effectTrees[root]
+ if not indexed then
+  indexed={}; effectTrees[root]=indexed
+  local function visit(value)
+   local surface=table.clone(value); surface.children=nil; indexed[value.id]=surface
+   for _,child in ipairs(value.children or {}) do visit(child) end
+  end
+  visit(root)
+ end
+ local props=table.clone(element.props)
+ props.BuildKitUiEffects={node=indexed[id],theme=theme}
+ if indexed[id].animations and #indexed[id].animations>0 then note("HUD motion runs in the HUD Try/timeline preview and Studio; React browser preview shows static effects") end
+ return React.cloneElement(element,props)
+end
 local callbacks={}
 local function clean(v,depth)
  if depth>24 then return "<depth limit>" end

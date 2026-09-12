@@ -244,8 +244,9 @@ export class LibraryStore {
       let id = base;
       for (let suffix = 2; this.categories.some((item) => item.id === id); suffix += 1) id = `${base}-${suffix}`;
       const category = { id, name: cleanName, createdBy };
-      this.categories.push(category);
-      await this.writeCategories();
+      const next = [...this.categories, category];
+      await this.writeCategories(next);
+      this.categories = next;
       return { ...category };
     });
   }
@@ -260,8 +261,9 @@ export class LibraryStore {
         await writeAtomicFile(path.join(this.directory, entry.file), `${encoded}\n`);
         this.entries.set(entry.file, { ...validateLibraryPreset(JSON.parse(encoded)), file: entry.file });
       }
-      this.categories = this.categories.filter((item) => item.id !== cleanId);
-      await this.writeCategories();
+      const next = this.categories.filter((item) => item.id !== cleanId);
+      await this.writeCategories(next);
+      this.categories = next;
       return true;
     });
   }
@@ -274,7 +276,7 @@ export class LibraryStore {
     if (filename === CATEGORIES_FILE) throw new Error("reserved library filename");
     const existing = this.entries.get(filename);
     const now = new Date().toISOString();
-    let category: string | null = input.category ?? existing?.category ?? null;
+    let category: string | null = input.category !== undefined ? input.category : existing?.category ?? null;
     if (category !== null) {
       const clean = validateCategory(category)!;
       const known = this.categories.find((item) => item.id === clean || item.name.toLowerCase() === clean.toLowerCase());
@@ -315,6 +317,7 @@ export class LibraryStore {
 
   async remove(filenameOrName: string): Promise<boolean> {
     const filename = sanitizeLibraryFilename(filenameOrName.replace(/\.json$/i, ""));
+    if (filename === CATEGORIES_FILE) throw new Error("reserved library filename");
     const target = path.join(this.directory, filename);
     if (path.dirname(target) !== this.directory) throw new Error("invalid library filename");
     try {
@@ -327,8 +330,8 @@ export class LibraryStore {
     return true;
   }
 
-  private async writeCategories(): Promise<void> {
-    await writeAtomicFile(path.join(this.directory, CATEGORIES_FILE), `${JSON.stringify(this.categories, null, 2)}\n`);
+  private async writeCategories(categories = this.categories): Promise<void> {
+    await writeAtomicFile(path.join(this.directory, CATEGORIES_FILE), `${JSON.stringify(categories, null, 2)}\n`);
   }
 
   private queueCategory<T>(work: () => Promise<T>): Promise<T> {

@@ -8,6 +8,23 @@ local Http = game:GetService("HttpService")
 local SHAPES = { box = Enum.PartType.Block, cylinder = Enum.PartType.Cylinder, ball = Enum.PartType.Ball }
 local function col(a, d) if type(a) == "table" and #a == 3 then return Color3.fromRGB(a[1], a[2], a[3]) end return d end
 local function matOf(n) if n then local ok, m = pcall(function() return Enum.Material[n] end) if ok and m then return m end end return Enum.Material.SmoothPlastic end
+-- BEGIN PRIMITIVE NORMALIZATION V1 (also embedded in 60-prop-regen; parity tested)
+local function normalizePrimitiveSize(shape, size, scale)
+	local raw = size or { 1, 1, 1 }
+	local factor = scale or 1
+	local sz = { (tonumber(raw[1]) or 1) * factor, (tonumber(raw[2]) or 1) * factor, (tonumber(raw[3]) or 1) * factor }
+	local clamped = false
+	for i = 1, 3 do
+		if sz[i] <= 0.001 then sz[i] = 0.05 clamped = true end
+	end
+	local uniformized = shape == "ball" and math.max(sz[1], sz[2], sz[3]) - math.min(sz[1], sz[2], sz[3]) > 0.05
+	if uniformized then
+		local mean = (sz[1] + sz[2] + sz[3]) / 3
+		sz = { mean, mean, mean }
+	end
+	return sz, clamped, uniformized
+end
+-- END PRIMITIVE NORMALIZATION V1
 local FXT = { fire = "rbxasset://textures/particles/fire_main.dds", smoke = "rbxasset://textures/particles/smoke_main.dds", sparkles = "rbxasset://textures/particles/sparkles_main.dds" }
 local function nseq(a, b, c) return NumberSequence.new({ NumberSequenceKeypoint.new(0, a), NumberSequenceKeypoint.new(0.5, b), NumberSequenceKeypoint.new(1, c) }) end
 local function fx(part, f)
@@ -134,15 +151,17 @@ local function build()
 	clearGenerated()
 	local firstPart
 	for _, ps in ipairs(parts) do
-		local sz, pos = ps.size or { 1, 1, 1 }, ps.pos or { 0, 0, 0 }
+		local shape = tostring(ps.shape or "box"):lower()
+		local sz = normalizePrimitiveSize(shape, ps.size, scale)
+		local pos = ps.pos or { 0, 0, 0 }
 		local p
-		if tostring(ps.shape):lower() == "wedge" then
+		if shape == "wedge" then
 			p = Instance.new("WedgePart")
 		else
-			p = Instance.new("Part"); p.Shape = SHAPES[tostring(ps.shape or "box"):lower()] or Enum.PartType.Block
+			p = Instance.new("Part"); p.Shape = SHAPES[shape] or Enum.PartType.Block
 		end
 		p.Anchored = true
-		p.Size = Vector3.new(sz[1] * scale, sz[2] * scale, sz[3] * scale)
+		p.Size = Vector3.new(sz[1], sz[2], sz[3])
 		local cf = CFrame.new(c.X + pos[1] * scale, c.Y + pos[2] * scale, c.Z + pos[3] * scale)
 		if ps.rot then cf = cf * CFrame.Angles(math.rad(ps.rot[1]), math.rad(ps.rot[2]), math.rad(ps.rot[3])) end
 		p.CFrame = cf

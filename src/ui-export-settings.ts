@@ -1,8 +1,8 @@
 // A tiny, standalone, non-secret preference: which export format the browser/MCP
 // should preselect by default. Deliberately NOT part of Bridge's CONFIG_KEYS --
-// that config is synced live with the Roblox Studio plugin's own Settings panel
-// (see bridge.ts), and is otherwise credential/upload-specific (openCloudKey,
-// creatorId/Type, autoUploadImages). A browser-only export-format preference has
+// that config is the website-owned settings store (see bridge.ts), and is otherwise
+// credential/upload-specific (openCloudKey, creatorId/Type, autoUploadImages).
+// A browser-only export-format preference has
 // no business leaking into that channel. Instead this lives as one file next to
 // the UI workbench's own document store, the same way UiLibraryStore derives its
 // directory from `workbenchDirectory` -- one more instance of an existing

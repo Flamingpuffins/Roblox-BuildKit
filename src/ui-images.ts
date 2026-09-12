@@ -14,6 +14,10 @@ export type UiSettings = {
   creatorId: string | null;
   creatorType: "user" | "group" | null;
   autoUploadImages: boolean;
+  comfyUrl: string | null;
+  hunyuanUrl: string | null;
+  bridgeTokenSet: boolean;
+  autoQA: boolean;
 };
 
 export type UiSettingsInput = {
@@ -21,6 +25,10 @@ export type UiSettingsInput = {
   creatorId?: string;
   creatorType?: "user" | "group";
   autoUploadImages?: boolean;
+  comfyUrl?: string;
+  hunyuanUrl?: string;
+  bridgeToken?: string;
+  autoQA?: boolean;
 };
 
 export type UiImageUploadStatus = "ready" | "pending" | "rejected";
@@ -51,7 +59,7 @@ const MAX_IMAGE_DIMENSION = 8000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const DEFAULT_MAX_POLLS = 4;
-const SETTINGS_KEYS = new Set(["openCloudKey", "creatorId", "creatorType", "autoUploadImages"]);
+const SETTINGS_KEYS = new Set(["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "autoQA"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -72,14 +80,27 @@ function normalizeCreatorType(value: unknown): "user" | "group" | null {
   return null;
 }
 
+function optionalUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  if (trimmed.length > 2048) return null;
+  return trimmed;
+}
+
 export function readUiSettings(bridge: UiReadBridge): UiSettings {
   const config = bridge.getConfig() || {};
   const key = config.openCloudKey;
+  const token = config.bridgeToken;
   return {
     openCloudKeySet: typeof key === "string" && key.trim().length > 0,
     creatorId: positiveCreatorId(config.creatorId),
     creatorType: normalizeCreatorType(config.creatorType),
     autoUploadImages: config.autoUploadImages === true,
+    comfyUrl: optionalUrl(config.comfyUrl),
+    hunyuanUrl: optionalUrl(config.hunyuanUrl),
+    bridgeTokenSet: typeof token === "string" && token.length > 0,
+    autoQA: config.autoQA !== false,
   };
 }
 
@@ -105,6 +126,22 @@ function validateUiSettings(input: unknown): UiSettingsInput {
     if (typeof input.autoUploadImages !== "boolean") throw new Error("autoUploadImages must be boolean");
     out.autoUploadImages = input.autoUploadImages;
   }
+  if ("comfyUrl" in input) {
+    if (typeof input.comfyUrl !== "string" || input.comfyUrl.length > 2048) throw new Error("comfyUrl must be a string");
+    out.comfyUrl = input.comfyUrl;
+  }
+  if ("hunyuanUrl" in input) {
+    if (typeof input.hunyuanUrl !== "string" || input.hunyuanUrl.length > 2048) throw new Error("hunyuanUrl must be a string");
+    out.hunyuanUrl = input.hunyuanUrl;
+  }
+  if ("bridgeToken" in input) {
+    if (typeof input.bridgeToken !== "string" || input.bridgeToken.length > 2048) throw new Error("bridgeToken must be a string");
+    out.bridgeToken = input.bridgeToken;
+  }
+  if ("autoQA" in input) {
+    if (typeof input.autoQA !== "boolean") throw new Error("autoQA must be boolean");
+    out.autoQA = input.autoQA;
+  }
   return out;
 }
 
@@ -112,6 +149,7 @@ export async function updateUiSettings(bridge: UiSettingsBridge, input: unknown)
   const settings = validateUiSettings(input);
   const persisted = { ...settings };
   if (persisted.openCloudKey === "") delete persisted.openCloudKey;
+  if (persisted.bridgeToken === "") delete persisted.bridgeToken;
   try {
     if (!(await bridge.persistConfig(persisted))) throw new Error("save failed");
   } catch {
@@ -244,18 +282,19 @@ function validAssetId(value: unknown): string | null {
   return typeof value === "string" && /^[1-9]\d{0,19}$/.test(value) ? value : null;
 }
 
-function completedOperation(body: any, path: string): UiImageUploadResult {
+function completedOperation(body: any, path: string, assetType: "Decal" | "Model" = "Decal"): UiImageUploadResult {
   if (body?.done !== true) return { status: "pending", operationPath: path };
   if (body?.error != null) return { status: "rejected", operationPath: path, reason: "Roblox rejected the image operation" };
   const asset = body.response;
   const moderation = asset?.moderationResult?.moderationState;
-  if (moderation === "MODERATION_STATE_APPROVED" && asset?.assetType === "ASSET_TYPE_DECAL") {
+  const expectedType = assetType === "Model" ? "ASSET_TYPE_MODEL" : "ASSET_TYPE_DECAL";
+  if (moderation === "MODERATION_STATE_APPROVED" && asset?.assetType === expectedType) {
     const assetId = validAssetId(asset.assetId);
     if (assetId) return { status: "ready", assetId, operationPath: path };
     return { status: "rejected", operationPath: path, reason: "Roblox approved the image without an asset ID" };
   }
-  if (typeof asset?.assetType === "string" && asset.assetType !== "ASSET_TYPE_DECAL") {
-    return { status: "rejected", operationPath: path, reason: "Roblox returned a non-decal asset" };
+  if (typeof asset?.assetType === "string" && asset.assetType !== expectedType) {
+    return { status: "rejected", operationPath: path, reason: `Roblox returned a non-${assetType.toLowerCase()} asset` };
   }
   if (typeof moderation === "string" && /(REJECT|ERROR|FAIL|DENY|DECLIN)/.test(moderation)) {
     return { status: "rejected", operationPath: path, reason: "Roblox did not approve the image" };
@@ -263,7 +302,7 @@ function completedOperation(body: any, path: string): UiImageUploadResult {
   return { status: "pending", operationPath: path };
 }
 
-async function pollOperation(bridge: UiReadBridge, path: string, options: UiImageUploadOptions | undefined): Promise<UiImageUploadResult> {
+async function pollOperation(bridge: UiReadBridge, path: string, options: UiImageUploadOptions | undefined, assetType: "Decal" | "Model" = "Decal"): Promise<UiImageUploadResult> {
   const safePath = operationPath(path);
   if (!safePath) return { status: "rejected", reason: "invalid operation path" };
   const config = bridge.getConfig() || {};
@@ -277,7 +316,7 @@ async function pollOperation(bridge: UiReadBridge, path: string, options: UiImag
     try {
       const result = await request(fetcher, url, { method: "GET", headers: { "x-api-key": key } }, timeoutMs);
       if (!result.ok) return { status: "pending", operationPath: safePath, reason: "operation status unavailable" };
-      last = completedOperation(result.body, safePath);
+      last = completedOperation(result.body, safePath, assetType);
       if (last.status !== "pending") return last;
     } catch {
       return { status: "pending", operationPath: safePath, reason: "operation status unavailable" };
@@ -292,6 +331,26 @@ export async function pollUiImage(bridge: UiReadBridge, operationPathValue: stri
 
 export async function uploadUiImage(bridge: UiReadBridge, image: UiImage, options?: UiImageUploadOptions): Promise<UiImageUploadResult> {
   const bytes = validateUiImage(image);
+  return uploadOpenCloudAsset(bridge, { name: image.name, bytes, mimeType: image.mimeType, assetType: "Decal" }, options);
+}
+
+export async function pollMeshUpload(bridge: UiReadBridge, operation: string, options?: UiImageUploadOptions): Promise<UiImageUploadResult> {
+  return pollOperation(bridge, operation, options, "Model");
+}
+
+export function validateFbx(name: string, bytes: Uint8Array): void {
+  if (typeof name !== "string" || !/\.fbx$/i.test(name) || name.length > 200 || /[\u0000-\u001f\u007f\\/]/.test(name)) throw new Error("Choose an FBX filename without path separators");
+  if (bytes.byteLength === 0 || bytes.byteLength > 20 * 1024 * 1024) throw new Error("FBX must be between 1 byte and 20 MiB");
+  const header = Buffer.from(bytes.subarray(0, 2048)).toString("utf8");
+  if (!header.startsWith("Kaydara FBX Binary  \u0000\u001a\u0000") && !/FBXHeaderExtension\s*:\s*\{/.test(header)) throw new Error("File is not a recognized binary or ASCII FBX");
+}
+
+export async function uploadMeshAsset(bridge: UiReadBridge, name: string, bytes: Uint8Array, options?: UiImageUploadOptions): Promise<UiImageUploadResult> {
+  validateFbx(name, bytes);
+  return uploadOpenCloudAsset(bridge, { name, bytes, mimeType: "model/fbx", assetType: "Model" }, options);
+}
+
+async function uploadOpenCloudAsset(bridge: UiReadBridge, asset: { name: string; bytes: Uint8Array; mimeType: string; assetType: "Decal" | "Model" }, options?: UiImageUploadOptions): Promise<UiImageUploadResult> {
   const config = bridge.getConfig() || {};
   const key = typeof config.openCloudKey === "string" && config.openCloudKey.trim() ? config.openCloudKey : null;
   const creatorId = positiveCreatorId(config.creatorId);
@@ -300,21 +359,21 @@ export async function uploadUiImage(bridge: UiReadBridge, image: UiImage, option
   if (!creatorId || !creatorType) return { status: "rejected", reason: "Roblox creator owner is not configured" };
   const { fetcher, timeoutMs } = uploadOptions(options);
   const requestBody = {
-    assetType: "Decal",
-    displayName: image.name,
+    assetType: asset.assetType,
+    displayName: asset.name,
     creationContext: { creator: creatorType === "group" ? { groupId: creatorId } : { userId: creatorId } },
   };
   const form = new FormData();
   form.append("request", JSON.stringify(requestBody));
-  form.append("fileContent", new Blob([new Uint8Array(bytes)], { type: image.mimeType }), image.name);
+  form.append("fileContent", new Blob([new Uint8Array(asset.bytes)], { type: asset.mimeType }), asset.name);
   try {
     const result = await request(fetcher, ROBLOX_ASSETS_URL, { method: "POST", headers: { "x-api-key": key }, body: form }, timeoutMs);
     if (!result.ok) return { status: "rejected", reason: "Roblox rejected the image upload" };
     const path = operationPath(isRecord(result.body) ? result.body.path : undefined);
     if (!path) return { status: "rejected", reason: "Roblox returned an invalid operation" };
-    const initial = completedOperation(result.body, path);
+    const initial = completedOperation(result.body, path, asset.assetType);
     if (initial.status !== "pending") return initial;
-    return pollOperation(bridge, path, options);
+    return pollOperation(bridge, path, options, asset.assetType);
   } catch {
     return { status: "rejected", reason: "image upload request failed" };
   }

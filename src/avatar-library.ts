@@ -1,13 +1,13 @@
 // Saved avatar outfits. One small JSON file next to the rest of the user's BuildKit state; an outfit
 // is only ids, colours and scales, so a saved entry is a few hundred bytes.
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { CONFIG_DIR } from "./config.js";
+import { DATA_DIR } from "./data-paths.js";
 import { writeAtomicFile } from "./atomic-file.js";
 import { avatarInsertRequest } from "./avatar-catalog.js";
 
-export const AVATAR_LIBRARY_PATH = path.join(CONFIG_DIR, "avatar-library.json");
+export const AVATAR_LIBRARY_PATH = path.join(DATA_DIR, "avatar-library.json");
 const MAX_ENTRIES = 200;
 
 // The outfit an entry stores is exactly what the builder sends to Studio, plus the item names so the
@@ -56,6 +56,7 @@ export class AvatarLibrary {
     const run = async () => {
       const entries = await this.load();
       const result = await work(entries);
+      await mkdir(path.dirname(this.file), { recursive: true });
       await writeAtomicFile(this.file, JSON.stringify(entries, null, 2), { mode: 0o600 });
       return result;
     };

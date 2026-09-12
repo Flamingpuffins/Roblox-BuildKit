@@ -23,6 +23,7 @@ local recorded = require(script.Parent.Core).recorded
 local StageCommit = require(script.Parent.StageCommit)
 local makePart = require(script.Parent.FxParts).makePart
 local PROP_REGEN_SOURCE = require(script.Parent.PropRegen).PROP_REGEN_SOURCE
+local MeshImport = require(script.Parent.MeshImport)
 --#endregion
 
 local function buildProp(spec)
@@ -1003,21 +1004,44 @@ local BUILDERS = {
 -- the same model so identity/selection + the attributes survive.
 Parametric.regenBuildKit = function(model)
 	local kind = model:GetAttribute("BuildKitKind")
-	local fn = BUILDERS[kind]
-	if not fn or _regenBusy[model] then return end
+	if _regenBusy[model] then return end
 	local spec = {}
 	local json = model:GetAttribute("BuildKitSpec")
 	if json then
 		local ok, d = pcall(function() return HttpService:JSONDecode(json) end)
 		if ok and type(d) == "table" then spec = d end
 	end
+	local imported = spec.meshImport or spec.mesh
+	local fn = imported and MeshImport.build or BUILDERS[kind]
+	if not fn then return end
 	local w, h, dp = model:GetAttribute("Width"), model:GetAttribute("Height"), model:GetAttribute("Depth")
 	if w and h and dp then spec.size = { w, h, dp } end
 	local sc = model:GetAttribute("Scale")
 	if type(sc) == "number" then spec.scale = sc end
+	-- Imported meshes use the standard prop Scale attribute too. Keep the
+	-- marker immutable, but project the live Scale edit onto the mesh-bounds
+	-- proxy that MeshImport.build consumes; otherwise the route would preserve
+	-- the mesh while silently retaining its old size.
+	if spec.meshImport or spec.mesh then
+		local proxy = type(spec.parts) == "table" and spec.parts[1]
+		if type(proxy) == "table" and type(proxy.size) == "table" then
+			local baseScale = tonumber((spec.meshImport or spec.mesh).scale or 1) or 1
+			local liveScale = tonumber(sc) or baseScale
+			local factor = liveScale / math.max(baseScale, 0.001)
+			proxy.size = { proxy.size[1] * factor, proxy.size[2] * factor, proxy.size[3] * factor }
+			if type(proxy.pos) == "table" then
+				proxy.pos = { proxy.pos[1] * factor, proxy.pos[2] * factor, proxy.pos[3] * factor }
+			end
+		end
+	end
+	-- Preflight the live imported-mesh spec after attribute projection, but before
+	-- any destructive replacement of the existing generated geometry.
+	local preparedMesh = imported and MeshImport.prepare(spec) or nil
 	local col = model:GetAttribute("Color")
 	if typeof(col) == "Color3" then
-		spec.color = { math.floor(col.R * 255 + 0.5), math.floor(col.G * 255 + 0.5), math.floor(col.B * 255 + 0.5) }
+		-- Keep the native attribute precision through regeneration; integer display
+		-- serialization is for readback presentation, not rebuilding geometry.
+		spec.color = { col.R * 255, col.G * 255, col.B * 255 }
 	end
 	local currentPivot = model:GetPivot()
 	local pivotOffset = model:GetAttribute("BuildKitRegenPivotOffset")
@@ -1036,7 +1060,7 @@ Parametric.regenBuildKit = function(model)
 	return recorded("BuildKit regen " .. tostring(kind), function()
 			local preserved = clearGenerated(model)
 			Detail._regenTarget = model
-			local builtOk, builtResult = pcall(fn, spec)
+			local builtOk, builtResult = pcall(fn, spec, nil, preparedMesh)
 			Detail._regenTarget = nil
 			if not builtOk then error(builtResult) end
 			local artifacts = {}

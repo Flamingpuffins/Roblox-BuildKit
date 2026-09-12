@@ -12,6 +12,7 @@ local findInst = require(script.Parent.Geometry).findInst
 local bboxOf = require(script.Parent.Geometry).bboxOf
 local partsOf = require(script.Parent.Geometry).partsOf
 local r1 = require(script.Parent.Geometry).r1
+local TerrainStream = require(script.Parent.TerrainStream)
 --#endregion
 
 -- ---------- long-poll loop ---------------------------------------------------
@@ -20,9 +21,11 @@ local r1 = require(script.Parent.Geometry).r1
 -- When set, the plugin sends it on every request AND only auto-pushes config after a
 -- poll answers X-BuildKit-Auth: ok — so secrets never go to an unverified listener.
 -- (BRIDGE_TOKEN itself is declared at the top of the chunk; reqHeaders is scoped here
--- because only the poll loop + settings panel need it.)
+-- because only the poll loop needs it.)
 local function reqHeaders()
 	local h = { ["Content-Type"] = "application/json" }
+	local Ctx = require(script.Parent.Ctx)
+	h["X-BuildKit-Plugin"] = HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build })
 	if BRIDGE_TOKEN ~= "" then
 		h["X-BuildKit-Token"] = BRIDGE_TOKEN
 	end
@@ -31,7 +34,7 @@ end
 
 local function post(path, body)
 	local ok, res = pcall(function()
-		HttpService:RequestAsync({
+		return HttpService:RequestAsync({
 			Url = BASE .. path,
 			Method = "POST",
 			Headers = reqHeaders(),
@@ -138,6 +141,7 @@ local function bboxOfRegion(inst, region)
 	local min, max
 	local count = 0
 	for _, part in ipairs(partsOf(inst)) do
+		if part:IsA("Terrain") then continue end
 		local position = part.Position
 		if inRegion({ position.X, position.Y, position.Z }, region) then
 			count += 1
@@ -162,14 +166,8 @@ local function bboxOfRegion(inst, region)
 end
 
 local function bboxDump(inst, scope)
-	local center, size, totalParts
-	if scope.region then
-		center, size, totalParts = bboxOfRegion(inst, scope.region)
-		if not center then return emptyDump(scope, "complete") end
-	else
-		center, size = bboxOf(inst)
-		totalParts = #partsOf(inst)
-	end
+	local center, size, totalParts = bboxOfRegion(inst, scope.region)
+	if not center then return emptyDump(scope, "complete") end
 	local path = inst:GetFullName()
 	return {
 		parts = {{
@@ -193,6 +191,120 @@ local function bboxDump(inst, scope)
 		lod = "bbox",
 		scope = scope,
 	}
+end
+
+local function captureTerrain(raw)
+	if type(raw) ~= "table" then error("terrainRegion must be min/max") end
+	local lo, hi = vector3Table(raw.min, "terrain min"), vector3Table(raw.max, "terrain max")
+	local dimensions, count = {}, 1
+	for axis = 1, 3 do
+		if lo[axis] >= hi[axis] or math.abs(lo[axis]) > 100000 or math.abs(hi[axis]) > 100000 then error("invalid terrain bounds") end
+		lo[axis], hi[axis] = math.floor(lo[axis] / 4) * 4, math.ceil(hi[axis] / 4) * 4
+		dimensions[axis] = (hi[axis] - lo[axis]) / 4
+		if dimensions[axis] > 256 then error("terrain region exceeds 256 voxels per axis") end
+		count *= dimensions[axis]
+	end
+	if count > 1048576 then error("terrain region exceeds 1048576 voxels; reduce bounds") end
+	local terrain = workspace.Terrain
+	local palette, indices, cells = {}, {}, {}
+	-- Bound each native allocation to 32^3 cells. The wire keeps global cell
+	-- coordinates so the renderer shares occupancy and normals across chunks.
+	for bx = 0, dimensions[1] - 1, 32 do
+	for by = 0, dimensions[2] - 1, 32 do
+	for bz = 0, dimensions[3] - 1, 32 do
+		local sx, sy, sz = math.min(32, dimensions[1] - bx), math.min(32, dimensions[2] - by), math.min(32, dimensions[3] - bz)
+		local chunkMin = Vector3.new(lo[1] + bx * 4, lo[2] + by * 4, lo[3] + bz * 4)
+		local materials, occupancy = terrain:ReadVoxels(Region3.new(chunkMin, chunkMin + Vector3.new(sx, sy, sz) * 4), 4)
+	for x = 1, sx do
+	for y = 1, sy do
+	for z = 1, sz do
+		local material, amount = materials[x][y][z], occupancy[x][y][z]
+		if material ~= Enum.Material.Air and amount > 0 then
+			if #cells >= 262144 then error("terrain capture exceeds 262144 occupied voxels; reduce bounds") end
+			if indices[material] == nil then
+				local color = material == Enum.Material.Water and terrain.WaterColor or terrain:GetMaterialColor(material)
+				local okMaterials, use2022 = pcall(function() return game:GetService("MaterialService").Use2022Materials end)
+				indices[material] = #palette
+				palette[#palette + 1] = { name = material.Name, materialVersion = okMaterials and (use2022 and 2022 or 2014) or 0, color = { math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255) }, opacity = material == Enum.Material.Water and 1 - terrain.WaterTransparency or 1 }
+			end
+			cells[#cells + 1] = { bx + x - 1, by + y - 1, bz + z - 1, indices[material], amount }
+		end
+	end
+	end
+	end
+	end
+	end
+	end
+	return { version = 1, resolution = 4, origin = lo, dimensions = dimensions, palette = palette, cells = cells }
+end
+
+local function captureEnvironment(inst, dump)
+	local lighting = game:GetService("Lighting")
+	local function rgb(color) return { color.R * 255, color.G * 255, color.B * 255 } end
+	local function xyz(value) return { value.X, value.Y, value.Z } end
+	local env = {
+		version = 1, ambient = rgb(lighting.Ambient), outdoorAmbient = rgb(lighting.OutdoorAmbient),
+		brightness = lighting.Brightness, exposure = lighting.ExposureCompensation, globalShadows = lighting.GlobalShadows,
+		shadowSoftness = lighting.ShadowSoftness,
+		clockTime = lighting.ClockTime,
+		sunDirection = xyz(lighting:GetSunDirection()), moonDirection = xyz(lighting:GetMoonDirection()),
+		fogColor = rgb(lighting.FogColor), fogStart = lighting.FogStart, fogEnd = lighting.FogEnd,
+		diffuseScale = lighting.EnvironmentDiffuseScale, specularScale = lighting.EnvironmentSpecularScale,
+		lights = {}, warnings = {},
+	}
+	if not pcall(function() return game:GetService("MaterialService").Use2022Materials end) then
+		env.warnings[#env.warnings + 1] = "Studio restricts the material-version read; material version is unknown, not legacy"
+	end
+	local sky = lighting:FindFirstChildOfClass("Sky")
+	if sky then
+		env.skybox = { sky.SkyboxRt, sky.SkyboxLf, sky.SkyboxUp, sky.SkyboxDn, sky.SkyboxBk, sky.SkyboxFt }
+		env.skyOrientation = xyz(sky.SkyboxOrientation)
+		env.celestialBodiesShown = sky.CelestialBodiesShown
+		env.starCount = sky.StarCount
+		env.moon = { texture = sky.MoonTextureId, angularSize = sky.MoonAngularSize }
+		env.sun = { texture = sky.SunTextureId, angularSize = sky.SunAngularSize }
+	end
+	local sources = lighting:GetChildren()
+	if workspace.CurrentCamera then
+		for _, child in ipairs(workspace.CurrentCamera:GetChildren()) do sources[#sources + 1] = child end
+	end
+	for _, effect in ipairs(sources) do
+		if effect:IsA("BloomEffect") and effect.Enabled then env.bloom = { strength = effect.Intensity, radius = effect.Size / 56, threshold = effect.Threshold }
+		elseif effect:IsA("ColorCorrectionEffect") and effect.Enabled then env.colorCorrection = { brightness = effect.Brightness, contrast = effect.Contrast, saturation = effect.Saturation, tint = rgb(effect.TintColor) }
+		elseif effect:IsA("Atmosphere") then
+			env.atmosphere = { density = effect.Density, haze = effect.Haze, color = rgb(effect.Color), decay = rgb(effect.Decay), offset = effect.Offset, glare = effect.Glare }
+			env.warnings[#env.warnings + 1] = "Atmospheric scattering is approximated by distance fog"
+		elseif (effect:IsA("SunRaysEffect") or effect:IsA("DepthOfFieldEffect") or effect:IsA("BlurEffect")) and effect.Enabled then env.warnings[#env.warnings + 1] = effect.ClassName .. " is not reproduced"
+		end
+	end
+	local lightCount = 0
+	for _, light in ipairs(inst:GetDescendants()) do
+		if light:IsA("Light") and light.Enabled then
+			local parent = light.Parent
+			if parent:IsA("Attachment") or parent:IsA("BasePart") then
+				lightCount += 1
+				if #env.lights < 32 then
+					local cf = parent:IsA("Attachment") and parent.WorldCFrame or parent.CFrame
+					local direction = (light:IsA("PointLight") or parent:IsA("Attachment")) and Vector3.new(0, 0, -1) or Vector3.FromNormalId(light.Face)
+					local position = cf.Position
+					if parent:IsA("BasePart") and not light:IsA("PointLight") then position = cf:PointToWorldSpace(direction * parent.Size / 2) end
+					env.lights[#env.lights + 1] = { kind = light.ClassName, color = rgb(light.Color), brightness = light.Brightness, range = light.Range, shadows = light.Shadows, position = xyz(position), direction = xyz(cf:VectorToWorldSpace(direction)), angle = not light:IsA("PointLight") and light.Angle or nil }
+				end
+			end
+		end
+	end
+	if lightCount > 32 then env.warnings[#env.warnings + 1] = tostring(lightCount - 32) .. " lights exceed the 32-light preview budget" end
+	local groups, groupNames = {}, {}
+	for _, part in ipairs(dump.parts) do
+		local name = part.collisionGroup or "Default"
+		if not groups[name] and #groupNames < 32 then groups[name] = {}; groupNames[#groupNames + 1] = name end
+	end
+	local physics = game:GetService("PhysicsService")
+	for _, a in ipairs(groupNames) do
+		for _, b in ipairs(groupNames) do groups[a][b] = physics:CollisionGroupsAreCollidable(a, b) end
+	end
+	dump.collisionGroups = groups
+	return env
 end
 
 local function scopedSceneDump(args, allowMissing)
@@ -222,6 +334,13 @@ local function scopedSceneDump(args, allowMissing)
 	end
 	dump.lod = scope.lod
 	dump.scope = scope
+	dump.environment = captureEnvironment(inst, dump)
+	if args and args.terrainRegion ~= nil then
+		dump.terrain = captureTerrain(args.terrainRegion); dump.omittedTerrain = 0
+	elseif (not args or args.terrain ~= false) and (inst == workspace or inst == workspace.Terrain) then
+		local ok, result = pcall(TerrainStream.info, scope.region)
+		if ok then dump.terrainStream = result; dump.omittedTerrain = 0 else dump.terrainError = tostring(result) end
+	end
 	return dump
 end
 
@@ -231,6 +350,8 @@ end
 handlers.scene_dump = function(args)
 	return scopedSceneDump(args, false)
 end
+handlers.terrain_stream = TerrainStream.handle
+plugin.Unloading:Connect(TerrainStream.dispose)
 
 -- The plugin owns the autosync timer. It reads the Edit datamodel directly, then pushes
 -- changed snapshots to the MCP bridge; the Node side only persists/fans them out to SSE.
@@ -271,6 +392,31 @@ end
 -- rbx_live_sync_start/stop use the normal command path to control this plugin-side loop.
 handlers.live_sync = configureLiveSync
 
+-- Website-driven plugin settings. Studio no longer has a settings panel — the localhost
+-- website owns all settings UI — so the website pushes plugin-local keys over the bridge.
+-- Server-file keys (openCloudKey/comfyUrl/...) live in the MCP config file, never here.
+handlers.set_setting = function(args)
+	args = args or {}
+	local key = tostring(args.key or "")
+	if key == "bridgeToken" then
+		if type(args.value) ~= "string" or #args.value > 2048 then error("bridgeToken must be a short string") end
+		plugin:SetSetting("bk_bridgeToken", args.value)
+		return { key = key, applied = true, restart = "studio" }
+	elseif key == "autoQA" then
+		if type(args.value) ~= "boolean" then error("autoQA must be boolean") end
+		plugin:SetSetting("bk_autoQA", args.value)
+		return { key = key, applied = true, value = args.value }
+	elseif key == "liveSync" then
+		if type(args.value) ~= "boolean" then error("liveSync must be boolean") end
+		return configureLiveSync({ enabled = args.value })
+	elseif key == "liveSyncIntervalMs" then
+		local ms = tonumber(args.value)
+		if not ms then error("liveSyncIntervalMs must be a number") end
+		return configureLiveSync({ intervalMs = ms })
+	end
+	error("unknown plugin setting: " .. key)
+end
+
 local function pushMirror()
 	local ok, dump = pcall(function() return scopedSceneDump(liveSyncScope, true) end)
 	if not ok then return false end
@@ -303,42 +449,6 @@ task.spawn(function()
 	end
 end)
 
--- Config defaults so the Settings panel is pre-filled and the bridge gets seeded AUTOMATICALLY
--- on first connect — no manual Save needed. plugin:GetSetting overrides these once the user edits.
--- SECURITY: openCloudKey is intentionally BLANK here — never hardcode it. Paste it into the
--- BuildKit Settings panel (it lives only in plugin:SetSetting + the in-memory /config bridge,
--- never in this source, the .rbxmx artifact, or any place/game file).
-local CONFIG_FIELDS = { "openCloudKey", "creatorId", "creatorType", "comfyUrl", "hunyuanUrl" }
-local CONFIG_DEFAULTS = {
-	openCloudKey = "",
-	creatorId = "0",
-	creatorType = "User",
-	comfyUrl = "http://127.0.0.1:8000",
-	hunyuanUrl = "",
-}
-local CONFIG_MODES = { "primitives", "officialGen", "meshRef", "localImport", "autoQA" }
-local function cfgGet(k, d)
-	local v = plugin:GetSetting("bk_" .. k)
-	if v == nil or v == "" then return d end
-	return v
-end
-local function readSavedConfig()
-	local cfg = { modes = {} }
-	for _, k in ipairs(CONFIG_FIELDS) do
-		local v = cfgGet(k, CONFIG_DEFAULTS[k])
-		if v ~= nil then cfg[k] = v end
-	end
-	for _, m in ipairs(CONFIG_MODES) do
-		cfg.modes[m] = (plugin:GetSetting("bk_" .. m) ~= false)
-	end
-	return cfg
-end
-local configPushed = false
-local function pushSavedConfig()
-	configPushed = true
-	post("/config", readSavedConfig())
-end
-
 task.spawn(function()
 	local backoff = 1.0
 	while true do
@@ -355,10 +465,6 @@ task.spawn(function()
 		end)
 		if ok and res and res.Success then
 			backoff = 1.0 -- server answered; reset the failure backoff
-			local authed = BRIDGE_TOKEN == "" or tostring(res.Headers and res.Headers["x-buildkit-auth"]) == "ok"
-			if authed and not configPushed then
-				pushSavedConfig() -- seed the MCP bridge with saved/default creds once it's reachable
-			end
 			if res.Body and #res.Body > 0 then
 				local okd, cmd = pcall(function()
 					return HttpService:JSONDecode(res.Body)
@@ -388,9 +494,7 @@ task.spawn(function()
 				task.wait(0.1)
 			end
 		else
-			-- Server down: re-seed config the next time it answers (its in-memory config
-			-- died with the process), then back off exponentially to avoid hammering.
-			configPushed = false
+			-- Server down: back off exponentially to avoid hammering.
 			task.wait(backoff)
 			backoff = math.min(backoff * 2, 10)
 		end
@@ -398,5 +502,5 @@ task.spawn(function()
 end)
 
 --#region exports (generated — do not hand-edit)
-return { post = post, configureLiveSync = configureLiveSync, CONFIG_DEFAULTS = CONFIG_DEFAULTS }
+return { post = post, configureLiveSync = configureLiveSync }
 --#endregion

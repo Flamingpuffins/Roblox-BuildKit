@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "normalizationVersion": 1,
+  "nativeObservation": {"status":"observed","studioVersion":"0.738.0.7381393","evidence":"primitive-translation-observed-0.738.json","note":"Native assignments measured on temporary unparented parts. See versioned evidence; these observations are not a universal quantization policy."},
+  "contracts": {
+    "size": "Scale authored axes first; replace each axis <= 0.001 with 0.05; balls with max-min > 0.05 use the mean of the resulting axes.",
+    "rotation": "Authored degrees use CFrame.Angles XYZ. Scene rot uses ToOrientation YXZ radians. Precise cframe is the authoritative 12-component transform.",
+    "color": "Pass authored fractional/integer 0..255 channels to Color3.fromRGB. Preserve native R/G/B in precise colorNormalized. Display color rounds native channels*255 to nearest integer; observed native quantization is versioned separately."
+  },
+  "cases": [
+    { "id": "fractional-box-threshold", "part": { "shape": "box", "size": [0.001, 0.0011, 2], "pos": [1, 2, 3], "rot": [23, -37, 61], "color": [12.25, 127.5, 254.75] }, "scales": [{ "scale": 1, "size": [0.05, 0.0011, 2] }, { "scale": 2, "size": [0.002, 0.0022, 4] }] },
+    { "id": "integer-box-small-scale", "part": { "shape": "box", "size": [2, 3, 4], "pos": [-1, 0.5, 2], "rot": [0, 0, 0], "color": [17, 128, 255] }, "scales": [{ "scale": 1, "size": [2, 3, 4] }, { "scale": 0.00025, "size": [0.05, 0.05, 0.05] }] },
+    { "id": "degenerate-box", "part": { "shape": "box", "size": [-1, 0, 0.001], "pos": [0, 0, 0], "rot": [0, 0, 0], "color": [0, 0, 0] }, "scales": [{ "scale": 1, "size": [0.05, 0.05, 0.05] }, { "scale": 2, "size": [0.05, 0.05, 0.002] }] },
+    { "id": "nonuniform-ball", "part": { "shape": "ball", "size": [1, 2, 3], "pos": [2, 1, -3], "rot": [31, 42, -19], "color": [80.5, 100.25, 120.75] }, "scales": [{ "scale": 1, "size": [2, 2, 2] }, { "scale": 2, "size": [4, 4, 4] }] },
+    { "id": "ball-threshold-after-scale", "part": { "shape": "ball", "size": [1, 1.02, 1.04], "pos": [0, 0, 0], "rot": [0, 0, 0], "color": [100, 120, 140] }, "scales": [{ "scale": 1, "size": [1, 1.02, 1.04] }, { "scale": 2, "size": [2.04, 2.04, 2.04] }] },
+    { "id": "cylinder-local-x", "part": { "shape": "cylinder", "size": [4, 2, 2], "pos": [-2, 3, 1], "rot": [0, 0, 90], "color": [230, 140, 30] }, "scales": [{ "scale": 1, "size": [4, 2, 2] }, { "scale": 2, "size": [8, 4, 4] }] },
+    { "id": "compound-wedge", "part": { "shape": "wedge", "size": [3, 2, 4], "pos": [3, -1, 2], "rot": [-11, 29, 42], "color": [33.3, 66.6, 99.9] }, "scales": [{ "scale": 1, "size": [3, 2, 4] }, { "scale": 0.5, "size": [1.5, 1, 2] }] }
+  ]
+}

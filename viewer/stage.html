@@ -74,10 +74,10 @@
   /* numbers align — this UI is mostly coordinates */
   .prop-grid input, .tree-row .meta, .recent-entry-meta, #csg-limit, .generation-status { font-family:var(--mono); font-variant-numeric:tabular-nums; }
 
-  #toolbar { position:fixed; top:var(--s2); left:var(--s2); right:var(--s2); min-height:30px; display:flex; flex-wrap:wrap; align-items:center; align-content:center; gap:var(--s1); padding:var(--s1) var(--s2); box-sizing:border-box; min-width:0; color:var(--ink-2); background:var(--chrome); border:1px solid var(--seam); border-radius:var(--r-md); z-index:25; }
+  #toolbar { position:fixed; color:var(--ink-2); }
   #toolbar .spacer { flex:1 1 12px; min-width:12px; }
   /* clusters by function, via spacing alone — no markup change */
-  #delete, #tool-translate, #options-menu { margin-left:var(--s3); }
+  #delete, #options-menu { margin-left:var(--s3); }
   #toolbar .status { flex:1 1 180px; min-width:120px; color:var(--ink-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #toolbar .status.error { color:var(--danger); }
   #toolbar .status.ok { color:var(--live); }
@@ -86,15 +86,14 @@
   #commit:hover { background:hsl(207 100% 70%); border-color:hsl(207 100% 70%); color:hsl(228 40% 8%); }
   #build-scrub { flex:0 1 120px; min-width:72px; }
   @media (max-width:1100px) {
-    #delete, #tool-translate, #options-menu { margin-left:0; }
-    #toolbar { gap:3px; padding:4px; }
+    #delete, #options-menu { margin-left:0; }
     #toolbar .spacer { display:none; }
   }
   @media (max-width:620px) {
     #toolbar .status { flex-basis:100%; min-width:0; }
     #hud { max-width:100%; min-width:0; }
     #hudtext { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    #options-popout { max-width:calc(100vw - 24px); max-height:calc(100vh - 72px); overflow:auto; }
+    #toolbar #options-popout { position:fixed; top:var(--toolbar-bottom, 60px); right:8px; left:auto; max-width:calc(100vw - 16px); }
   }
 
   #hud { display:flex; align-items:center; gap:var(--s1); color:var(--ink-3); }
@@ -120,6 +119,8 @@
   #recent-save-form { display:flex; gap:var(--s1); margin-bottom:6px; }
   #recent-save-form input { flex:1; width:0; }
   #explorer-list, #property-content, #generations-list { flex:1 1 auto; min-height:0; min-width:0; overflow:auto; }
+  #transform-tools { display:flex; gap:var(--s1); padding:var(--s2); border-bottom:1px solid var(--seam-soft); flex:0 0 auto; }
+  #transform-tools button { flex:1; }
   #recent-save-form, #recent-export { flex:0 0 auto; }
 
   #history { top:52px; right:548px; width:230px; max-height:340px; padding:var(--s2); font-size:12px; }
@@ -132,7 +133,7 @@
   #issues-list { flex:1; min-height:40px; overflow:auto; }
   #issues-list button { display:block; width:100%; text-align:left; white-space:normal; }
   #issue-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; gap:var(--s1); padding:var(--s2); }
-  body.mirror-mode #issues { display:none !important; }
+  body.mirror-mode #issue-preview, body.mirror-mode #issue-apply { display:none; }
   body.capture-mode > :not(canvas):not(script) { display:none !important; }
   .history-entry { display:block; width:100%; padding:6px; text-align:left; border:0; border-top:1px solid var(--seam-soft); border-radius:0; background:transparent; }
   .history-entry:first-child { border-top:0; }
@@ -158,8 +159,18 @@
   .library-toolbar { display:flex; gap:var(--s1); margin-bottom:6px; }
   .library-toolbar button { flex:1; }
   .library-tabs { display:flex; margin-bottom:6px; border-bottom:1px solid var(--seam-soft); }
-  .library-tabs button { flex:1; border:0; border-radius:0; background:transparent; border-bottom:2px solid transparent; }
+  .library-tabs button { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:0; border-radius:0; background:transparent; border-bottom:2px solid transparent; }
   .library-tabs button.active { color:var(--select); border-bottom-color:var(--select); }
+  .library-tabs [data-library-count] { color:var(--ink-4); font-size:10px; }
+  .library-search { display:block; margin-bottom:6px; }
+  .library-search input { width:100%; box-sizing:border-box; }
+  .library-avatar-thumb { display:block; width:64px; height:64px; object-fit:contain; float:right; margin:0 0 4px 6px; border-radius:var(--r-sm); background:var(--canvas); }
+  .library-avatar-card::after { content:""; display:block; clear:both; }
+  .library-avatar-actions { display:flex; gap:var(--s1); }
+  .library-avatar-actions button { flex:1; }
+  .library-avatar-actions .button { flex:1; display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; padding:4px 6px; color:var(--ink-2); background:var(--control); border:1px solid var(--seam); border-radius:var(--r-sm); text-decoration:none; }
+  .library-avatar-actions .button:hover { color:var(--ink); background:var(--control-hi); border-color:var(--seam-strong); }
+  .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
   .library-layout { display:flex; gap:var(--s2); flex:1 1 auto; min-height:0; }
   .library-sidebar { flex:0 0 112px; min-width:0; border-right:1px solid var(--seam-soft); padding-right:var(--s2); overflow:auto; }
   .library-main { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
@@ -210,6 +221,7 @@
   .tree-row.selected .kind { color:var(--select); }
   .tree-row .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .tree-row .meta { color:var(--ink-4); margin-left:auto; font-size:10px; }
+  .tree-eye { flex-shrink:0; display:inline-flex; align-items:center; padding:2px 4px; }
 
   /* signature: an empty panel shows bare baseplate awaiting geometry. Must FILL
      its container — a grid sized to the text box reads as a glitch, not texture. */
@@ -238,7 +250,6 @@
   .options-heading { color:var(--ink); margin-bottom:6px; font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
   .options-row { display:flex; gap:var(--s2); align-items:center; justify-content:space-between; }
   .options-row select { flex:1; }
-  #force-sync { width:100%; }
   #panel-menu-list { display:grid; gap:2px; }
   #panel-menu-list label { display:flex; gap:7px; align-items:center; padding:5px; white-space:nowrap; border-radius:var(--r-sm); cursor:pointer; }
   #panel-menu-list label:hover { background:var(--control-hi); color:var(--ink); }
@@ -261,7 +272,7 @@
 <link rel="stylesheet" href="./toolbar.css" />
 </head>
 <body>
-<div id="toolbar" aria-label="Stage editor toolbar">
+<header id="toolbar" aria-label="Stage editor toolbar">
   <div class="brand-lockup"><span class="eyebrow">BUILDKIT / LIVE STAGE</span><strong id="mode-current" class="toolbar-title">Stage</strong></div>
   <div id="hud"><span id="dot" class="dot"></span><span id="hudtext">connecting...</span><span id="sync-time" class="sync-time">Last sync: never</span></div>
   <nav class="mode-actions" aria-label="Workbench navigation">
@@ -282,8 +293,6 @@
       </div>
     </details>
   </nav>
-  <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
-  <button id="redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">Redo</button>
   <button id="delete" title="Delete selection">Delete</button>
   <button id="lock" disabled title="Lock or unlock selection (L)">Lock</button>
   <button id="detach" title="Take over the generator file that builds the selection, so it can be edited here">Detach</button>
@@ -291,26 +300,44 @@
   <button id="group" title="Group the selected parts into one prop">Group</button>
   <button id="ungroup" title="Make the selected prop parts standalone">Ungroup</button>
   <button id="frame" title="Frame selection">Frame</button>
-  <button id="tool-translate" title="Translate">Move</button>
-  <button id="tool-rotate" title="Rotate">Rotate</button>
-  <button id="tool-scale" title="Scale">Scale</button>
   <button id="build-play" title="Replay the build in construction order">▶ Build</button>
   <input id="build-scrub" type="range" min="0" max="0" value="0" step="1" title="Scrub the build" style="width:120px" />
   <label id="build-auto-wrap" title="Replay automatically whenever the stage changes"><input id="build-auto" type="checkbox" /> auto</label>
   <div id="options-menu">
     <button id="options-button" type="button" aria-expanded="false">Options</button>
     <div id="options-popout" hidden role="dialog" aria-label="Options">
+      <section class="options-section">
+        <div class="options-heading">Viewport</div>
+        <label class="options-check" for="renderer-grid"><input id="renderer-grid" type="checkbox" /><span>Show grid</span></label>
+      </section>
       <section id="options-csg" class="options-section">
         <div class="options-heading">Renderer</div>
         <label class="options-row" for="csg-mode-select"><span>CSG mode</span><select id="csg-mode-select"><option value="edit">Edit operands</option><option value="preview">Preview solids</option></select></label>
         <label class="options-row" for="csg-max"><span>CSG max parts</span><input id="csg-max" type="number" min="1" step="1" value="100" style="width:76px" /></label>
         <div id="csg-limit" class="mode"></div>
       </section>
+      <section class="options-section">
+        <div class="options-heading">Terrain rendering</div>
+        <label class="options-check" for="terrain-chunk-loading"><input id="terrain-chunk-loading" type="checkbox" aria-describedby="terrain-chunk-help" /><span>Chunk loading</span></label>
+        <div id="terrain-chunk-help" class="hint">On fetches nearby Studio terrain and releases distant meshes. Off progressively loads all terrain in the scan bounds, expanding automatic bounds toward Studio's cell-count estimate. Saved snapshots remain region-only.</div>
+        <div id="terrain-stream-options" hidden>
+          <label class="options-row" for="terrain-bounds-min"><span>Min X, Y, Z</span><input id="terrain-bounds-min" type="text" placeholder="Automatic" style="width:150px;min-width:0" /></label>
+          <label class="options-row" for="terrain-bounds-max"><span>Max X, Y, Z</span><input id="terrain-bounds-max" type="text" placeholder="Automatic" style="width:150px;min-width:0" /></label>
+          <button id="terrain-refresh" type="button">Refresh terrain / apply bounds</button>
+          <div class="hint">Leave both bounds blank for automatic discovery. Explicit bounds align to 128-stud tiles. This only reads terrain; autosync settings stay unchanged.</div>
+        </div>
+        <div id="terrain-stream-status" class="hint" role="status" aria-live="polite"></div>
+      </section>
       <section id="options-mirror" class="options-section" hidden>
         <div class="options-heading">Mirror</div>
         <label for="mirror-max-parts">Maximum parts <output id="mirror-max-parts-value" for="mirror-max-parts">Loading…</output></label>
         <input id="mirror-max-parts" type="range" min="1" max="20000" step="1" value="1" disabled aria-describedby="mirror-max-parts-help mirror-options-state" />
         <div id="mirror-max-parts-help" class="hint">Higher limits show more Studio parts but may reduce Mirror responsiveness.</div>
+        <label class="options-check" for="mirror-autosync">
+          <input id="mirror-autosync" type="checkbox" aria-describedby="mirror-options-state" />
+          <span>Autosync live Studio changes</span>
+        </label>
+        <label class="options-row" for="mirror-interval"><span>Sync interval (ms)</span><input id="mirror-interval" type="number" min="100" max="60000" step="50" value="1500" style="width:76px" aria-describedby="mirror-options-state" /></label>
         <div id="mirror-options-state" class="hint" role="status" aria-live="polite">Loading authoritative Mirror options…</div>
       </section>
       <section class="options-section">
@@ -329,21 +356,17 @@
           <button id="ground-clear" type="button" title="Remove the map ground restriction">Clear</button>
         </div>
       </section>
-      <section class="options-section">
-        <div class="options-heading">Sync</div>
-        <button id="force-sync" type="button">Force sync</button>
-        <div id="options-sync-time" class="sync-time">Last sync: never</div>
-      </section>
-      <section class="options-section">
-        <div class="options-heading">Panels</div>
-        <div id="panel-menu-list"></div>
-      </section>
     </div>
   </div>
+  <details id="panels-menu" class="toolbar-menu">
+    <summary class="mode-button">Panels</summary>
+    <div class="toolbar-menu-popover" id="panel-menu-list"></div>
+  </details>
+  <button id="force-sync" type="button">Force sync</button>
   <span class="spacer"></span>
   <button id="commit" title="Commit staged ops to Roblox">Port to Roblox</button>
   <span id="status" class="status">WASD/Q/E - click a part to select</span>
-</div>
+</header>
 <div id="dock-slots" class="dock-slots" aria-hidden="true">
   <div id="dock-left" class="dock-slot" data-slot="left" data-label="Dock left"></div>
   <div id="dock-right" class="dock-slot" data-slot="right" data-label="Dock right"></div>
@@ -359,15 +382,22 @@
 </aside>
 <aside id="properties" class="panel" aria-label="Properties">
   <div class="panel-title">Properties</div>
+  <div id="transform-tools" class="transform-tools" aria-label="Transform mode">
+    <button id="tool-translate" type="button" title="Move (F)" aria-pressed="false">Move</button>
+    <button id="tool-rotate" type="button" title="Rotate (R)" aria-pressed="false">Rotate</button>
+    <button id="tool-scale" type="button" title="Scale (G)" aria-pressed="false">Scale</button>
+  </div>
   <div id="property-content"><div class="empty">Select an op or part.</div></div>
 </aside>
 <aside id="generations" class="panel" aria-label="Library">
   <div id="generations-title">Library</div>
   <div id="library-tabs" class="library-tabs" role="tablist" aria-label="Library sections">
-    <button type="button" role="tab" data-library-tab="user">My Library</button>
+    <button type="button" role="tab" data-library-tab="user">My Library · Saved props <span data-library-count="user">0</span></button>
+    <button type="button" role="tab" data-library-tab="avatars">Saved avatars <span data-library-count="avatars">0</span></button>
     <button type="button" role="tab" data-library-tab="ai">AI Library</button>
     <button type="button" role="tab" data-library-tab="recent">Recent</button>
   </div>
+  <label class="library-search"><span class="sr-only">Search library</span><input id="library-search" type="search" placeholder="Search saved props and avatars" autocomplete="off" /></label>
   <div class="library-layout">
     <div class="library-sidebar" aria-label="Library categories">
       <div id="library-category-list" class="library-category-list"></div>
@@ -382,6 +412,7 @@
           <button id="library-import" type="button">Import preset</button>
           <input id="library-file" type="file" accept=".bkasset.json,.json,application/json" hidden />
         </div>
+        <details id="mesh-import-controls"><summary>FBX mesh import (Open Cloud)</summary><div id="mesh-import-picker"></div><p id="mesh-import-status" role="status">Uses the saved Open Cloud creator/key. Approved meshes join the shared library.</p><div id="mesh-import-pending"></div></details>
         <form id="library-save-form" class="library-save" aria-label="Save selection to library">
           <input id="library-name" type="text" maxlength="80" placeholder="preset name" title="Name the selected stage object(s)" autocomplete="off" />
           <button type="submit" title="Save the selected stage object(s) to the library">Save</button>
@@ -412,6 +443,7 @@
 <div id="selection-marquee" aria-hidden="true"></div>
 <aside id="issues" class="panel" aria-label="Issues">
   <div class="panel-title">Issues</div>
+  <label>Check <select id="issue-kind" aria-label="Issue check"><option value="seams">Seams / connections</option><option value="collisions">Ranked collisions</option></select></label>
   <div id="issues-summary" role="status">Waiting for stage</div>
   <div id="issues-list"></div>
   <div id="issue-detail">Select an issue to inspect its seam.</div>
@@ -432,14 +464,23 @@
 <script type="module">
 import * as THREE from "three";
 import { ADDITION, INTERSECTION, SUBTRACTION, Brush, Evaluator } from "three-bvh-csg";
-import { addMirrorParts, addPart, addPlaceholder, initScene, meshForPart, selectionTargetForHit } from "./shared.js";
+import { addMirrorParts, addPart, addPlaceholder, geometryFor, hashString, initScene, meshForPart, selectionTargetForHit, sameMirrorValue, updateMirrorTransforms } from "./shared.js";
+import { requestTerrain } from './terrain-stream.js';
+import { materialTextureStatus } from './material-textures.js';
+import { terrainBounds, validateTerrainStream } from './terrain-stream-data.js';
+import { createViewport } from "./viewport.js";
+import { loadStageAvatar, fillStageAvatar, stageAvatarOp, avatarMatrix, disposeStageAvatar, avatarOutfitQuery } from "./stage-avatar.js";
+import { stagePoseFromRadians, stagePoseToRadians, stageAvatarCenter } from "./stage-avatar.js";
+import { avatarPartMeshes, beginAvatarJointEdit, jointPose } from "./avatar-joint-edit.js";
 import { previewCameraFit, previewPlacementDelta } from "./library-preview.js";
 import { deletePatchesForSelection } from "./stage-delete.js";
 import { detachRequestForNames, generatorNamesForSelection } from "./stage-bulk-detach.js";
 import { lockPatchesForSelection } from "./stage-lock.js";
 import { setupPanelLayout } from "./panel-layout.js";
 import { applyWorkbenchNavigation } from "./workbench-nav.js";
-import { scanStageIssues } from './seam-qa.js';
+import { setupStageCommit } from "./stage-commit.js";
+import { customizeLinearGizmo } from "./transform-gizmo.js";
+import { scanStageIssues, scanStageCollisions, scanMirrorCollisions } from './seam-qa.js';
 
 const searchParams = new URLSearchParams(location.search);
 const mirrorMode = searchParams.get("mirror") === "1";
@@ -491,6 +532,8 @@ const libraryCategoryName = document.getElementById("library-category-name");
 const libraryUserActions = document.getElementById("library-user-actions");
 const libraryRecentActions = document.getElementById("library-recent-actions");
 const libraryFolder = document.getElementById("library-folder");
+const librarySearchInput = document.getElementById("library-search");
+const librarySidebar = document.querySelector(".library-sidebar");
 const recentSaveForm = document.getElementById("recent-save-form");
 const recentName = document.getElementById("recent-name");
 const recentSaveButton = document.getElementById("recent-save");
@@ -511,6 +554,8 @@ const groundSetButton = document.getElementById("ground-set");
 const groundClearButton = document.getElementById("ground-clear");
 const mirrorMaxPartsInput = document.getElementById("mirror-max-parts");
 const mirrorMaxPartsValue = document.getElementById("mirror-max-parts-value");
+const mirrorAutosyncInput = document.getElementById("mirror-autosync");
+const mirrorIntervalInput = document.getElementById("mirror-interval");
 const mirrorOptionsState = document.getElementById("mirror-options-state");
 // Stage-wide CSG budget. Any op that sets its own csgMax wins over this. Persisted
 // locally so it survives a reload, and pushed to the server which injects it at commit.
@@ -535,11 +580,58 @@ const transformButtons = {
   rotate: document.getElementById("tool-rotate"),
   scale: document.getElementById("tool-scale"),
 };
-const { scene, camera, renderer, controls } = await initScene();
+const view = await initScene({ autoResize: false, renderOnDemand: true });
+if (!mirrorMode) await view.setBloom({ strength:.25, threshold:1 });
+const { scene, camera, renderer, controls } = view;
+const gridInput = document.getElementById('renderer-grid');
+const gridStorageKey = `buildkit-${mirrorMode ? 'mirror' : 'stage'}-grid`;
+gridInput.checked = view.grid.visible;
+try { const saved = localStorage.getItem(gridStorageKey); if (saved !== null) gridInput.checked = saved === 'true'; } catch {}
+view.grid.visible = !captureMode && gridInput.checked;
+gridInput.addEventListener('change', () => {
+  view.grid.visible = gridInput.checked;
+  try { localStorage.setItem(gridStorageKey, String(gridInput.checked)); } catch {}
+  view.invalidate();
+});
 renderer.domElement.id = "stage-viewport";
 renderer.domElement.tabIndex = 0;
+const terrainChunkInput = document.getElementById('terrain-chunk-loading');
+try { terrainChunkInput.checked = localStorage.getItem('buildkit-renderer-chunks') === 'true'; } catch {}
+// Pinned exports are complete by default, independent of interactive preferences.
+if (captureMode) terrainChunkInput.checked = false;
+view.setTerrainChunkLoading(terrainChunkInput.checked);
+terrainChunkInput.addEventListener('change', () => {
+  view.setTerrainChunkLoading(terrainChunkInput.checked);
+  try { localStorage.setItem('buildkit-renderer-chunks', String(terrainChunkInput.checked)); } catch {}
+});
 
 let group = new THREE.Group();
+let mirrorTerrainRoot = null;
+let terrainOverride = null;
+const terrainStreamStatus=document.getElementById('terrain-stream-status');
+document.getElementById('terrain-stream-options').hidden=!mirrorMode||captureMode;
+document.getElementById('terrain-refresh').addEventListener('click',async()=>{
+  const button=document.getElementById('terrain-refresh');button.disabled=true;
+  try {
+    const min=document.getElementById('terrain-bounds-min').value.trim(),max=document.getElementById('terrain-bounds-max').value.trim();
+    const parse=value=>value.split(',').map(n=>n.trim()===''?NaN:Number(n));
+    const region=min||max?terrainBounds({min:parse(min),max:parse(max)}):null;
+    const info=await requestTerrain({action:'info',region,refresh:true});
+    terrainOverride=region?{session:info.session,region}:null;
+    renderMirrorDump({...stageDump,terrain:undefined,terrainStream:info});
+  } catch(error){terrainStreamStatus.textContent=error.message;}
+  finally{button.disabled=false;}
+});
+let terrainStatusAt=0;
+view.onFrame(now=>{
+  if(now-terrainStatusAt<250)return;terrainStatusAt=now;
+  const stats=mirrorTerrainRoot?.userData.terrainController?.stats();
+  if(!stats?.stream)return;
+  const label=stats.error?`Partial terrain: ${stats.error}`:stats.loading?'Loading terrain':stats.chunkLoading?'Nearby terrain':'Terrain loaded';
+  const textures=materialTextureStatus();
+  terrainStreamStatus.textContent=`${label} · ${stats.resident}/${stats.total} tiles · ${stats.cells.toLocaleString()} cells / ~${stats.estimatedCells.toLocaleString()} in Studio · ${stats.coverage}${textures.pending?' · loading material maps':''}${textures.failed?` · ${textures.failed} texture maps unavailable (fallback)`:''}`;
+  if(stats.cachedTiles)terrainStreamStatus.textContent+=` · ${stats.cachedTiles} server-cached tiles`;
+});
 scene.add(group);
 const selectionTransformProxy = new THREE.Object3D();
 selectionTransformProxy.name = "selection-transform-proxy";
@@ -611,6 +703,7 @@ function updateTransformToolbar(mode) {
 
 function setTransformMode(mode, requireSelection = false) {
   if (!transform || (requireSelection && !selected?.object)) return false;
+  if (selected?.avatarJoint && mode === "scale") return false;
   transform.setMode(mode);
   updateTransformToolbar(mode);
   return true;
@@ -633,23 +726,25 @@ const typing = () => {
 const layoutKey = "buildkit-layout";
 const legacyLayoutKey = "buildkit-stage-layout";
 const layoutPanelIds = mirrorMode ? ["explorer"] : ["explorer", "properties", "generations", "history"];
-if (!mirrorMode) layoutPanelIds.push("issues");
+layoutPanelIds.push("issues");
 const layoutPanels = layoutPanelIds.map((id) => document.getElementById(id));
+if (mirrorMode && !captureMode) {
+  const { mountScriptToolsPanel } = await import("./script-tools.js");
+  const scriptsPanel = mountScriptToolsPanel();
+  document.body.append(scriptsPanel);
+  layoutPanels.push(scriptsPanel);
+}
 const panelLayout = setupPanelLayout({
   panels: layoutPanels,
   toolbar: document.getElementById("toolbar"),
   menu: document.getElementById("panel-menu-list"),
   storageKey: layoutKey,
   legacyStorageKey: legacyLayoutKey,
-  defaultDock: { explorer: "left", properties: "right", ...(mirrorMode ? {} : { issues: "right" }) },
+  defaultDock: { explorer: "left", properties: "right", issues: "right", ...(mirrorMode ? { "script-tools-panel": "right" } : {}) },
   dockSizes: { left: 238, right: 286, top: 180, bottom: 180 },
   preserveUnlisted: mirrorMode,
   onViewportChange: ({ left, top, right, bottom, width, height }) => {
-    renderer.domElement.style.width = `${width}px`;
-    renderer.domElement.style.height = `${height}px`;
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
+    view.resize({ width, height });
     for (const [name, value] of Object.entries({ left, top, right, bottom })) document.documentElement.style.setProperty(`--canvas-${name}`, `${value}px`);
   },
 });
@@ -766,6 +861,10 @@ function renderMirrorOptions(data) {
   mirrorMaxPartsInput.value = String(maxParts);
   mirrorMaxPartsValue.textContent = String(maxParts);
   mirrorMaxPartsInput.disabled = mirrorOptionsPending;
+  if (typeof data?.enabled === "boolean") mirrorAutosyncInput.checked = data.enabled;
+  if (Number.isInteger(data?.intervalMs)) mirrorIntervalInput.value = String(data.intervalMs);
+  mirrorAutosyncInput.disabled = mirrorOptionsPending;
+  mirrorIntervalInput.disabled = mirrorOptionsPending;
   const interval = Number.isInteger(data?.intervalMs) ? ` Studio sync interval: ${data.intervalMs}ms.` : "";
   mirrorOptionsState.textContent = data?.enabled === false
     ? "Autosync paused; changing the limit refreshes this snapshot only."
@@ -819,6 +918,32 @@ mirrorMaxPartsInput?.addEventListener("change", async () => {
     mirrorMaxPartsInput.disabled = false;
   }
 });
+async function saveMirrorSyncOptions() {
+  if (!mirrorMode || mirrorOptionsPending) return;
+  const intervalMs = Number(mirrorIntervalInput.value);
+  if (!Number.isFinite(intervalMs)) return;
+  mirrorOptionsRequest += 1;
+  mirrorOptionsPending = true;
+  mirrorAutosyncInput.disabled = true;
+  mirrorIntervalInput.disabled = true;
+  setStatus("Mirror sync options…");
+  try {
+    const data = await postStage("/mirror/options", { enabled: mirrorAutosyncInput.checked, intervalMs }, "Mirror options");
+    renderMirrorOptions(data);
+    setStatus("Mirror sync options saved", "ok");
+  } catch (error) {
+    mirrorOptionsState.textContent = `Mirror options failed: ${error.message}${mirrorOptionsRestartHint(error.message)}`;
+    setStatus(`Mirror options failed: ${error.message}`, "error");
+    mirrorOptionsPending = false;
+    await loadMirrorOptions(true);
+  } finally {
+    mirrorOptionsPending = false;
+    mirrorAutosyncInput.disabled = false;
+    mirrorIntervalInput.disabled = false;
+  }
+}
+mirrorAutosyncInput?.addEventListener("change", () => void saveMirrorSyncOptions());
+mirrorIntervalInput?.addEventListener("change", () => void saveMirrorSyncOptions());
 
 function setOpCount(count) {
   opCount = count;
@@ -827,9 +952,19 @@ function setOpCount(count) {
 }
 
 function disposeGroup(root) {
+  root.userData.avatarDisposed = true;
+  const avatarTextures = new Set();
   root.traverse((node) => {
+    node.userData.terrainController?.dispose();
+    node.userData.avatarDisposed = true;
     if (!node.isMesh) return;
     if (node.userData?.instancedProxy) return;
+    if (node.isInstancedMesh) node.dispose();
+    if (node.userData.avatarGeometry) {
+      for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+        for (const value of Object.values(material || {})) if (value?.isTexture) avatarTextures.add(value);
+      }
+    }
     node.geometry?.dispose();
     if (Array.isArray(node.material)) {
       node.material.forEach((material) => material.dispose());
@@ -837,6 +972,7 @@ function disposeGroup(root) {
       node.material?.dispose();
     }
   });
+  avatarTextures.forEach((texture) => texture.dispose());
 }
 
 function deg2rad3(a) {
@@ -868,6 +1004,14 @@ function renderCsgProp(args, targetGroup, opIndex) {
     else buckets.union.push(part);
   }
   if (buckets.union.length === 0) return false;
+  const geometries = new Set(), materials = new Set();
+  let retained = null;
+  const remember = (node) => {
+    node.traverse((child) => {
+      if (child.geometry) geometries.add(child.geometry);
+      for (const material of Array.isArray(child.material) ? child.material : child.material ? [child.material] : []) materials.add(material);
+    });
+  };
 
   const brushFor = (part) => {
     const mesh = meshForPart({
@@ -887,6 +1031,7 @@ function renderCsgProp(args, targetGroup, opIndex) {
       materialVariant: part.materialVariant,
       assets: part.assets,
     });
+    remember(mesh);
     const brush = new Brush(mesh.geometry, mesh.material);
     brush.position.copy(mesh.position);
     brush.quaternion.copy(mesh.quaternion);
@@ -899,7 +1044,7 @@ function renderCsgProp(args, targetGroup, opIndex) {
     let result = brushFor(buckets.union[0]);
     const apply = (part, operation) => {
       const next = evaluator.evaluate(result, brushFor(part), operation);
-      result.geometry.dispose();
+      remember(next);
       result = next;
     };
     for (const part of buckets.union.slice(1)) apply(part, ADDITION);
@@ -910,9 +1055,14 @@ function renderCsgProp(args, targetGroup, opIndex) {
     result.userData.locked = args.locked === true || parts.some((part) => part?.locked === true);
     tagSelection(result, opIndex, -1);
     targetGroup.add(result);
+    retained = result;
     return true;
   } catch {
     return false;
+  } finally {
+    const keepMaterials = new Set(retained ? (Array.isArray(retained.material) ? retained.material : [retained.material]) : []);
+    for (const geometry of geometries) if (geometry !== retained?.geometry) geometry.dispose();
+    for (const material of materials) if (!keepMaterials.has(material)) material.dispose();
   }
 }
 
@@ -928,6 +1078,30 @@ function renderOp(op, opIndex, targetGroup = group) {
   if (isEmptyPropOp(op)) return;
   const args = op.args || {};
   const center = args.center || [0, 0, 0];
+  if (args.avatar && args.parts?.[0]) {
+    const part = args.parts[0];
+    const proxy = addPart(targetGroup, { ...part, pos: center.map((value, axis) => value + (part.pos?.[axis] || 0)), rot: xyzDegToYxzRad(part.rot) });
+    proxy.name = args.name || "Avatar";
+    proxy.material.wireframe = true;
+    proxy.userData.avatar = args.avatar;
+    tagSelection(proxy, opIndex, 0);
+    fillStageAvatar(proxy, args.avatar, part.size).then(() => {
+      if (proxy.userData.avatarDisposed) return;
+      view.invalidate();
+      if (pendingAvatarSelection?.opIndex === opIndex) {
+        const ref = pendingAvatarSelection;
+        selectByRefs([ref], ref);
+      } else if (selected?.object === proxy) setSelection(selectedObjects.map(item => item.object), proxy);
+    }).catch((error) => {
+      if (!proxy.userData.avatarDisposed) setStatus(`Avatar preview unavailable: ${error.message}`, "error");
+    });
+    return;
+  }
+  if (args.meshImport && args.meshPreview && args.parts?.[0]) {
+    const part = args.parts[0];
+    const mesh = addPart(targetGroup, { ...part, meshPreview: args.meshPreview, pos: center.map((value, axis) => value + (part.pos?.[axis] || 0)), rot: xyzDegToYxzRad(part.rot), locked: part.locked ?? args.locked });
+    mesh.name = args.name || "Imported mesh"; tagSelection(mesh, opIndex, 0); return;
+  }
   if (args.kind === "prop" && Array.isArray(args.parts)) {
     const useCsg = csgMode === "preview" && args.csg === true && args.parts.length <= 48;
     if (useCsg && renderCsgProp({ ...args, center }, targetGroup, opIndex)) return;
@@ -1019,16 +1193,79 @@ function remapSelection(ref, ops) {
   return { opIndex, partIndex: partMatches.length === 1 ? partMatches[0] : ref.partIndex };
 }
 
-function replaceStage(ops, previousOps = stageOps) {
+// Keep ordinary transform edits on their existing meshes. Complex geometry falls
+// back to rebuilding the changed op, not every prop in the map.
+function updateStageTransforms(ops, previousOps, probe = false) {
+  if (ops.length !== previousOps.length) return false;
+  const updates = [];
+  const objects = new Map();
+  for (const object of group.children) {
+    const ref = object.userData.selection;
+    if (ref) objects.set(`${ref.opIndex}:${ref.partIndex}`, object);
+  }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const partStyle = ({ pos, rot, size, ...style }) => style;
+  const opStyle = ({ center, parts, ...style }) => style;
+  for (let index = 0; index < ops.length; index++) {
+    if (same(ops[index], previousOps[index])) continue;
+    const args = ops[index].args, before = previousOps[index]?.args;
+    if (ops[index].action !== previousOps[index]?.action || args?.kind !== "prop" ||
+        args.avatar || args.meshImport || args.csg || !before || !Array.isArray(args.parts) ||
+        args.parts.length !== before.parts?.length || !same(opStyle(args), opStyle(before))) return false;
+    for (let partIndex = 0; partIndex < args.parts.length; partIndex++) {
+      const part = args.parts[partIndex], old = before.parts[partIndex];
+      if (!same(partStyle(part), partStyle(old))) return false;
+      if (same(part, old) && same(args.center, before.center)) continue;
+      const object = objects.get(`${index}:${partIndex}`), resized = !same(part.size, old.size);
+      if (!object || (resized && object.children.length)) return false;
+      updates.push({ object, part, center: args.center || [0, 0, 0], resized });
+    }
+  }
+  if (probe) return true;
+  try {
+    for (const update of updates) if (update.resized) update.geometry = geometryFor(update.part.shape, update.part.size);
+  } catch {
+    for (const update of updates) update.geometry?.dispose();
+    return false;
+  }
+  for (const { object, part, center, geometry } of updates) {
+    object.position.fromArray(center.map((value, axis) => value + (part.pos?.[axis] || 0)));
+    object.rotation.set(...xyzDegToYxzRad(part.rot), "YXZ");
+    if (geometry) {
+      object.geometry.dispose();
+      object.geometry = geometry;
+      object.scale.set(1, 1, 1);
+    }
+    object.updateMatrixWorld(true);
+  }
+  updateSelectionHelpers();
+  attachSelectionTransform();
+  return true;
+}
+
+function replaceStage(ops, previousOps = stageOps, incremental = false) {
   const cameraView = captureCameraView();
   const nextGroup = new THREE.Group();
+  const retained = [];
+  const existing = new Map();
+  if (incremental) for (const node of group.children) {
+    const index = node.userData.selection?.opIndex;
+    if (!existing.has(index)) existing.set(index, []);
+    existing.get(index).push(node);
+  }
   try {
-    for (let index = 0; index < ops.length; index += 1) renderOp(ops[index], index, nextGroup);
+    for (let index = 0; index < ops.length; index += 1) {
+      if (incremental && JSON.stringify(ops[index]) === JSON.stringify(previousOps[index])) {
+        retained.push(...(existing.get(index) || []));
+      } else renderOp(ops[index], index, nextGroup);
+    }
   } catch {
     disposeGroup(nextGroup);
     return false;
   }
 
+  for (const object of retained) nextGroup.add(object);
+  nextGroup.children.sort((a, b) => (a.userData.selection?.opIndex ?? 0) - (b.userData.selection?.opIndex ?? 0));
   const previousGroup = group;
   scene.add(nextGroup);
   scene.remove(previousGroup);
@@ -1036,20 +1273,23 @@ function replaceStage(ops, previousOps = stageOps) {
   setOpCount(ops.length);
   disposeGroup(previousGroup);
   clearDragSnapshot();
-  const wanted = selectedObjects.map(({ opIndex, partIndex }) => selectionIdentity(opIndex, partIndex, previousOps));
-  const primaryWanted = selected && selectionIdentity(selected.opIndex, selected.partIndex, previousOps);
+  const wanted = (pendingAvatarSelection ? [pendingAvatarSelection] : selectedObjects).map(({ opIndex, partIndex, avatarJoint }) => ({ ...selectionIdentity(opIndex, partIndex, previousOps), avatarJoint }));
+  const primaryWanted = selected ? { ...selectionIdentity(selected.opIndex, selected.partIndex, previousOps), avatarJoint: selected.avatarJoint } : wanted[0];
+  pendingAvatarSelection = null;
   selected = null;
   selectedObjects = [];
   detachSelection();
-  if (wanted.length) selectByRefs(wanted.map((ref) => remapSelection(ref, ops)), remapSelection(primaryWanted, ops));
+  const remap = ref => { const mapped = ref && remapSelection(ref, ops); return mapped && { ...mapped, avatarJoint: ref.avatarJoint }; };
+  if (wanted.length) selectByRefs(wanted.map(remap), remap(primaryWanted));
   renderExplorer();
   renderProperties();
   // A fresh stage-sync replaces the group, so playback state has to follow it: either
   // replay the new build (auto) or make sure everything is visible again.
-  if (buildAuto?.checked) startBuildPlayback();
+  if (buildAuto?.checked && (!incremental || ops.length !== previousOps.length)) startBuildPlayback();
   else stopBuildPlayback(true);
   restoreCameraView(cameraView);
   refreshIssues();
+  view.invalidate();
   return true;
 }
 
@@ -1079,32 +1319,115 @@ function mirrorRevisionOf(dump) {
   return Number.isInteger(revision) && revision >= 0 ? revision : null;
 }
 
+let deferredMirrorDump = null;
 function acceptMirrorDump(dump) {
   const revision = mirrorRevisionOf(dump);
   if (revision !== null && revision < lastMirrorRevision) return false;
   if (revision !== null) lastMirrorRevision = revision;
-  stageDump = clone(dump);
-  if (mirrorMode) renderMirrorDump(stageDump);
-  else renderExplorer();
+  if (mirrorMode && !captureMode && document.hidden) { deferredMirrorDump = dump; return true; }
+  deferredMirrorDump = null;
+  if (mirrorMode) renderMirrorDump(dump);
+  else { stageDump = clone(dump); renderExplorer(); }
   return true;
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && deferredMirrorDump) { const latest = deferredMirrorDump; deferredMirrorDump = null; acceptMirrorDump(latest); }
+});
+
+function updateMirrorHud(dump, warnings = []) {
+  const count = `${dump.dumped ?? dump.parts?.length ?? 0}/${dump.totalParts ?? dump.parts?.length ?? 0} parts`;
+  hudtext.textContent = count;
+  hudtext.title = `${count} · ${mirrorCoverageText(dump)} · lighting/sky preview${warnings.length ? ' · ' + warnings.join('; ') : ''}`;
 }
 
 function renderMirrorDump(dump) {
+  if(terrainOverride&&dump.terrainStream?.session===terrainOverride.session)dump={...dump,terrainStream:{...dump.terrainStream,region:terrainOverride.region,autoBounds:false}};
+  if(dump.terrainStream)try{validateTerrainStream(dump.terrainStream);}catch(error){setStatus(error.message,'error');return;}
   const cameraView = captureCameraView();
   const revision = mirrorRevisionOf(dump);
   if (revision !== null) lastMirrorRevision = Math.max(lastMirrorRevision, revision);
+  const sameContext = stageDump && ['avatars','terrain','terrainStream','environment','tree','collisionGroups','coverage','truncated','dumped','totalParts','omittedTerrain','terrainError','scope'].every(key => sameMirrorValue(dump[key], stageDump[key]));
+  const moved = sameContext ? updateMirrorTransforms(group, stageDump.parts, dump.parts || []) : null;
+  if (moved !== null) {
+    const { parts, avatars, terrain, environment, tree, collisionGroups, ...metadata } = dump;
+    stageDump = { ...clone(metadata), parts:stageDump.parts, avatars:stageDump.avatars, terrain:stageDump.terrain, environment:stageDump.environment, tree:stageDump.tree, collisionGroups:stageDump.collisionGroups };
+    if (moved.length) {
+      stageDump.parts = stageDump.parts.slice();
+      for (const index of moved) { stageDump.parts[index] = clone(parts[index]); stageOps[index] = mirrorOpsFromDump({parts:[stageDump.parts[index]]})[0]; }
+      updateSelectionHelpers(); refreshIssues(); renderProperties();
+      const currentGroup = group;
+      view.setEnvironment(stageDump.environment, view.bounds(group), {mirror:true}).then(warnings => {
+        if (group === currentGroup) updateMirrorHud(stageDump, warnings);
+      }).catch(error => { if (group === currentGroup) setStatus(`Lighting preview failed: ${error.message}`, 'error'); });
+      view.invalidate();
+    }
+    updateMirrorHud(dump, view.environmentWarnings);
+    return;
+  }
+  dump = clone(dump);
   const parts = Array.isArray(dump.parts) ? dump.parts : [];
   const nextGroup = new THREE.Group();
-  addMirrorParts(nextGroup, parts);
+  const avatars = (Array.isArray(dump.avatars) ? dump.avatars : []).filter((avatar) => avatar?.complete && avatar.outfit && Array.isArray(avatar.partPaths) && Array.isArray(avatar.rootCFrame) && avatar.rootCFrame.length === 12 && avatar.rootCFrame.every(Number.isFinite));
+  const avatarPaths = new Set(avatars.flatMap((avatar) => avatar.partPaths));
+  try {
+    addMirrorParts(nextGroup, parts.map((part) => ({ ...part, placeholder: avatarPaths.has(part.fullPath || part.path) || part.placeholder, mirrorAvatarProxy: avatarPaths.has(part.fullPath || part.path) })), group);
+  } catch (error) {
+    disposeGroup(nextGroup);setStatus(`Mirror preview failed: ${error.message}`, 'error');return;
+  }
+  const terrainData=dump.terrainStream||dump.terrain;
+  if (terrainData) {
+    if (mirrorTerrainRoot && !mirrorTerrainRoot.userData.terrainController.disposed && Boolean(mirrorTerrainRoot.userData.terrainController.stream)===Boolean(dump.terrainStream)) {
+      view.updateTerrain(mirrorTerrainRoot, terrainData); nextGroup.add(mirrorTerrainRoot);
+    } else mirrorTerrainRoot = view.addTerrain(nextGroup, terrainData);
+  } else mirrorTerrainRoot = null;
+  for (const avatar of avatars) {
+    const key = JSON.stringify(avatar);
+    const retained = group.children.find(node => node.userData.mirrorAvatarKey === key);
+    const avatarRoot = retained || new THREE.Group();
+    avatarRoot.userData.mirrorAvatarKey = key;
+    nextGroup.add(avatarRoot);
+    const paths = new Set(avatar.partPaths);
+    const proxies = nextGroup.children.filter((node) => paths.has(node.userData.fullPath || node.userData.path));
+    avatarRoot.userData.mirrorProxies = proxies;
+    proxies.forEach((node) => {
+      node.material.wireframe = !avatarRoot.userData.mirrorAvatarWarning; node.userData.mirrorAvatar = avatar;
+      if (!avatarRoot.children.length) { node.material.visible = true; node.children.forEach(child => { child.visible = true; }); }
+    });
+    const hideProxies = () => avatarRoot.userData.mirrorProxies.forEach(node => { node.material.visible = false; node.children.forEach(child => { child.visible = false; }); });
+    if (avatarRoot.children.length) hideProxies();
+    if (retained) continue;
+    loadStageAvatar(avatar.outfit, avatar.pose).then(({ object, rootCFrame }) => {
+      if (avatarRoot.userData.avatarDisposed) { disposeStageAvatar(object); return; }
+      try {
+        const scale = Number(avatar.scale) || 1;
+        object.applyMatrix4(avatarMatrix(avatar.rootCFrame).multiply(new THREE.Matrix4().makeScale(scale, scale, scale)).multiply(avatarMatrix(rootCFrame).invert()));
+        object.traverse((node) => { if (node.isMesh) node.raycast = () => {}; });
+        avatarRoot.add(object);
+        hideProxies();
+        view.invalidate();
+      } catch (error) { disposeStageAvatar(object); throw error; }
+    }).catch((error) => {
+      if (avatarRoot.userData.avatarDisposed) return;
+      avatarRoot.userData.mirrorAvatarWarning = error.message;
+      proxies.forEach(node => { node.material.wireframe = false; });
+      setStatus("Mirror avatar: using Studio body-part geometry; uncached meshes/textures are approximate");
+      view.invalidate();
+    });
+  }
   const selectedPath = selected?.object?.userData?.path || selected?.object?.userData?.fullPath;
   clearDragSnapshot();
   const previousGroup = group;
   scene.add(nextGroup);
   scene.remove(previousGroup);
   group = nextGroup;
-  stageDump = clone(dump);
+  group.userData.mirrorPickTargets = [];
+  group.traverse(node => {
+    if (node.isMesh && !node.userData.instancedProxy && (node.isInstancedMesh || node.userData.selection)) group.userData.mirrorPickTargets.push(node);
+  });
+  stageDump = dump;
   stageOps = mirrorOpsFromDump(stageDump);
   mirrorTreePartIndices = indexMirrorTree(stageDump.tree, stageDump.parts);
+  mirrorNode = null;
   selected = null;
   selectedObjects = [];
   detachSelection();
@@ -1118,9 +1441,15 @@ function renderMirrorDump(dump) {
   }
   disposeGroup(previousGroup);
   restoreCameraView(cameraView);
-  hudtext.textContent = `${dump.dumped ?? parts.length}/${dump.totalParts ?? parts.length} parts · ${mirrorCoverageText(dump)}`;
+  updateMirrorHud(dump);
+  view.setEnvironment(dump.environment, view.bounds(nextGroup), { mirror:true }).then(warnings => {
+    if (group !== nextGroup) return;
+    updateMirrorHud(dump, warnings);
+  }).catch(error => { if (group === nextGroup) setStatus(`Lighting preview failed: ${error.message}`, 'error'); });
+  refreshIssues();
   renderExplorer();
   renderProperties();
+  view.invalidate();
 }
 
 function detachSelection() {
@@ -1145,14 +1474,14 @@ function findObject(opIndex, partIndex) {
 }
 
 function isExplorerSelectableStageObject(object) {
-  return Boolean(object?.isMesh && object.userData.selection);
+  return Boolean(object?.isMesh && object.userData.selection && !object.userData.rendererHidden);
 }
 
 function objectsForSelection(opIndex, partIndex = null) {
   const objects = [];
   group.traverse((node) => {
     const ref = node.userData.selection;
-    if (!ref || ref.opIndex !== opIndex || (partIndex !== null && ref.partIndex !== partIndex)) return;
+    if (!ref || ref.avatarJoint || ref.opIndex !== opIndex || (partIndex !== null && ref.partIndex !== partIndex)) return;
     if (isExplorerSelectableStageObject(node)) objects.push(node);
   });
   return objects;
@@ -1163,7 +1492,7 @@ function isSelectableStageObject(object) {
   // viewport. It stays selectable from the Explorer, exactly as Studio behaves — the lock
   // protects you from grabbing it by accident, it doesn't hide it.
   // CSG preview meshes are the selectable whole-prop representation.
-  return Boolean(object?.isMesh && object.userData.selection && !object.userData.locked);
+  return Boolean(object?.isMesh && object.userData.selection && !object.userData.locked && !object.userData.rendererHidden);
 }
 
 function csgPreviewObject(opIndex) {
@@ -1177,13 +1506,13 @@ function stageSelectionObject(opIndex, partIndex) {
 
 function selectableStageObjects() {
   const objects = [];
-  group.traverse((node) => { if (isSelectableStageObject(node)) objects.push(node); });
+  group.traverse((node) => { if (isSelectableStageObject(node) && !node.userData.selection.avatarJoint) objects.push(node); });
   return objects;
 }
 
 function selectionRef(object) {
   const ref = object?.userData?.selection;
-  return ref && { opIndex: ref.opIndex, partIndex: ref.partIndex };
+  return ref && { ...ref };
 }
 
 function selectedStagePartRefs() {
@@ -1191,7 +1520,7 @@ function selectedStagePartRefs() {
   const seen = new Set();
   for (const item of selectedObjects) {
     const source = { index: item.opIndex, partIndex: item.partIndex };
-    if (item.partIndex < 0 || !validStagePropPartRef(source)) continue;
+    if (item.avatarJoint || item.partIndex < 0 || !validStagePropPartRef(source)) continue;
     const key = `${source.index}:${source.partIndex}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1210,7 +1539,7 @@ function updateGroupingButtons() {
 function updateLockButton() {
   const patches = lockPatchesForSelection(stageOps, selectedObjects);
   if (!lockButton) return;
-  lockButton.disabled = mirrorMode || patches.length === 0;
+  lockButton.disabled = mirrorMode || Boolean(selected?.avatarJoint) || patches.length === 0;
   lockButton.textContent = lockPatchValue(patches[0]) ? "Lock" : "Unlock";
 }
 
@@ -1289,8 +1618,15 @@ function updateSelectionHelpers() {
 }
 
 function selectionUsesTransformProxy() {
-  const data = selected?.object?.userData || {};
-  return selectedObjects.length > 1 || data.csgPreview === true || data.rebuiltCsg === true;
+  return Boolean(selected?.object);
+}
+
+function selectionMembers(item) {
+  if (item.avatarJoint) {
+    const proxy = findObject(item.opIndex, 0), joint = proxy?.userData.avatarJoints?.find(joint => joint.name === item.avatarJoint);
+    return joint ? avatarPartMeshes(proxy, joint.part1) : [item.object];
+  }
+  return [item.object.userData.avatarReady ? item.object.children[0] : item.object];
 }
 
 function attachSelectionTransform() {
@@ -1303,20 +1639,24 @@ function attachSelectionTransform() {
     return;
   }
   scene.updateMatrixWorld(true);
-  const bounds = new THREE.Box3();
-  selectedObjects.forEach(({ object }) => bounds.expandByObject(object));
+  const bounds = selectionBounds();
   if (bounds.isEmpty()) {
     transform.attach(selected.object);
     return;
   }
   selectionTransformProxy.position.copy(bounds.getCenter(new THREE.Vector3()));
-  selectionTransformProxy.quaternion.copy(selected.object.quaternion);
+  selected.object.getWorldQuaternion(selectionTransformProxy.quaternion);
   selectionTransformProxy.scale.set(1, 1, 1);
   selectionTransformProxy.updateMatrixWorld(true);
   transform.attach(selectionTransformProxy);
 }
 
+let pendingAvatarSelection = null;
 function setSelection(objects, primaryObject = objects[0]) {
+  pendingAvatarSelection = null;
+  // Joint editing is deliberately single-part: never transform a limb and its proxy twice.
+  const jointObject = objects.find(object => object?.userData.selection?.avatarJoint);
+  if (jointObject) { objects = [jointObject]; primaryObject = jointObject; }
   const allowed = new Set();
   group.traverse((node) => {
     if (isExplorerSelectableStageObject(node)) allowed.add(node);
@@ -1331,14 +1671,18 @@ function setSelection(objects, primaryObject = objects[0]) {
   detachSelection();
   selectedObjects = unique.map((object) => ({ ...selectionRef(object), object }));
   selected = selectedObjects.find((item) => item.object === primaryObject) || selectedObjects[0] || null;
+  if (transformButtons.scale) transformButtons.scale.disabled = Boolean(selected?.avatarJoint);
+  if (selected?.avatarJoint && transform?.mode === "scale") setTransformMode("rotate");
   for (const item of selectedObjects) {
-    const helper = new THREE.BoxHelper(item.object, item === selected ? 0x3d9bff : 0x76c6ff);
+    for (const member of selectionMembers(item)) {
+    const helper = new THREE.BoxHelper(member, item === selected ? 0x3d9bff : 0x76c6ff);
     helper.material.depthTest = false;
     helper.material.transparent = true;
     helper.material.opacity = item === selected ? 1 : 0.8;
     helper.renderOrder = 20;
     selectionHelpers.push(helper);
     scene.add(helper);
+    }
   }
   attachSelectionTransform();
   renderExplorer();
@@ -1352,7 +1696,7 @@ function selectionBounds() {
   scene.updateMatrixWorld(true);
   const bounds = new THREE.Box3();
   const items = selectedObjects.length ? selectedObjects : (selected ? [selected] : []);
-  items.forEach(({ object }) => bounds.expandByObject(object));
+  items.forEach(item => selectionMembers(item).forEach(object => bounds.expandByObject(object)));
   return bounds;
 }
 
@@ -1384,6 +1728,14 @@ function renderSelectionSummary(container, hintText) {
 }
 
 function selectByRefs(refs, primaryRef) {
+  const jointRef = refs.find(ref => ref?.avatarJoint);
+  if (jointRef) {
+    let object;
+    group.traverse(node => { if (!object && node.userData.selection?.opIndex === jointRef.opIndex && node.userData.selection?.avatarJoint === jointRef.avatarJoint) object = node; });
+    setSelection(object ? [object] : []);
+    if (!object && !findObject(jointRef.opIndex, 0)?.userData.avatarReady) pendingAvatarSelection = jointRef;
+    return;
+  }
   const objects = refs.filter(Boolean).map(({ opIndex, partIndex }) => stageSelectionObject(opIndex, partIndex)).filter(isExplorerSelectableStageObject);
   const primaryObject = primaryRef && stageSelectionObject(primaryRef.opIndex, primaryRef.partIndex);
   setSelection(objects, primaryObject);
@@ -1435,8 +1787,9 @@ function isDump(value) {
 
 function mirrorCoverageText(dump) {
   if (dump?.coverage === "missing") return "target missing";
-  if (dump?.coverage === "truncated" || dump?.truncated) return "partial / truncated";
-  return "complete";
+  const coverage = dump?.coverage === "truncated" || dump?.truncated ? "partial / truncated" : "complete parts";
+  if(dump?.terrainStream)return coverage+' · progressive terrain (see Options for tile coverage)';
+  return coverage + (dump?.terrain ? ` · smooth terrain (${dump.terrain.cells.length} voxels, ${dump.terrain.dimensions.map(n => n * 4).join(" × ")} studs; region only)` : dump?.terrainError ? ` · terrain unavailable: ${dump.terrainError}` : dump?.omittedTerrain > 0 || dump?.parts?.some(part => part.class === "Terrain") ? " · terrain not rendered" : "");
 }
 
 function mirrorStatusText(dump, action) {
@@ -1594,6 +1947,10 @@ let libraryPresets = [];
 let libraryCategories = [];
 let libraryTab = "user";
 let libraryCategory = "";
+let savedAvatars = [];
+let savedAvatarThumbnails = new Map();
+let savedAvatarThumbnailKey = "";
+let librarySearch = "";
 
 function refreshLibraryGeneratorStates() {
   if (!libraryPresets.length || !stageGenerations.length) return;
@@ -1759,20 +2116,15 @@ const libraryPreviewObserver = "IntersectionObserver" in window ? new Intersecti
 function ensureLibraryPreviewRig() {
   if (libraryPreviewRig || libraryPreviewUnavailable) return libraryPreviewRig;
   try {
-    const canvas = document.createElement("canvas");
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-    renderer.setPixelRatio(1);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    const scene = new THREE.Scene();
+    const preview = createViewport({ container: null, orbit: false, animate: false, autoResize: false });
+    const { scene, lights, camera } = preview;
     scene.background = new THREE.Color(0x171a22);
-    scene.add(new THREE.HemisphereLight(0xb8d7ff, 0x4f5160, 1.45));
-    const key = new THREE.DirectionalLight(0xfff0d0, 1.7);
-    key.position.set(5, 8, 6);
-    scene.add(key);
-    const fill = new THREE.DirectionalLight(0x9fc5ff, 0.5);
-    fill.position.set(-6, 3, -5);
-    scene.add(fill);
-    libraryPreviewRig = { renderer, scene, camera: new THREE.PerspectiveCamera(38, 16 / 9, 0.01, 10000) };
+    preview.grid.visible = false;
+    lights.hemisphere.color.set(0xb8d7ff); lights.hemisphere.groundColor.set(0x4f5160); lights.hemisphere.intensity = 1.45;
+    lights.sun.color.set(0xfff0d0); lights.sun.intensity = 1.7; lights.sun.position.set(5, 8, 6);
+    lights.fill.color.set(0x9fc5ff); lights.fill.intensity = .5; lights.fill.position.set(-6, 3, -5);
+    Object.assign(camera, { fov: 38, near: .01, far: 10000 });
+    libraryPreviewRig = preview;
   } catch {
     libraryPreviewUnavailable = true;
   }
@@ -1806,8 +2158,8 @@ function drawLibraryPreview(canvas, preview, ops) {
     rig.camera.lookAt(center);
     rig.camera.updateProjectionMatrix();
     rig.scene.add(root);
-    rig.renderer.setSize(width, height, false);
-    rig.renderer.render(rig.scene, rig.camera);
+    rig.resize({ width, height });
+    rig.render();
     const context = canvas.getContext("2d");
     if (!context) throw new Error("library preview canvas unavailable");
     context.clearRect(0, 0, width, height);
@@ -1842,7 +2194,10 @@ function renderNextLibraryPreview() {
   if (cached) paintLibraryPreviewImage(canvas, cached);
   else {
     drawLibraryPreview(canvas, preview, ops);
-    try { libraryPreviewCache.set(cacheKey, canvas.toDataURL("image/jpeg", 0.78)); } catch {}
+    try {
+      libraryPreviewCache.set(cacheKey, canvas.toDataURL("image/jpeg", 0.78));
+      while (libraryPreviewCache.size > 128) libraryPreviewCache.delete(libraryPreviewCache.keys().next().value);
+    } catch {}
   }
   if (libraryPreviewQueue.length) {
     libraryPreviewQueued = true;
@@ -1911,6 +2266,10 @@ async function appendStageOpsAtRendererCenter(rawOps, displayName, successMessag
       return next;
     });
     const data = await postStage("/stage/append", { ops }, `add ${displayName}`);
+    if (mirrorMode) {
+      setStatus(successMessage, "ok");
+      return;
+    }
     if (data.snapshot !== undefined && !applyStageResponseSnapshot(data)) throw new Error("invalid stage snapshot");
     const firstInsertedIndex = stageOps.length - ops.length;
     const insertedObjects = [];
@@ -1925,9 +2284,64 @@ async function appendStageOpsAtRendererCenter(rawOps, displayName, successMessag
   setStatus(successMessage, "ok");
 }
 
+window.__buildkitStageAvatars = {
+  async add(outfit, name = "Avatar") {
+    if (mirrorMode) throw new Error("Switch to Stage to stage an avatar");
+    setStatus(`Loading ${name} geometry...`);
+    const op = await stageAvatarOp(outfit, name);
+    await appendStageOpsAtRendererCenter([op], name, `Added ${name} to Stage`);
+  },
+};
+
 async function addLibraryPreset(preset, displayName = preset.name) {
   const normalized = libraryPresetFrom(preset);
   await appendStageOpsAtRendererCenter(normalized.ops, displayName, `added "${displayName}" at renderer center`);
+}
+
+function savedAvatarOpenUrl(entry) {
+  const encoded = avatarOutfitQuery(entry.outfit);
+  const url = new URL("./avatar.html", location.href);
+  url.searchParams.set("outfit", encoded);
+  return url.href;
+}
+
+async function addSavedAvatar(entry) {
+  if (mirrorMode) {
+    const response = await fetch("/avatar/insert", {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ ...clone(entry.outfit), name: entry.name, parent: "Workspace", anchored: true }),
+    });
+    const body = await response.json();
+    if (!response.ok || body.ok !== true) throw new Error(body.error || `avatar insert HTTP ${response.status}`);
+    if (!await forceSync()) throw new Error("authoritative Mirror refresh failed after avatar insert");
+    setStatus(`inserted "${entry.name}" into Mirror`, "ok");
+    return;
+  }
+  const bridge = window.__buildkitStageAvatars;
+  if (!bridge || typeof bridge.add !== "function") throw new Error("Stage avatar bridge unavailable; refresh Stage and try again");
+  await bridge.add(clone(entry.outfit), entry.name);
+  setStatus(`added "${entry.name}" to Stage`, "ok");
+}
+
+function renderSavedAvatars() {
+  generationsList.replaceChildren();
+  const query = librarySearch.trim().toLowerCase();
+  const entries = savedAvatars.filter((entry) => !query || `${entry.name} ${entry.outfit?.rigType || ""}`.toLowerCase().includes(query));
+  for (const entry of entries) {
+    const card = document.createElement("div");
+    card.className = "library-card library-avatar-card";
+    const assetIds = Array.isArray(entry.outfit?.assets) ? entry.outfit.assets.map((asset) => asset.id).filter(Number.isInteger) : [];
+    const thumbnail = assetIds.map((id) => savedAvatarThumbnails.get(String(id))).find(Boolean);
+    if (thumbnail) { const image = document.createElement("img"); image.className = "library-avatar-thumb"; image.src = thumbnail; image.alt = `${entry.name} preview`; image.loading = "lazy"; card.append(image); }
+    const name = document.createElement("div"); name.className = "library-card-name"; name.textContent = entry.name;
+    const meta = document.createElement("div"); meta.className = "library-card-meta"; meta.textContent = `${entry.outfit?.rigType || "R15"} · ${assetIds.length} item${assetIds.length === 1 ? "" : "s"} · ${new Date(entry.savedAt).toLocaleDateString()}`;
+    const actions = document.createElement("div"); actions.className = "library-avatar-actions";
+    const add = document.createElement("button"); add.type = "button"; add.textContent = mirrorMode ? "Insert into Mirror" : "Add to Stage"; add.addEventListener("click", async () => { add.disabled = true; try { await addSavedAvatar(entry); } catch (error) { setStatus(`avatar add failed: ${error.message}`, "error"); } finally { add.disabled = false; } });
+    const open = document.createElement("a"); open.className = "button"; open.textContent = "Open Avatar"; open.href = savedAvatarOpenUrl(entry); open.target = "_blank"; open.rel = "noopener";
+    const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete"; remove.addEventListener("click", async () => { remove.disabled = true; try { const response = await fetch(`/avatar/library?id=${encodeURIComponent(entry.id)}`, { method: "DELETE" }); const body = await response.json(); if (!response.ok || body.ok !== true) throw new Error(body.error || `delete HTTP ${response.status}`); await loadLibrary(); } catch (error) { remove.disabled = false; setStatus(`avatar delete failed: ${error.message}`, "error"); } });
+    actions.append(add, open, remove); card.append(name, meta, actions); generationsList.append(card);
+  }
+  if (!entries.length) { const empty = document.createElement("div"); empty.className = "empty"; empty.textContent = query ? "No saved avatars match this search." : "No saved avatars yet."; generationsList.append(empty); }
 }
 
 function renderLibrary() {
@@ -1941,17 +2355,20 @@ function renderLibrary() {
     button.setAttribute("aria-selected", String(active));
   });
   libraryUserActions.hidden = libraryTab !== "user";
-  libraryRecentActions.hidden = true;
+  libraryRecentActions.hidden = libraryTab !== "recent";
+  librarySidebar.hidden = libraryTab === "avatars";
+  document.querySelectorAll("[data-library-count]").forEach((node) => { const key = node.dataset.libraryCount; node.textContent = key === "avatars" ? String(savedAvatars.length) : String(libraryPresets.filter((item) => !item.librarySource && item.kind === "saved" && item.origin === "user").length); });
+  if (libraryTab === "avatars") { renderSavedAvatars(); return; }
   renderLibraryCategories();
-  const sources = libraryPresets.filter((item) => item.librarySource);
-  let entries = libraryPresets.filter((item) => !item.librarySource && (
+  let entries = libraryPresets.filter((item) => item.librarySource ? libraryTab === "ai" : (
     libraryTab === "recent" ? item.kind === "recent" : item.kind === "saved" && item.origin === libraryTab
   ));
-  if (libraryCategory === "uncategorized") entries = entries.filter((item) => item.category === null);
+  const query = librarySearch.trim().toLowerCase();
+  if (query) entries = entries.filter((item) => `${item.name} ${item.category || ""}`.toLowerCase().includes(query));
+  if (libraryCategory === null) entries = entries.filter((item) => item.category === null);
   else if (libraryCategory) entries = entries.filter((item) => item.category === libraryCategory);
   if (libraryTab === "recent") entries.sort((a, b) => b.created.localeCompare(a.created));
-  const visibleSources = libraryTab === "ai" ? sources : [];
-  for (const item of [...visibleSources, ...entries]) {
+  for (const item of entries) {
     const preset = libraryPresetFrom(item);
     const card = document.createElement("div");
     const staleCount = preset.ops.filter(isEmptyPropOp).length;
@@ -2017,9 +2434,9 @@ function renderLibrary() {
     if (staleMessage) card.append(staleMessage);
     card.append(preview, actions);
     generationsList.append(card);
-    scheduleLibraryPreview(preview, preset, filename || `${item.origin || "generator"}:${item.name}:${item.updated || item.created || ""}`);
+    scheduleLibraryPreview(preview, preset, `${filename || item.name}:${item.updated || item.created || ""}:${hashString(JSON.stringify(preset.ops))}`);
   }
-  if (!entries.length && !visibleSources.length) {
+  if (!entries.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.textContent = "No matching presets.";
@@ -2056,7 +2473,7 @@ function renderLibraryCategories() {
     libraryCategoryList.append(row);
   };
   addRow("", "All categories");
-  addRow("uncategorized", "Uncategorized");
+  addRow(null, "Uncategorized");
   libraryCategories.forEach((category) => addRow(category.id, category.name, true));
   let selectedCategory = librarySaveCategory.value;
   if (!selectedCategory) try { selectedCategory = localStorage.getItem("buildkit-library-save-category") || ""; } catch {}
@@ -2090,6 +2507,25 @@ async function loadLibrary() {
   libraryPresets = [...generatorPresets, ...filePresets];
   libraryCategories = payload.categories.filter((category) => category && typeof category.id === "string" && typeof category.name === "string");
   libraryFolder.textContent = payload.folder ? `Folder: ${payload.folder}` : "Library folder";
+  try {
+    const avatarResponse = await fetch("/avatar/library", { headers: { accept: "application/json" } });
+    if (avatarResponse.ok) {
+      const avatarPayload = await avatarResponse.json();
+      if (avatarPayload?.ok !== false && Array.isArray(avatarPayload?.outfits)) {
+        savedAvatars = avatarPayload.outfits;
+        const ids = [...new Set(savedAvatars.flatMap((entry) => Array.isArray(entry.outfit?.assets) ? entry.outfit.assets.map((asset) => asset.id).filter(Number.isInteger) : []))].slice(0, 100);
+        const thumbnailKey = ids.join(",");
+        if (thumbnailKey !== savedAvatarThumbnailKey && ids.length) {
+          const thumbnailResponse = await fetch(`/avatar/catalog/thumbnails?${new URLSearchParams({ kind: "Asset", ids: ids.join(",") })}`, { headers: { accept: "application/json" } });
+          if (thumbnailResponse.ok) {
+            const thumbnailPayload = await thumbnailResponse.json();
+            savedAvatarThumbnails = new Map(Object.entries(thumbnailPayload?.thumbnails || {}));
+            savedAvatarThumbnailKey = thumbnailKey;
+          }
+        } else if (!ids.length) { savedAvatarThumbnails = new Map(); savedAvatarThumbnailKey = ""; }
+      }
+    }
+  } catch {}
   renderLibrary();
 }
 
@@ -2097,6 +2533,7 @@ document.querySelectorAll("[data-library-tab]").forEach((button) => button.addEv
   libraryTab = button.dataset.libraryTab;
   renderLibrary();
 }));
+librarySearchInput?.addEventListener("input", () => { librarySearch = librarySearchInput.value; renderLibrary(); });
 
 librarySaveCategory?.addEventListener("change", () => {
   try { localStorage.setItem("buildkit-library-save-category", librarySaveCategory.value); } catch {}
@@ -2134,13 +2571,43 @@ librarySaveForm?.addEventListener("submit", async (event) => {
 });
 
 libraryImportButton?.addEventListener("click", () => libraryFileInput?.click());
+if (!captureMode && !mirrorMode) {
+  const { mountMeshImport } = await import("./mesh-import.js");
+  const status = document.getElementById("mesh-import-status"), pending = document.getElementById("mesh-import-pending");
+  let meshPreviewObject = null;
+  const clearMeshPreview = () => { if (meshPreviewObject) { scene.remove(meshPreviewObject); meshPreviewObject.geometry.dispose(); meshPreviewObject.material.dispose(); meshPreviewObject = null; } };
+  const request = async (url, body) => { const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); const data = await response.json(); if (!response.ok || !data.ok) throw new Error(data.error || "Mesh import failed"); return data.result; };
+  const accept = async result => {
+    status.textContent = result.status === "approved" ? "Approved and saved to the shared library" : `${result.status}: ${result.error || result.message || "Check again after Roblox finishes processing"}`;
+    if (result.status === "approved") { clearMeshPreview(); await loadLibrary(); await appendStageOpsAtRendererCenter(result.ops, "Imported FBX", "Imported mesh added at renderer center"); }
+    await loadPending();
+  };
+  const loadPending = async () => {
+    const response = await fetch("/mesh/imports"), data = await response.json(); if (!response.ok) throw new Error(data.error || "Mesh imports unavailable"); pending.replaceChildren();
+    for (const item of data.imports || []) if (item.status !== "approved") {
+      const button = document.createElement("button"); button.type = "button"; button.textContent = `${item.name}: ${item.status} — check`;
+      button.onclick = async () => { button.disabled = true; try { await accept(await request("/mesh/resume", { hash: item.hash })); } catch (error) { status.textContent = error.message; } finally { button.disabled = false; } }; pending.append(button);
+    }
+  };
+  mountMeshImport({ root: document.getElementById("mesh-import-picker"), onStatus: (message, error) => { if (message !== "FBX imported") status.textContent = message; status.classList.toggle("error", !!error); },
+    onPreview: preview => {
+      clearMeshPreview(); if (!preview.bounds) return;
+      meshPreviewObject = meshForPart({ meshPreview: preview, size: preview.bounds.size.map(value => Math.max(.001, value)), pos: controls.target.toArray(), rot: [0, 0, 0], color: [255,255,255] }); scene.add(meshPreviewObject);
+    },
+    onImport: async ({ name, bytes, preview }) => {
+      const base64 = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(reader.error); reader.readAsDataURL(new Blob([bytes])); });
+      await accept(await request("/mesh/import", { name, base64, preview }));
+    },
+  });
+  void loadPending().catch(error => { status.textContent = error.message; });
+}
 libraryFileInput?.addEventListener("change", async () => {
   const file = libraryFileInput.files?.[0];
   libraryFileInput.value = "";
   if (!file) return;
   try {
     const preset = libraryPresetFrom(JSON.parse(await file.text()));
-    await postLibrary({ action: "import", preset, category: librarySaveCategory.value || preset.category }, `import ${preset.name}`);
+    await postLibrary({ action: "import", preset, category: librarySaveCategory.value || null }, `import ${preset.name}`);
     await loadLibrary();
     setStatus(`imported library preset "${preset.name}"`, "ok");
   } catch (error) { setStatus(`library import failed: ${error.message}`, "error"); }
@@ -2217,6 +2684,61 @@ async function loadGenerations() {
   if (libraryResult.status === "rejected") showGenerationsMessage("Library unavailable");
 }
 
+// Browser-only: never written to stage ops, Mirror dumps, or Studio.
+const rendererHidden = new Set();
+function rendererVisibilityKey(object) {
+  if (mirrorMode) return object.userData.fullPath || object.userData.path || `mirror:${object.userData.selection.opIndex}`;
+  return object.userData.rendererVisibilityKey;
+}
+
+function applyRendererVisibility() {
+  // Match the selection identity policy: ID, unique name, then positional fallback.
+  const identities = items => {
+    const counts = new Map();
+    for (const item of items) if (item?.name) counts.set(item.name, (counts.get(item.name) || 0) + 1);
+    return items.map((item, index) => item?.id ? ['id', item.id] : item?.name && counts.get(item.name) === 1 ? ['name', item.name] : ['index', index]);
+  };
+  const opKeys = mirrorMode ? [] : identities(stageOps.map(op => op.args));
+  const partKeys = mirrorMode ? [] : stageOps.map(op => identities(op.args?.parts || []));
+  const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  const changedBatches = new Set();
+  group.traverse(object => {
+    const ref = object.userData.selection;
+    if (!ref) return;
+    if (!mirrorMode) object.userData.rendererVisibilityKey = JSON.stringify([opKeys[ref.opIndex], partKeys[ref.opIndex]?.[ref.partIndex] || ['index', ref.partIndex]]);
+    const hidden = rendererHidden.has(rendererVisibilityKey(object));
+    const visibilityChanged = object.userData.rendererHidden !== hidden;
+    object.userData.rendererHidden = hidden;
+    if (object.userData.instancedProxy) {
+      if (!visibilityChanged) return;
+      object.updateMatrix();
+      const source = object.userData.instancedSource;
+      source.setMatrixAt(object.userData.instancedInstanceId, hidden ? zero : object.matrix);
+      source.instanceMatrix.needsUpdate = true;
+      changedBatches.add(source);
+    } else {
+      object.visible = !hidden && object.userData.buildHidden !== true;
+    }
+  });
+  for (const batch of changedBatches) { batch.computeBoundingBox(); batch.computeBoundingSphere(); }
+  for (const object of group.children) {
+    const proxies = object.userData.mirrorProxies;
+    if (proxies) object.visible = !proxies.some(proxy => proxy.userData.rendererHidden);
+  }
+  view.invalidate();
+}
+
+function toggleRendererVisibility(objects) {
+  const hide = objects.some(object => !object.userData.rendererHidden);
+  for (const object of objects) {
+    const key = rendererVisibilityKey(object);
+    if (hide) rendererHidden.add(key);
+    else rendererHidden.delete(key);
+  }
+  applyRendererVisibility();
+  setSelection(selectedObjects.map(item => item.object).filter(object => !object.userData.rendererHidden));
+}
+
 function treeRow(label, meta, depth, onClick, isSelected = false, opts = {}) {
   const row = document.createElement("div");
   row.className = `tree-row${isSelected ? " selected" : ""}${opts.invalid ? " invalid" : ""}${opts.hit ? " tree-hit" : ""}`;
@@ -2251,6 +2773,21 @@ function treeRow(label, meta, depth, onClick, isSelected = false, opts = {}) {
     detail.className = "meta";
     detail.textContent = meta;
     row.append(detail);
+  }
+  if (opts.visibility?.length) {
+    const hidden = opts.visibility.every(object => object.userData.rendererHidden);
+    const eye = document.createElement("button");
+    eye.type = "button";
+    eye.className = "tree-row-action tree-eye";
+    eye.title = `${hidden ? "Show" : "Hide"} ${label} in this renderer only`;
+    eye.setAttribute("aria-label", eye.title);
+    eye.setAttribute("aria-pressed", String(hidden));
+    eye.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>${hidden ? '<path d="m3 3 18 18"/>' : ''}</svg>`;
+    eye.addEventListener("click", event => {
+      event.preventDefault(); event.stopPropagation();
+      toggleRendererVisibility(opts.visibility);
+    });
+    row.append(eye);
   }
   if (opts.action) {
     const action = document.createElement("button");
@@ -2463,6 +3000,15 @@ function installStageRowDnD(row, opts) {
 }
 
 function renderExplorer() {
+  applyRendererVisibility();
+  const visibilityObjects = new Map();
+  group.traverse(object => {
+    const ref = object.userData.selection;
+    if (!ref || ref.avatarJoint) return;
+    if (!visibilityObjects.has(ref.opIndex)) visibilityObjects.set(ref.opIndex, []);
+    visibilityObjects.get(ref.opIndex).push(object);
+  });
+  const visibleOp = index => visibilityObjects.get(index) || [];
   explorerList.replaceChildren();
   const filtering = explorerQuery.length > 0;
   if (mirrorMode) {
@@ -2490,6 +3036,7 @@ function renderExplorer() {
       };
       const wholeNodeSelected = partIndices.length > 0 && partIndices.every((index) => isSelectedRef(index, -1));
       treeRow(node.name, meta, depth, onClick, wholeNodeSelected || mirrorNode === node, {
+        visibility: partIndices.flatMap(visibleOp),
         collapsible: kids.length > 0,
         collapsed,
         onToggle: () => toggleCollapsed(path),
@@ -2506,7 +3053,7 @@ function renderExplorer() {
           mirrorNode = part;
           if (event?.altKey) toggleExplorerObjectSelection([findObject(index, -1)]);
           else selectByIndex(index, -1);
-        }, isSelectedRef(index, -1), { hit: filtering });
+        }, isSelectedRef(index, -1), { hit: filtering, visibility: visibleOp(index) });
       });
     }
     if (!explorerList.childElementCount) {
@@ -2526,7 +3073,7 @@ function renderExplorer() {
     explorerList.append(empty);
     return;
   }
-  treeRow("Stage", "Drop here to ungroup", 0, null, false, { drop: {} });
+  treeRow("Stage", "Drop here to ungroup", 0, null, false, { drop: {}, visibility: [...visibilityObjects.values()].flat() });
   const groups = [];
   let cursor = 0;
   for (const generation of stageGenerations.filter((g) => g.enabled)) {
@@ -2557,6 +3104,7 @@ function renderExplorer() {
       ? () => { setSelection([]); setStatus(`"${label}" is stale: it has no parts and cannot render`, "error"); }
       : (event) => selectStageExplorerRow(opIndex, -1, event), stale ? false : isStageOpSelected(opIndex), {
       invalid: stale,
+      visibility: visibleOp(opIndex),
       collapsible: !stale && kids.length > 0,
       collapsed,
       onToggle: () => toggleCollapsed(key),
@@ -2576,6 +3124,7 @@ function renderExplorer() {
       treeRow(partLabel(part, partIndex), `${part.shape || "box"} · ${csgOp(part)}`, depth + 1, (event) => selectStageExplorerRow(opIndex, partIndex, event), isSelectedRef(opIndex, partIndex), {
           hit: filtering && matchesQuery(text),
           drag: { index: opIndex, partIndex },
+          visibility: visibleOp(opIndex).filter(object => object.userData.selection.partIndex === partIndex),
           rename: { index: opIndex, partIndex, value: part.name || "" },
       });
     });
@@ -2585,6 +3134,7 @@ function renderExplorer() {
     const key = `grp:${g.rawName || g.label}`;
     const collapsed = !filtering && collapsedKeys.has(key);
     treeRow(g.label, g.meta, 0, null, false, {
+      visibility: Array.from({ length: g.count }, (_, offset) => visibleOp(g.start + offset)).flat(),
       collapsible: g.count > 0,
       collapsed,
       onToggle: () => toggleCollapsed(key),
@@ -2616,7 +3166,7 @@ function vectorFields(section, label, value, onChange) {
     const input = document.createElement("input");
     input.type = "number";
     input.step = "0.1";
-    input.value = Number(value[index]).toString();
+    input.value = String(Number(Number(value[index]).toFixed(4)));
     input.title = `${label} ${axis}`;
     input.addEventListener("change", () => onChange(index, number(input.value)));
     grid.append(input);
@@ -2633,19 +3183,21 @@ let stageMutationTail = Promise.resolve();
 let stageMutationPending = 0;
 let stageMutationVersion = 0;
 let deferredStageSync = null;
+let stageSyncTimer = null;
 
 function stageMutationBusy() {
   return stageMutationPending > 0 || stageTransformSending || stageTransformJobs.length > 0;
 }
 
 function sendStage(path, body, label) {
+  const encoded = body === undefined ? undefined : JSON.stringify(body);
   return fetch(stageRequestUrl(path), {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: encoded,
     // Keep the small edit requests alive if the user refreshes immediately after
     // a transform; otherwise the browser can unload before the server records it.
-    keepalive: ["/stage/patch", "/stage/patches", "/stage/reparent", "/mirror/transform", "/mirror/transforms"].includes(path),
+    keepalive: new TextEncoder().encode(encoded || "").length < 60_000 && ["/stage/patch", "/stage/patches", "/stage/reparent", "/mirror/transform", "/mirror/transforms"].includes(path),
   }).then(async (response) => {
     let data = null;
     try { data = await response.json(); } catch { /* fail closed on non-JSON responses */ }
@@ -2665,7 +3217,7 @@ function postStage(path, body, label) {
   stageMutationTail = request.catch(() => {});
   return request.finally(() => {
     stageMutationPending -= 1;
-    if (!stageMutationPending) flushDeferredStageSync();
+    if (!stageMutationPending) flushDeferredStageSync(true);
   });
 }
 
@@ -2692,10 +3244,18 @@ function stageSyncMatchesClientOverlay(sync) {
   return !sync.generations || JSON.stringify(sync.generations) === JSON.stringify(stageClientOverlay.generations);
 }
 
-function flushDeferredStageSync() {
+function flushDeferredStageSync(afterIdle = false) {
   if (stageMutationBusy() || draggingTransform || !deferredStageSync) return false;
   const sync = deferredStageSync;
   if (!stageSyncMatchesClientOverlay(sync)) return false;
+  clearTimeout(stageSyncTimer);
+  stageSyncTimer = null;
+  if (!afterIdle && !updateStageTransforms(sync.ops, stageOps, true)) {
+    // Saves are already acknowledged. Only expensive preview work waits for a
+    // quiet interval; there is no unsaved edit counter or page-leave dependency.
+    stageSyncTimer = setTimeout(() => { stageSyncTimer = null; flushDeferredStageSync(true); }, 200);
+    return false;
+  }
   deferredStageSync = null;
   stageClientOverlay = null;
   if (!applyStageSync(sync)) {
@@ -2744,6 +3304,7 @@ function clearDragSnapshot() {
 }
 
 function restoreDragObjects() {
+  dragSnapshot?.jointEdit?.apply(new THREE.Matrix4());
   for (const snapshot of dragObjectSnapshots) {
     snapshot.object.position.copy(snapshot.position);
     snapshot.object.quaternion.copy(snapshot.quaternion);
@@ -2766,8 +3327,7 @@ function captureDragSnapshot() {
     quaternion: item.object.quaternion.clone(),
     scale: item.object.scale.clone(),
   }));
-  const bounds = new THREE.Box3();
-  objects.forEach(({ object }) => bounds.expandByObject(object));
+  const bounds = selectionBounds();
   const primary = objects.find(({ object }) => object === selected?.object) || objects[0];
   const stageOpsAtStart = new Map();
   for (const { item } of objects) {
@@ -2788,6 +3348,14 @@ function captureDragSnapshot() {
     controlScale: controlObject.scale.clone(),
     stageOps: stageOpsAtStart,
   };
+  if (selected?.avatarJoint) {
+    const proxy = findObject(selected.opIndex, 0);
+    dragSnapshot.avatarProxy = proxy;
+    dragSnapshot.avatarCenter = stageAvatarCenter(proxy);
+    dragSnapshot.jointEdit = beginAvatarJointEdit(proxy.children[0].children[0], proxy.userData.avatarJoints, selected.avatarJoint);
+    controlObject.updateMatrixWorld(true);
+    dragSnapshot.controlInverse = controlObject.matrixWorld.clone().invert();
+  }
   return true;
 }
 
@@ -2833,6 +3401,12 @@ function applyGroupTransform() {
     return;
   }
   const control = state.controlObject;
+  if (state.jointEdit) {
+    control.updateMatrixWorld(true);
+    state.jointPose = state.jointEdit.apply(control.matrixWorld.clone().multiply(state.controlInverse));
+    updateSelectionHelpers();
+    return;
+  }
   if (state.mode === "translate") {
     const delta = control.position.clone().sub(state.controlPosition);
     for (const snapshot of state.objects) {
@@ -2886,7 +3460,8 @@ function buildSteps() {
 }
 function revealBuild(count) {
   if (!group) return;
-  group.children.forEach((child, index) => { child.visible = index < count; });
+  group.children.forEach((child, index) => { child.userData.buildHidden = index >= count; child.visible = index < count && !child.userData.rendererHidden; });
+  view.invalidate();
   if (buildScrub) {
     buildScrub.max = String(buildSteps());
     buildScrub.value = String(count);
@@ -3025,7 +3600,7 @@ function mirrorPartsUnder(node) {
 function copyMirrorSelectionToStage() {
   const parts = [];
   const seen = new Set();
-  for (const object of selectedObjects.length ? selectedObjects : (selected ? [selected.object] : [])) {
+  for (const { object } of selectedObjects.length ? selectedObjects : (selected ? [selected] : [])) {
     const index = object?.userData?.selection?.opIndex;
     const part = Number.isInteger(index) ? stageDump?.parts?.[index] : null;
     const key = part && (part.fullPath || part.path || part.name);
@@ -3037,8 +3612,7 @@ function copyMirrorSelectionToStage() {
     if (mirrorNode) return copyMirrorNodeToStage(mirrorNode);
     return setStatus("Select parts in the viewport or a node in the Explorer first");
   }
-  const ops = parts.map(opForDumpPart);
-  appendStageOpsAtRendererCenter(ops, `${ops.length} selected`, `copied ${ops.length} instance(s) into the stage`)
+  copyMirrorPartsToStage(parts, `${parts.length} selected`)
     .catch((error) => setStatus(`copy failed: ${error.message}`, "error"));
 }
 document.getElementById("mirror-copy")?.addEventListener("click", copyMirrorSelectionToStage);
@@ -3049,9 +3623,19 @@ function copyMirrorNodeToStage(node) {
     setStatus(`${node.name}: nothing to copy`, "error");
     return;
   }
-  const ops = parts.map(opForDumpPart);
-  appendStageOpsAtRendererCenter(ops, node.name, `copied ${ops.length} op(s) from ${node.name} into the stage`)
+  copyMirrorPartsToStage(parts, node.name)
     .catch((error) => setStatus(`copy failed: ${error.message}`, "error"));
+}
+
+async function copyMirrorPartsToStage(parts, name) {
+  parts = parts.filter(part => part.class !== "Terrain");
+  if (!parts.length) throw new Error("No copyable parts; Terrain voxels are not supported by Stage");
+  const selectedPaths = new Set(parts.map((part) => part.fullPath || part.path));
+  const avatars = (stageDump?.avatars || []).filter((avatar) => avatar.complete && avatar.partPaths?.some((path) => selectedPaths.has(path)));
+  const avatarPaths = new Set(avatars.flatMap((avatar) => avatar.partPaths));
+  const ops = await Promise.all(avatars.map((avatar) => stageAvatarOp(avatar.outfit, avatar.name, avatar.pose, avatar)));
+  ops.push(...parts.filter((part) => !avatarPaths.has(part.fullPath || part.path)).map(opForDumpPart));
+  await appendStageOpsAtRendererCenter(ops, name, `Copied ${ops.length} op(s) into Stage`);
 }
 
 function renderProperties() {
@@ -3069,6 +3653,32 @@ function renderProperties() {
   const args = op.args || {};
   const target = selected.partIndex >= 0 && args.kind === "prop" && Array.isArray(args.parts) ? args.parts[selected.partIndex] : args;
   if (!target) return;
+  if (args.avatar) {
+    const proxy = findObject(selected.opIndex, 0), joints = proxy?.userData.avatarJoints || [];
+    const label = document.createElement("label"); label.textContent = "Avatar part";
+    const picker = document.createElement("select"); picker.setAttribute("aria-label", "Avatar part");
+    picker.add(new Option("Whole avatar", ""));
+    for (const joint of joints.filter(item => !item.ambiguous && item.basis)) picker.add(new Option(joint.part1, joint.name));
+    picker.value = selected.avatarJoint || "";
+    picker.addEventListener("change", () => picker.value ? selectByRefs([{ opIndex: selected.opIndex, partIndex: 0, avatarJoint: picker.value }]) : selectByIndex(selected.opIndex, 0));
+    label.append(picker); propertyContent.append(label);
+    if (selected.avatarJoint) {
+      const joint = joints.find(item => item.name === selected.avatarJoint);
+      const pose = stagePoseFromRadians({ poses: { [joint.name]: jointPose(joint) } })[joint.name];
+      const section = document.createElement("div"); section.className = "prop-section";
+      const commit = () => {
+        if (!captureDragSnapshot()) return;
+        dragSnapshot.jointPose = dragSnapshot.jointEdit.setPose(stagePoseToRadians({ [joint.name]: pose }).poses[joint.name]);
+        commitTransform();
+      };
+      vectorFields(section, "Position", pose.position, (axis, value) => { pose.position[axis] = Math.max(-100, Math.min(100, value)); commit(); });
+      vectorFields(section, "Rotation", pose.rotation, (axis, value) => { pose.rotation[axis] = Math.max(-360, Math.min(360, value)); commit(); });
+      const reset = document.createElement("button"); reset.textContent = "Reset joint";
+      reset.addEventListener("click", () => { pose.position = [0, 0, 0]; pose.rotation = [0, 0, 0]; commit(); });
+      section.append(reset); propertyContent.append(section);
+      return;
+    }
+  }
   const title = document.createElement("div");
   title.className = "prop-section";
   const heading = document.createElement("div");
@@ -3091,11 +3701,16 @@ function renderProperties() {
   shown = vectorFields(transformSection, "Size", target.size || (selected.partIndex < 0 ? args.size : undefined), (index, value) => patchSelection((part, root) => {
     const owner = part.size ? part : root;
     const vector = vec3(owner.size);
+    if (root.avatar) {
+      const ratio = Math.max(0.01, value) / vector[index];
+      owner.size = vector.map((entry) => entry * ratio);
+      return;
+    }
     vector[index] = Math.max(0.01, value);
     owner.size = vector;
   })) || shown;
   shown = vectorFields(transformSection, "Rot", target.rot || (selected.partIndex < 0 ? args.rot : undefined), (index, value) => patchSelection((part, root) => {
-    const owner = part.rot ? part : root;
+    const owner = selected.partIndex >= 0 ? part : root;
     const vector = vec3(owner.rot);
     vector[index] = value;
     owner.rot = vector;
@@ -3170,9 +3785,10 @@ function applyStageSync(sync) {
   const previousDump = stageDump;
   const previousGenerations = stageGenerations;
   stageOps = clone(sync.ops);
+  const changed = JSON.stringify(stageOps) !== JSON.stringify(previousOps);
   if (sync.dump !== undefined) stageDump = sync.dump;
   if (sync.generations !== undefined) stageGenerations = Array.isArray(sync.generations) ? sync.generations : [];
-  if (!replaceStage(stageOps, previousOps)) {
+  if (changed && !updateStageTransforms(stageOps, previousOps) && !replaceStage(stageOps, previousOps, true)) {
     lastStageRevision = previousRevision;
     lastStageInstance = previousInstance;
     stageOps = previousOps;
@@ -3182,10 +3798,10 @@ function applyStageSync(sync) {
   }
   if (sync.generations !== undefined) renderGenerations(stageGenerations);
   updateCsgLabel();
-  renderExplorer();
-  renderProperties();
+  if (changed) { renderExplorer(); renderProperties(); }
+  refreshIssues();
   markSynced();
-  renderer.render(scene, camera);
+  view.render();
   window.__buildkitStageReady = { session: stageSession, revision: lastStageRevision, instance: lastStageInstance };
   void loadHistory();
   return true;
@@ -3225,10 +3841,24 @@ function frameBounds(box, direction) {
 }
 
 // Direct capture avoids OrbitControls drag deltas and frames after chrome is hidden.
-window.__buildkitCapture = async ({ azimuth = 45, elevation = 25, opIndex } = {}) => {
+window.__buildkitCapture = async ({ azimuth = 45, elevation = 25, opIndex, focusPath, camera: pose } = {}) => {
+  await view.ready();
+  if (pose) {
+    if (![pose.position, pose.lookAt].every(v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))) throw new Error("Camera position and lookAt must contain three finite coordinates");
+    if (Math.hypot(...pose.position.map((v,i) => v-pose.lookAt[i])) < .001) throw new Error("Camera position and lookAt must be distinct");
+    if (pose.fov !== undefined && (!Number.isFinite(pose.fov) || pose.fov < 10 || pose.fov > 120)) throw new Error("Camera fov must be from 10 to 120 degrees");
+    if (focusPath !== undefined || opIndex !== undefined) throw new Error("Explicit camera cannot be combined with automatic framing");
+  }
   if (!Number.isFinite(azimuth) || !Number.isFinite(elevation)) throw new Error("Camera angles must be finite");
   const bounds = new THREE.Box3();
-  if (opIndex === undefined) bounds.setFromObject(group);
+  if (focusPath !== undefined) {
+    if (!mirrorMode || typeof focusPath !== "string" || !focusPath.trim()) throw new Error("focusPath requires an exact Mirror instance path");
+    for (const object of group.children) {
+      const path = object.userData.fullPath || object.userData.path;
+      if (path === focusPath || path?.startsWith(`${focusPath}.`)) bounds.expandByObject(object);
+    }
+    if (bounds.isEmpty()) throw new Error("Mirror focusPath has no rendered geometry in this snapshot");
+  } else if (opIndex === undefined) bounds.copy(view.bounds(group));
   else {
     if (!Number.isInteger(opIndex) || opIndex < 0 || opIndex >= stageOps.length) throw new Error("Capture opIndex is out of range");
     for (const object of objectsForSelection(opIndex)) bounds.expandByObject(object);
@@ -3236,19 +3866,34 @@ window.__buildkitCapture = async ({ azimuth = 45, elevation = 25, opIndex } = {}
   }
   document.body.classList.add("capture-mode");
   stopBuildPlayback(true);
+  view.grid.visible = false;
   keys.clear();
   setSelection([]);
   clearIssueOverlay();
   updateViewportLayout();
   const az = THREE.MathUtils.degToRad(azimuth), el = THREE.MathUtils.degToRad(Math.max(-85, Math.min(85, elevation)));
-  frameBounds(bounds, new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)));
+  camera.fov = pose?.fov ?? 60;
+  if (pose) {
+    camera.position.fromArray(pose.position);
+    controls.target.fromArray(pose.lookAt);
+    camera.zoom = 1;
+    camera.near = .01;
+    camera.far = Math.max(100, camera.position.distanceTo(bounds.getCenter(new THREE.Vector3())) + bounds.getSize(new THREE.Vector3()).length() * 2);
+    camera.updateProjectionMatrix();
+    controls.update();
+    camera.updateMatrixWorld();
+  } else frameBounds(bounds, new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)));
   await new Promise((resolve) => requestAnimationFrame(resolve));
-  renderer.render(scene, camera);
-  return { position: camera.position.toArray(), target: controls.target.toArray(), aspect: camera.aspect };
+  await view.ready();
+  view.render();
+  return { position: camera.position.toArray(), target: controls.target.toArray(), fov: camera.fov, aspect: camera.aspect };
 };
 
 // Issues use the engine's geometry fingerprint; no stage mutation until Apply.
 const issuesList = document.getElementById("issues-list");
+const issueKind = document.getElementById('issue-kind');
+if (mirrorMode) { issueKind.value = 'collisions'; issueKind.querySelector('[value="seams"]').disabled = true; }
+issueKind.onchange = () => refreshIssues();
 const issuesSummary = document.getElementById("issues-summary");
 const issueDetail = document.getElementById("issue-detail");
 const issuePreviewButton = document.getElementById("issue-preview");
@@ -3290,6 +3935,7 @@ function issueFingerprint(issue) {
 }
 
 function repairForIssue(issue) {
+  if (mirrorMode || issue?.type === 'collision') return null;
   const fix = issue?.fix, args = stageOps[fix?.index]?.args, part = args?.parts?.[fix?.partIndex];
   if (!fix || !Number.isInteger(fix.index) || !Number.isInteger(fix.partIndex) || fix.partIndex < 0 || !part ||
       part.locked || args.locked || issue.confidence !== "measured" || !Array.isArray(fix.patch?.pos) || fix.patch.pos.length !== 3 || !fix.patch.pos.every(Number.isFinite)) return null;
@@ -3305,7 +3951,7 @@ function renderIssueActions() {
   issueApplyButton.disabled = !fix || previewIssueId !== issue?.id || issueApplying || appliedIssueId === issue?.id;
   issueIntentionalButton.disabled = !issue || issueApplying;
   issueIntentionalButton.textContent = intentional ? "Review again" : "Mark intentional";
-  if (issue) issueDetail.textContent = `${issue.message} · ${issue.severity} · confidence ${issue.confidence}${Number.isFinite(issue.gap) ? ` · gap ${issue.gap} studs` : ""}${intentional ? " · Intentional (this browser)" : ""}${previewIssueId === issue.id ? " · Cyan: proposed translation; Apply records one undoable edit." : ""}`;
+  if (issue) issueDetail.textContent = `${issue.message} · ${issue.severity} · confidence ${issue.confidence}${Number.isFinite(issue.gap) ? ` · gap ${issue.gap} studs` : ""}${issue.hint ? ` · ${issue.hint}` : ''}${intentional ? " · Intentional (this browser)" : ""}${previewIssueId === issue.id ? " · Cyan: proposed translation; Apply records one undoable edit." : ""}`;
   else issueDetail.textContent = "Select an issue to inspect its seam.";
 }
 
@@ -3326,11 +3972,10 @@ function renderIssues() {
 }
 
 function refreshIssues() {
-  if (mirrorMode) return;
   clearIssueOverlay();
   try {
-    issueReport = scanStageIssues(stageOps);
-    issueScanRevision = lastStageRevision;
+    issueReport = mirrorMode ? scanMirrorCollisions(stageDump) : issueKind.value === 'collisions' ? scanStageCollisions(stageOps) : scanStageIssues(stageOps);
+    issueScanRevision = mirrorMode ? -1 : lastStageRevision;
     const ids = new Set(issueReport.issues.map((issue) => issue.id));
     const fingerprints = new Set(issueReport.issues.map(issueFingerprint));
     intentionalIssues = new Set([...intentionalIssues].filter((id) => fingerprints.has(id)));
@@ -3349,7 +3994,6 @@ function refreshIssues() {
 }
 
 function inspectIssue(id, preview = false) {
-  if (mirrorMode) return null;
   const issue = issueReport.issues.find((item) => item.id === id);
   if (!issue) return null;
   activeIssueId = id;
@@ -3474,6 +4118,15 @@ function applyCsgTransform(next, source, snapshot, uniform) {
 function buildStageTransformPatches() {
   const state = dragSnapshot;
   if (!state) return null;
+  if (state.jointEdit) {
+    if (!state.jointPose) return null;
+    const index = state.objects[0].item.opIndex, patch = clone(state.stageOps.get(index));
+    patch.args.avatar.pose = stagePoseFromRadians(state.jointPose);
+    const proxy = state.avatarProxy;
+    const offset = stageAvatarCenter(proxy).sub(state.avatarCenter).multiply(proxy.children[0].scale).applyQuaternion(proxy.quaternion);
+    patch.args.parts[0].pos = vec3(patch.args.parts[0].pos).map((value, axis) => value + offset.getComponent(axis));
+    return [{ index, patch }];
+  }
   const uniform = state.mode === "scale" && state.objects.length > 1;
   const patches = new Map();
   for (const snapshot of state.objects) {
@@ -3494,7 +4147,7 @@ function buildStageTransformPatches() {
       const center = vec3(args.center);
       target.pos = position.map((value, index) => value - center[index]);
       target.rot = stageEuler(snapshot.object);
-      if (state.mode === "scale" && Array.isArray(target.size)) target.size = scaledSize(target.size, snapshot.object, snapshot, uniform);
+      if (state.mode === "scale" && Array.isArray(target.size)) target.size = scaledSize(target.size, snapshot.object, snapshot, uniform || Boolean(args.avatar));
     } else {
       if (!Array.isArray(args.center)) return null;
       if (source.args?.kind === "prop" && Array.isArray(source.args.parts) && snapshot.object.userData.csgPreview) {
@@ -3589,7 +4242,7 @@ function commitTransform() {
   const single = state.objects.length === 1;
   const item = state.objects[0]?.item;
   const body = single
-    ? { ...patches[0], ...(item?.partIndex >= 0 ? { partIndex: item.partIndex } : {}), clientRevision }
+    ? { ...patches[0], ...(item?.partIndex >= 0 && !item.avatarJoint ? { partIndex: item.partIndex } : {}), clientRevision }
     : { patches, clientRevision };
   const path = single ? "/stage/patch" : "/stage/patches";
   if (!applyOptimisticStagePatches(patches)) {
@@ -3601,53 +4254,10 @@ function commitTransform() {
     return;
   }
   stageClientOverlay = stageModelSnapshot();
+  if (state.jointEdit) replaceStage(stageOps);
   clearDragSnapshot();
   attachSelectionTransform();
   enqueueStageTransform(path, body, clientRevision);
-}
-
-function customizeLinearGizmo(helper) {
-  const gizmo = helper?.children?.find((child) => child.isTransformControlsGizmo);
-  if (!gizmo) return;
-  const materials = {
-    X: new THREE.MeshBasicMaterial({ color: 0xff0000, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }),
-    Y: new THREE.MeshBasicMaterial({ color: 0x00ff00, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }),
-    Z: new THREE.MeshBasicMaterial({ color: 0x0000ff, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }),
-  };
-  const dispose = (object) => object.traverse((child) => {
-    child.geometry?.dispose();
-    if (Array.isArray(child.material)) child.material.forEach((material) => material.dispose());
-    else child.material?.dispose();
-  });
-  const replace = (mode) => {
-    const visible = gizmo.gizmo?.[mode];
-    if (!visible) return;
-    [...visible.children].forEach((child) => { visible.remove(child); dispose(child); });
-    const axes = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
-    for (const [axis, direction] of Object.entries(axes)) {
-      const material = materials[axis];
-      for (const sign of [-1, 1]) {
-        const geometry = new THREE.BoxGeometry(0.16, 0.16, 0.16);
-        geometry.translate(direction[0] * 0.5 * sign, direction[1] * 0.5 * sign, direction[2] * 0.5 * sign);
-        const cube = new THREE.Mesh(geometry, material);
-        cube.name = axis;
-        visible.add(cube);
-      }
-      const points = [
-        new THREE.Vector3(-direction[0] * 0.5, -direction[1] * 0.5, -direction[2] * 0.5),
-        new THREE.Vector3(direction[0] * 0.5, direction[1] * 0.5, direction[2] * 0.5),
-      ];
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: material.color, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
-      line.name = axis;
-      visible.add(line);
-    }
-    const center = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.18), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
-    center.name = "XYZ";
-    visible.add(center);
-  };
-  // Keep TransformControls' native arrow handles for Move. Scale retains the
-  // intentionally plane-free cube-and-line presentation above.
-  replace("scale");
 }
 
 async function forceSync() {
@@ -3678,14 +4288,17 @@ async function forceSync() {
     }
     await loadGenerations();
     setStatus(mirrorMode ? mirrorStatusText(stageDump, "mirror force-synced") : "stage force-synced", mirrorMode && stageDump?.coverage !== "complete" ? "error" : "ok");
+    return true;
   } catch (error) {
     setStatus(`force sync failed: ${error.message}`, "error");
+    return false;
   } finally {
     if (forceSyncButton) forceSyncButton.disabled = false;
   }
 }
 
 function loadOptionalDump() {
+  if (mirrorMode && captureMode) return;
   fetch(`./scene.json?initial=${Date.now()}`, { headers: { accept: "application/json" }, cache: "no-store" }).then(async (response) => {
     if (!response.ok) return;
     const dump = await response.json();
@@ -3706,6 +4319,7 @@ if (!mirrorMode) try {
     transform.setSize(0.8);
     setTransformMode("translate");
     transform.addEventListener("change", applyGroupTransform);
+    transform.addEventListener("change", () => view.invalidate());
     transform.addEventListener("dragging-changed", (event) => {
       controls.enabled = !event.value;
       draggingTransform = event.value;
@@ -3724,9 +4338,7 @@ if (!mirrorMode) try {
   setStatus(`gizmo unavailable: ${error.message}`, "error");
 }
 
-document.getElementById("undo").addEventListener("click", () => moveHistory("/stage/undo", "undo").catch((error) => setStatus(`undo unavailable: ${error.message}`, "error")));
-document.getElementById("redo").addEventListener("click", () => moveHistory("/stage/redo", "redo").catch((error) => setStatus(`redo unavailable: ${error.message}`, "error")));
-document.getElementById("commit").addEventListener("click", () => postStage("/stage/commit", undefined, "port").catch((error) => setStatus(`port unavailable: ${error.message}`, "error")));
+setupStageCommit({ button: document.getElementById("commit"), session: stageSession, post: postStage, current: () => ({ instanceEpoch: lastStageInstance, expectedRevision: lastStageRevision }), report: setStatus });
 // Which enabled generator file (if any) owns a given stage op index. Ops from a file are
 // not editable — the file regenerates them — so the UI has to say so and offer detach
 // rather than surfacing the raw "not a manual op" error.
@@ -3764,6 +4376,7 @@ function detachSelectedGenerators() {
 }
 
 function deleteStageSelection() {
+  if (selected?.avatarJoint) return setStatus("Select the whole avatar to delete it; use Reset joint to clear this pose.");
   const items = selectedObjects.length ? selectedObjects : (selected ? [selected] : []);
   if (!items.length) return setStatus("Select an object to delete");
   const refs = items.map(({ opIndex, partIndex }) => ({ opIndex, partIndex }));
@@ -3782,6 +4395,7 @@ function deleteStageSelection() {
 document.getElementById("delete").addEventListener("click", deleteStageSelection);
 
 function toggleStageSelectionLock() {
+  if (selected?.avatarJoint) return;
   if (mirrorMode) return;
   const patches = lockPatchesForSelection(stageOps, selectedObjects);
   if (!patches.length) return setStatus("Select an object to lock");
@@ -3806,33 +4420,25 @@ document.getElementById("detach")?.addEventListener("click", () => {
 let stageClipboard = null;
 
 function copyStageSelection() {
+  if (selected?.avatarJoint) return setStatus("Select the whole avatar to copy it.");
   if (mirrorMode) return;
   if (!selected || !stageOps[selected.opIndex]) return setStatus("Select something to copy");
-  const op = clone(stageOps[selected.opIndex]);
-  const args = op.args || {};
-  if (selected.partIndex >= 0 && args.kind === "prop" && Array.isArray(args.parts) && args.parts[selected.partIndex]) {
-    // a single primitive becomes a prop of its own
-    stageClipboard = {
-      action: "build",
-      args: { kind: "prop", name: `${args.name || "Prop"}Part`, center: args.center || [0, 0, 0], ...(args.csg ? { csg: true } : {}), parts: [clone(args.parts[selected.partIndex])] },
-    };
-    setStatus("copied part", "ok");
-  } else {
-    stageClipboard = op;
-    setStatus(`copied ${args.name || args.kind || op.action}`, "ok");
-  }
+  stageClipboard = selectedLibraryOps();
+  setStatus(`copied ${stageClipboard.length} object${stageClipboard.length === 1 ? "" : "s"}`, "ok");
 }
 
 function pasteStageClipboard() {
   if (mirrorMode) return;
-  if (!stageClipboard) return setStatus("Clipboard is empty");
-  const op = clone(stageClipboard);
-  op.args = op.args || {};
-  const c = op.args.center || [0, 0, 0];
-  op.args.center = [c[0] + 2, c[1], c[2] + 2];
-  op.args.name = `${op.args.name || "Copy"} copy`;
-  postStage("/stage/append", { ops: [op] }, "paste")
-    .then(() => setStatus(`pasted ${op.args.name}`, "ok"))
+  if (!stageClipboard?.length) return setStatus("Clipboard is empty");
+  const ops = clone(stageClipboard);
+  for (const op of ops) {
+    op.args = op.args || {};
+    const c = op.args.center || [0, 0, 0];
+    op.args.center = [c[0] + 2, c[1], c[2] + 2];
+    op.args.name = `${op.args.name || "Copy"} copy`;
+  }
+  postStage("/stage/append", { ops }, "paste")
+    .then(() => setStatus(`pasted ${ops.length} object${ops.length === 1 ? "" : "s"}`, "ok"))
     .catch((error) => setStatus(`paste failed: ${error.message}`, "error"));
 }
 document.getElementById("frame").addEventListener("click", frameSelection);
@@ -3860,12 +4466,15 @@ function selectAt(clientX, clientY) {
   const rect = renderer.domElement.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   raycaster.setFromCamera(new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1), camera);
-  const hit = raycaster.intersectObjects(group.children, true)
+  // Native mesh/batch bounds reject spatial misses before triangle/instance tests.
+  // Proxies remain for Explorer/transforms, but aren't ray-tested a second time.
+  const hit = raycaster.intersectObjects(mirrorMode ? group.userData.mirrorPickTargets || [] : group.children, !mirrorMode)
     .map((entry) => selectionTargetForHit(entry))
-    .find((target) => isSelectableStageObject(target));
+    .find((target) => isSelectableStageObject(target) && !target.userData.avatarReady);
   if (hit) {
     const ref = hit.userData.selection;
-    if (!mirrorMode && ref.partIndex >= 0 && stageOps[ref.opIndex]?.args?.kind === "prop") selectStageOp(ref.opIndex);
+    if (!mirrorMode && ref.avatarJoint) setSelection([hit]);
+    else if (!mirrorMode && ref.partIndex >= 0 && stageOps[ref.opIndex]?.args?.kind === "prop") selectStageOp(ref.opIndex);
     else selectByIndex(ref.opIndex, ref.partIndex);
   } else {
     setSelection([]);
@@ -4058,7 +4667,7 @@ document.addEventListener("keydown", (event) => {
   keys.add(event.key.toLowerCase());
 });
 document.addEventListener("keyup", (event) => {
-  if (!typing() && !event.ctrlKey && !event.altKey && !event.metaKey) keys.delete(event.key.toLowerCase());
+  keys.delete(event.key.toLowerCase());
 });
 document.addEventListener("keydown", (event) => {
   if (mirrorMode || typing()) return;
@@ -4085,9 +4694,9 @@ document.addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("blur", () => keys.clear());
+document.addEventListener("visibilitychange", () => { if (document.hidden) keys.clear(); });
 
-function flyTick() {
-  requestAnimationFrame(flyTick);
+function flyTick(now, elapsed) {
   if (typing() || !keys.size) return;
   const forward = new THREE.Vector3();
   camera.getWorldDirection(forward);
@@ -4102,27 +4711,34 @@ function flyTick() {
   if (keys.has("e")) move.y += 1;
   if (keys.has("q")) move.y -= 1;
   if (move.lengthSq() === 0) return;
-  move.normalize().multiplyScalar(keys.has("shift") ? 1.2 : 0.3);
+  move.normalize().multiplyScalar((keys.has("shift") ? 72 : 18) * elapsed);
   camera.position.add(move);
   controls.target.add(move);
   updateSelectionHelpers();
+  return true;
 }
-flyTick();
+view.onFrame(flyTick);
 loadOptionalDump();
 renderExplorer();
 renderProperties();
 updateCsgLabel();
 updateGroupingButtons();
 renderGroundTarget(mirrorGroundTarget);
-if (mirrorMode) {
+if (mirrorMode && !captureMode) {
   void loadGroundTarget();
   void loadMirrorOptions();
 }
 
-const es = new EventSource(stageRequestUrl(mirrorMode ? "/live/events" : "/stage/events"));
+// Headless Mirror renders are pinned to one supplied snapshot. Live events must
+// not replace it between framing and capture (or between requested angles).
+if (mirrorMode && captureMode) window.__buildkitSetMirrorSnapshot = (dump) => {
+  if (!isDump(dump) || !Array.isArray(dump.parts)) throw new Error("Invalid Mirror capture snapshot");
+  renderMirrorDump(dump);
+};
+const es = mirrorMode && captureMode ? new EventTarget() : new EventSource(stageRequestUrl(mirrorMode ? "/live/events" : "/stage/events"));
 es.addEventListener("open", () => {
   dot.className = "dot live";
-  if (mirrorMode) hudtext.textContent = stageDump ? `${stageDump.dumped ?? stageDump.parts?.length ?? 0}/${stageDump.totalParts ?? stageDump.parts?.length ?? 0} parts · ${mirrorCoverageText(stageDump)}` : "Studio mirror";
+  if (mirrorMode) { if (stageDump) updateMirrorHud(stageDump, view.environmentWarnings); else hudtext.textContent = "Studio mirror"; }
   else if (opCount === 0) hudtext.textContent = "connected - 0 ops staged";
 });
 es.addEventListener("stage-op", (e) => {
@@ -4151,13 +4767,8 @@ es.addEventListener("stage-sync", (e) => {
     rememberStageSync(sync);
     return;
   }
-  deferredStageSync = null;
-  stageClientOverlay = null;
-  if (!applyStageSync(sync)) {
-    setStatus("invalid stage-sync - keeping last-good render", "error");
-    return;
-  }
-  setStatus("synced - click a part to select");
+  rememberStageSync(sync);
+  if (flushDeferredStageSync()) setStatus("synced - click a part to select");
 });
 es.addEventListener("mirror-sync", (e) => {
   let dump;
@@ -4180,7 +4791,17 @@ es.addEventListener("stage-history", () => { void loadHistory(); });
 es.onerror = () => { dot.className = "dot"; setStatus("live sync unavailable; keeping last-good render", "error"); };
 loadGenerations();
 loadHistory();
-setInterval(() => loadLibrary().catch(() => {}), 5000);
+if (!mirrorMode && searchParams.has("avatar")) {
+  const encoded = searchParams.get("avatar");
+  const cleanUrl = new URL(location.href);
+  cleanUrl.searchParams.delete("avatar");
+  history.replaceState(null, "", cleanUrl);
+  try {
+    const outfit = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))));
+    await window.__buildkitStageAvatars.add(outfit);
+  } catch (error) { setStatus(`Avatar import failed: ${error.message}`, "error"); }
+}
+setInterval(() => { if (!document.hidden) loadLibrary().catch(() => {}); }, 5000);
 </script>
 </body>
 </html>

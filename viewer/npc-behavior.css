@@ -1,0 +1,14 @@
+#npc-behavior-panel { min-width: 270px; max-width: 560px; overflow: auto; color: var(--ink); background: var(--chrome-hi); }
+#npc-behavior-panel .npc-behavior-body { display: grid; gap: 8px; padding: 10px; }
+#npc-behavior-panel .npc-toolbar, #npc-behavior-panel .npc-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+#npc-behavior-panel .npc-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+#npc-behavior-panel th, #npc-behavior-panel td { border-bottom: 1px solid var(--seam-soft); padding: 5px 3px; text-align: left; vertical-align: top; }
+#npc-behavior-panel th { color: var(--ink-3); font-size: 10px; text-transform: uppercase; }
+#npc-behavior-panel input, #npc-behavior-panel select { box-sizing: border-box; max-width: 100%; min-width: 0; width: 100%; }
+#npc-behavior-panel .npc-state { border: 1px solid var(--seam); border-radius: var(--r-sm, 3px); padding: 6px; }
+#npc-behavior-panel .npc-transition { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 4px; margin-top: 4px; }
+#npc-behavior-panel .npc-status { color: var(--ink-3); font-size: 11px; }
+#npc-behavior-panel .npc-status.error { color: var(--warn); }
+#npc-behavior-panel .npc-section { border-top: 1px solid var(--seam-soft); padding-top: 7px; }
+#npc-behavior-panel .npc-heading { color: var(--ink-3); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 4px; }
+#npc-behavior-panel label { display: grid; gap: 3px; color: var(--ink-3); font-size: 10px; margin-top: 5px; }
