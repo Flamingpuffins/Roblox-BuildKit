@@ -4648,7 +4648,7 @@ function startViewerServer(): Promise<void> {
             created: preset.created,
             origin: "user",
             kind: "saved",
-            category: data.category ?? preset.category,
+            category: data.category !== undefined ? data.category : preset.category,
           });
           viewerJson(res, 200, { ok: true, preset: entry });
           return;

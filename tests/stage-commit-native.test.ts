@@ -192,6 +192,37 @@ it("native commit refuses foreign descendants nested inside an owned subtree", a
   `);
 });
 
+it.each(["append", "update-existing"])("native %s keeps reviewed payload immutable while builders normalize their arguments", async mode => {
+  await runScenario(`
+    if "${mode}" == "update-existing" then createManaged() end
+    local args = request("${mode}")
+    args.ops[1].args.csg = true
+    args = review(args)
+    StageCommit.commit(args,function(spec)
+      -- Production buildProp clears csg; preset/default normalization adds fields.
+      spec.csg = nil
+      spec.material = "Wood"
+      spec.parts[1].size[1] = 2
+      return buildOne(spec)
+    end)
+    assert(args.ops[1].args.csg == true and args.ops[1].args.material == nil)
+    assert(args.ops[1].args.parts[1].size[1] == 1, "nested reviewed payload mutated")
+    assert(#workspace:GetChildren() == 1)
+    expectError(function() StageCommit.commit(args,buildOne) end,"current native preview targetToken")
+    assertNoPrivateLeak()
+  `);
+});
+
+it("native commit still rejects caller payload changes after review", async () => {
+  await runScenario(`
+    local args = review(request("append"))
+    args.ops[1].args.parts[1].size[1] = 2
+    expectError(function() StageCommit.commit(args,buildOne) end,"payload changed")
+    assert(buildCalls == 0 and #workspace:GetChildren() == 0)
+    assertNoPrivateLeak()
+  `);
+});
+
 it("native commit rejects a target edit after review, including appearance and collision changes", async () => {
   await runScenario(`
     local root = createManaged()

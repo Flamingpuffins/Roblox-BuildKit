@@ -5,12 +5,26 @@ on:
     branches: [master, main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
+  tests:
+    name: tests (${{ matrix.os }}, ${{ matrix.partition.name }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        partition:
+          - name: director-capture
+            args: tests/director-browser.test.ts --tagsFilter=director-capture
+          - name: director-interaction
+            args: tests/director-browser.test.ts --tagsFilter=!director-capture
+          - name: remaining-1
+            args: --exclude tests/director-browser.test.ts --shard=1/2
+          - name: remaining-2
+            args: --exclude tests/director-browser.test.ts --shard=2/2
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -35,19 +49,45 @@ jobs:
       - name: Allow Chromium's sandbox on Linux runners
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: npm test
-      - name: React preview browser/server regressions (JSPI)
-        run: npm run test:react-browser
+      # Split the longest file by complementary tags, the rest by Vitest shards.
+      # Each test still runs once per OS, serially on an isolated machine.
+      - name: Run test partition
+        run: npm test -- ${{ matrix.partition.args }}
+      - name: React preview browser regressions (JSPI)
+        if: matrix.partition.name == 'remaining-1'
+        run: node scripts/test-react-browser.mjs
+        env:
+          BUILDKIT_REACT_RUNTIME: jspi
+      - name: React preview server regressions (JSPI)
+        if: matrix.partition.name == 'remaining-1'
+        run: node scripts/test-react-server.mjs
         env:
           BUILDKIT_REACT_RUNTIME: jspi
       - name: React preview fallback regressions (Asyncify worker)
+        if: matrix.partition.name == 'remaining-1'
         run: node scripts/test-react-browser.mjs
         env:
           BUILDKIT_REACT_RUNTIME: asyncify
       - name: Audit dependencies (must stay clean)
+        if: matrix.partition.name == 'remaining-1'
         run: npm audit --audit-level=moderate
       - name: Check plugin scope oracle
+        if: matrix.partition.name == 'remaining-1'
         run: node scripts/check-plugin.mjs
+
+  # Preserve the existing required-check names; no partition may fail or skip.
+  build-and-test:
+    needs: tests
+    if: always()
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every test suite to pass
+        env:
+          TEST_RESULT: ${{ needs.tests.result }}
+        run: test "$TEST_RESULT" = success
 
   # Luau lint for the plugin — the layer with no other automated checks. Selene is a
   # headless binary, so this runs fine without Studio. Fail on real errors (parse failures,

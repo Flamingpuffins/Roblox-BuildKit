@@ -317,7 +317,9 @@ local function buildCandidate(request, buildOne, token)
 	local ok, failure = pcall(function()
 		for index, op in ipairs(request.ops) do
 			local result, created = withBuildParent(candidate, token, function()
-				return buildOne(op.args, token)
+				-- Builders normalize presets and consume csg in place. Preserve the
+				-- reviewed payload for the post-build guard, including nested parts.
+				return buildOne(Core.HttpService:JSONDecode(Core.HttpService:JSONEncode(op.args)), token)
 			end)
 			if #created ~= 1 then error("stage commit op " .. index .. " did not create exactly one build root") end
 			local model = created[1]

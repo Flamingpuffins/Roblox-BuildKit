@@ -139,6 +139,15 @@ it("verifies the built HTTP/MCP UI owner, guards, stale revisions, and place fen
   try {
     const owner = await start();
     const client = await start();
+    // The HTTP importer must distinguish an omitted category from explicit null.
+    const categoryPreset = { format: "buildkit-library", version: 2, name: "Category import", ops: [], created: "2026-01-01", updated: "2026-01-01", origin: "ai", kind: "saved", category: "props" };
+    for (const [override, expected] of [[{}, "props"], [{ category: null }, null], [{ category: "uncategorized" }, "uncategorized"]] as const) {
+      const result = await jsonResponse(`${base}/library`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "import", preset: categoryPreset, ...override }) });
+      expect(result.status).toBe(200);
+      expect((result.body as any).preset.category).toBe(expected);
+      const saved = await jsonResponse(`${base}/library`);
+      expect((saved.body as any).presets.find((entry: any) => entry.name === categoryPreset.name).category).toBe(expected);
+    }
 
     const set = await callUi(owner, { action: "setDocument", document: uiDocument(), expectedRevision: 0 });
     const clicked = await callUi(client, { action: "interact", nodeId: "buy", event: "click", expectedRevision: set.snapshot.revision });

@@ -7,8 +7,8 @@
 -- BuildKit's entry Script wires the shared context before loading modules.
 local Modules = script.Modules
 require(Modules.Ctx).plugin = plugin
--- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"88a1df8fe60eefd28e74705fd25503a875c0dbe9","gitDirty":true,"builtAt":"2026-09-12T04:43:38.550Z","revision":"20eb67d3290ddef986dcf7a53d3f335c59e4287a673a9940fc9418e8a412ac31"}
-require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"88a1df8fe60eefd28e74705fd25503a875c0dbe9\",\"gitDirty\":true,\"builtAt\":\"2026-09-12T04:43:38.550Z\",\"revision\":\"20eb67d3290ddef986dcf7a53d3f335c59e4287a673a9940fc9418e8a412ac31\"}")
+-- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"19d71b82aee4c532270b57b5f151a272b3ffdc8f","gitDirty":true,"builtAt":"2026-09-12T08:32:23.644Z","revision":"84b87c2e998a7c8a06de246594b06214ea50c22653de5ca3cbb5dfbc4dc52256"}
+require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"19d71b82aee4c532270b57b5f151a272b3ffdc8f\",\"gitDirty\":true,\"builtAt\":\"2026-09-12T08:32:23.644Z\",\"revision\":\"84b87c2e998a7c8a06de246594b06214ea50c22653de5ca3cbb5dfbc4dc52256\"}")
 require(Modules.Ctx).sessionId = game:GetService("HttpService"):GenerateGUID(false)
 require(Modules.Core)
 require(Modules.Geometry)
@@ -10461,7 +10461,9 @@ local function buildCandidate(request, buildOne, token)
 	local ok, failure = pcall(function()
 		for index, op in ipairs(request.ops) do
 			local result, created = withBuildParent(candidate, token, function()
-				return buildOne(op.args, token)
+				-- Builders normalize presets and consume csg in place. Preserve the
+				-- reviewed payload for the post-build guard, including nested parts.
+				return buildOne(Core.HttpService:JSONDecode(Core.HttpService:JSONEncode(op.args)), token)
 			end)
 			if #created ~= 1 then error("stage commit op " .. index .. " did not create exactly one build root") end
 			local model = created[1]

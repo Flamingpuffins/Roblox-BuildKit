@@ -2360,17 +2360,15 @@ function renderLibrary() {
   document.querySelectorAll("[data-library-count]").forEach((node) => { const key = node.dataset.libraryCount; node.textContent = key === "avatars" ? String(savedAvatars.length) : String(libraryPresets.filter((item) => !item.librarySource && item.kind === "saved" && item.origin === "user").length); });
   if (libraryTab === "avatars") { renderSavedAvatars(); return; }
   renderLibraryCategories();
-  const sources = libraryPresets.filter((item) => item.librarySource);
-  let entries = libraryPresets.filter((item) => !item.librarySource && (
+  let entries = libraryPresets.filter((item) => item.librarySource ? libraryTab === "ai" : (
     libraryTab === "recent" ? item.kind === "recent" : item.kind === "saved" && item.origin === libraryTab
   ));
   const query = librarySearch.trim().toLowerCase();
   if (query) entries = entries.filter((item) => `${item.name} ${item.category || ""}`.toLowerCase().includes(query));
-  if (libraryCategory === "uncategorized") entries = entries.filter((item) => item.category === null);
+  if (libraryCategory === null) entries = entries.filter((item) => item.category === null);
   else if (libraryCategory) entries = entries.filter((item) => item.category === libraryCategory);
   if (libraryTab === "recent") entries.sort((a, b) => b.created.localeCompare(a.created));
-  const visibleSources = libraryTab === "ai" ? sources : [];
-  for (const item of [...visibleSources, ...entries]) {
+  for (const item of entries) {
     const preset = libraryPresetFrom(item);
     const card = document.createElement("div");
     const staleCount = preset.ops.filter(isEmptyPropOp).length;
@@ -2438,7 +2436,7 @@ function renderLibrary() {
     generationsList.append(card);
     scheduleLibraryPreview(preview, preset, `${filename || item.name}:${item.updated || item.created || ""}:${hashString(JSON.stringify(preset.ops))}`);
   }
-  if (!entries.length && !visibleSources.length) {
+  if (!entries.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.textContent = "No matching presets.";
@@ -2475,7 +2473,7 @@ function renderLibraryCategories() {
     libraryCategoryList.append(row);
   };
   addRow("", "All categories");
-  addRow("uncategorized", "Uncategorized");
+  addRow(null, "Uncategorized");
   libraryCategories.forEach((category) => addRow(category.id, category.name, true));
   let selectedCategory = librarySaveCategory.value;
   if (!selectedCategory) try { selectedCategory = localStorage.getItem("buildkit-library-save-category") || ""; } catch {}
@@ -2609,7 +2607,7 @@ libraryFileInput?.addEventListener("change", async () => {
   if (!file) return;
   try {
     const preset = libraryPresetFrom(JSON.parse(await file.text()));
-    await postLibrary({ action: "import", preset, category: librarySaveCategory.value || preset.category }, `import ${preset.name}`);
+    await postLibrary({ action: "import", preset, category: librarySaveCategory.value || null }, `import ${preset.name}`);
     await loadLibrary();
     setStatus(`imported library preset "${preset.name}"`, "ok");
   } catch (error) { setStatus(`library import failed: ${error.message}`, "error"); }
