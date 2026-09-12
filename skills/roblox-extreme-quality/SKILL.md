@@ -31,9 +31,8 @@ the wrong object.
 Checkable criteria don't have that failure mode. *"Trunk is ~1/3 of total height"* and
 *"5–7 primary limbs"* are either true or false, and `rbx_map` answers both without a render.
 
-It is also far cheaper. **Images persist in context and are re-sent every turn** — five
-iterations × three images ≈ 22k tokens, paid again on every subsequent turn. A spec is ~200
-tokens, read once. Cheaper *and* more reliable is rare; take it.
+A compact spec also reduces repeated image inspection. Actual image token use and
+context retention depend on the model and client; do not promise a fixed token saving.
 
 ## Before starting: establish scope
 
@@ -152,7 +151,7 @@ Stop when **any** of these is true, and report the final scorecard:
 
 1. All criteria pass.
 2. **Iteration cap reached** (default 4). Say what still fails.
-3. **No criterion flipped this pass.** Two passes with no change means the approach can't
+3. **No criterion flipped for two consecutive passes.** Two passes with no change means the approach can't
    fix it — stop and say what's blocking, rather than burning the budget.
 4. Score got worse twice in a row — restore the best checkpoint and stop.
 
@@ -161,7 +160,7 @@ A loop without stop rules is the main way this mode wastes money.
 ## Cost discipline
 
 - References: **once**, then never again. Work from the spec.
-- Prefer numbers over pictures — `rbx_map` costs ~100 tokens, a render ~1.5k *and* persists.
+- Prefer bounded measurements for structural checks; use renders for appearance and silhouette. Response size depends on query scope and image resolution.
 - Render small for checks; full resolution only for the final look.
 - One silhouette + one 4-angle sheet per iteration. Not more.
 
@@ -179,8 +178,8 @@ oak" are different builds, and the second is almost always what's wanted.
 - Blocking-out, greyboxing, layout tests — quality isn't the constraint yet
 - Background/filler props seen at distance
 - Anything the user wants quickly
-- Objects with no real-world referent (abstract, fantasy, purely stylised) — there's no
-  ground truth to extract a spec from, so the loop has nothing to check against
+- Briefs with no agreed visual target yet: establish the target first. Fantasy and
+  stylised objects can still use checkable proportions, silhouettes and reference criteria.
 
 ## See also
 

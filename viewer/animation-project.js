@@ -2,6 +2,7 @@
 import { Euler, Quaternion, Matrix4, Vector3 } from "three";
 import { RIG_JOINTS, defaultAnimation, IDENTITY_POSE, ease, clone } from "./animation-model.js";
 import { toVfxProject } from "./vfx-model.js";
+import { libraryVector } from './director-scene.js';
 
 export const ANIMATION_LIMITS = Object.freeze({ actors: 8, duration: 600, keysPerTrack: 500, totalKeys: 12000, comment: 2000 });
 export const EASING_STYLES = ["Linear", "Cubic", "Sine", "Back"];
@@ -13,6 +14,7 @@ function check(ok, message) { if (!ok) throw new Error(message); }
 function text(value, label, max = 120) { check(typeof value === "string" && value.trim() && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value), `${label} must be printable text (1–${max})`); }
 function vector(value, length, label, max = 100000) { check(Array.isArray(value) && value.length === length && value.every(n => Number.isFinite(n) && Math.abs(n) <= max), `${label} must be ${length} finite numbers`); }
 function easing(value) { check(value === undefined || (object(value) && EASING_STYLES.includes(value.style) && EASING_DIRECTIONS.includes(value.direction)), "Invalid keyframe easing"); }
+function comment(value) { check(value === undefined || (typeof value === 'string' && value.length <= ANIMATION_LIMITS.comment && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)), 'Keyframe comment is invalid or too long'); }
 
 export function validateProject(input) {
   check(object(input) && input.version === 2, "Expected Animation project version 2");
@@ -37,7 +39,7 @@ export function validateProject(input) {
         check(Number.isFinite(frame.fov) && frame.fov >= 10 && frame.fov <= 120, "Camera FOV must be 10–120");
       } else vector(frame.rotation, 3, `${label} rotation`, Math.PI * 20);
       easing(frame.easing);
-      check(frame.comment === undefined || (typeof frame.comment === "string" && frame.comment.length <= ANIMATION_LIMITS.comment && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(frame.comment)), "Keyframe comment is invalid or too long");
+      comment(frame.comment);
       count++;
     }
   }
@@ -59,6 +61,34 @@ export function validateProject(input) {
   keys(input.camera.keyframes, "Camera", true);
   check(count <= ANIMATION_LIMITS.totalKeys, "Project exceeds the total keyframe budget");
   const result = clone(input);
+  if (input.props !== undefined) {
+    check(Array.isArray(input.props) && input.props.length <= 64, 'Animator supports at most 64 scene props');
+    check(JSON.stringify(input.props).length <= 2 * 1024 * 1024, 'Animator scene props exceed 2 MiB');
+    let parts = 0;
+    for (const prop of result.props) {
+      check(object(prop) && prop.source === 'library' && Array.isArray(prop.ops) && prop.ops.length > 0 && prop.ops.length <= 128, 'Expected a library prop snapshot');
+      text(prop.name, 'Scene prop name', 200); vector(prop.position, 3, 'Prop position'); vector(prop.rotation, 3, 'Prop rotation');
+      check(Number.isFinite(prop.scale) && prop.scale >= .01 && prop.scale <= 100, 'Invalid prop scale');
+      for (const op of prop.ops) {
+        check(object(op) && op.action === 'build' && object(op.args), 'Invalid scene prop operation');
+        if (op.args.center) { op.args.center = libraryVector(op.args.center); vector(op.args.center, 3, 'Prop center'); }
+        check(Array.isArray(op.args.parts), 'Save a built Stage/Mirror prop preset first');
+        parts += op.args.parts.length;
+        for (const part of op.args.parts) {
+          check(object(part), 'Invalid prop part');
+          if (part.pos !== undefined) part.pos = libraryVector(part.pos);
+          if (part.position !== undefined) part.position = libraryVector(part.position);
+          if (part.rot !== undefined) part.rot = libraryVector(part.rot);
+          part.size = libraryVector(part.size);
+          if (part.color) part.color = libraryVector(part.color);
+          vector(part.pos || part.position || [0,0,0], 3, 'Part position');
+          vector(part.rot || [0,0,0], 3, 'Part rotation'); vector(part.size, 3, 'Part size');
+          check(part.size.every(value => value > 0), 'Part size must be positive');
+        }
+      }
+    }
+    check(parts <= 5000, 'Animator scene props exceed 5000 parts');
+  }
   if (input.vfx !== undefined) {
     check(Array.isArray(input.vfx) && input.vfx.length <= 32, "Animation supports at most 32 VFX cues");
     const cueIds = new Set();
@@ -73,7 +103,8 @@ export function validateProject(input) {
       vector(cue.position, 3, "VFX offset"); vector(cue.rotation, 3, "VFX rotation", Math.PI * 20);
       check(Number.isFinite(cue.scale) && cue.scale >= .01 && cue.scale <= 100, "VFX scale must be 0.01–100");
       check(cue.libraryId === undefined || (typeof cue.libraryId === "string" && cue.libraryId.length <= 120), "Invalid VFX library reference");
-      return { id: cue.id, name: cue.name, time: cue.time, enabled: cue.enabled, actorId: cue.actorId, joint: cue.joint, follow: cue.follow, position: [...cue.position], rotation: [...cue.rotation], scale: cue.scale, ...(cue.libraryId ? { libraryId: cue.libraryId } : {}), effect: toVfxProject(cue.effect) };
+      comment(cue.comment);
+      return { id: cue.id, name: cue.name, time: cue.time, enabled: cue.enabled, actorId: cue.actorId, joint: cue.joint, follow: cue.follow, position: [...cue.position], rotation: [...cue.rotation], scale: cue.scale, ...(cue.comment !== undefined ? { comment: cue.comment } : {}), ...(cue.libraryId ? { libraryId: cue.libraryId } : {}), effect: toVfxProject(cue.effect) };
     });
     // Only concurrently visible cues need render resources; reject pathological stacks.
     for (const cue of result.vfx) check(result.vfx.filter(other => other.enabled && other.time <= cue.time && other.time + other.effect.duration > cue.time).length <= 8, "At most 8 VFX cues may overlap");

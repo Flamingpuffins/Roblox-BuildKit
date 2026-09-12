@@ -40,6 +40,17 @@ Previewing an outfit neither purchases items nor proves experience permissions.
 Read `state` first. It is the saved document, not an open browser's unsaved edit.
 Model saves load when the page reloads; don't reload over user work silently.
 
+The page is named **Animator**. Select an existing actor, select an Avatar Library
+preset, then Replace selected avatar to retain animation. R6/R15 conversion is
+approximate: preserve the original, inspect intermediate poses, and do not claim
+lossless round-tripping. Actor rows collapse and selected actors highlight in the
+renderer. History supports undo/redo and ranked pose advisories.
+
+The browser's Animator Library saves named projects and imports avatar, Stage/Mirror
+prop, and VFX snapshots. Those project-library actions are not `rbx_animation` actions;
+its `save` updates the current saved document. Keep explicit source/export checkpoints
+when working only through MCP. Prop/VFX snapshots do not update when their source changes.
+
 The editor uses `version:2`: `name`, `duration` (seconds), `fps` (1–60), `looping`,
 `actors` (1–8), and `camera:{keyframes:[]}`. Each actor has a unique safe `id`,
 `name`, `rig`, `priority`, world `position`/`rotation`, optional saved `outfit`, and

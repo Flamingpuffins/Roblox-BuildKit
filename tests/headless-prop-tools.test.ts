@@ -52,7 +52,7 @@ describe("headless prop MCP tool contracts", () => {
     expect(batch).not.toHaveProperty("session");
 
     const save = registrations.get("rbx_library_save")?.inputSchema;
-    expect(Object.keys(save ?? {})).toEqual(["name", "ops", "sockets", "category", "detail"]);
+    expect(Object.keys(save ?? {})).toEqual(["name", "overwriteFile", "ops", "sockets", "category", "detail"]);
     expect(save?.name.safeParse("").success).toBe(false);
     expect(save?.name.safeParse("Oak Tree").success).toBe(true);
     expect(save?.category.safeParse(undefined).success).toBe(true);

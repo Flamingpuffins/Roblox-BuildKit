@@ -84,7 +84,12 @@ export function createViewport({ container = document.body, canvas, alpha = fals
   const ensureComposer = () => {
     if (!bloomLoad) bloomLoad = Promise.all([import('three/addons/postprocessing/EffectComposer.js'), import('three/addons/postprocessing/RenderPass.js'), import('three/addons/postprocessing/UnrealBloomPass.js'), import('three/addons/postprocessing/OutputPass.js')]).then(([{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }]) => {
       if (disposed) return;
-      composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera)); bloomPass = new UnrealBloomPass(renderer.getSize(new THREE.Vector2()), 0, .35, .8); bloomPass.enabled = false; composer.addPass(bloomPass);
+      composer = new EffectComposer(renderer);
+      // Canvas MSAA does not reach offscreen postprocessing buffers. Keep the
+      // sample budget small and retain the composer's HDR format and resolution.
+      const samples = Math.min(2, renderer.capabilities.maxSamples);
+      composer.renderTarget1.samples = samples; composer.renderTarget2.samples = samples;
+      composer.addPass(new RenderPass(scene, camera)); bloomPass = new UnrealBloomPass(renderer.getSize(new THREE.Vector2()), 0, .35, .8); bloomPass.enabled = false; composer.addPass(bloomPass);
       const output = new OutputPass();
       // The pinned browser Three r169 OutputPass predates CustomToneMapping support.
       if(!output.material.fragmentShader.includes('CUSTOM_TONE_MAPPING')){

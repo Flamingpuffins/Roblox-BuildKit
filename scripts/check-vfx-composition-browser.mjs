@@ -57,6 +57,7 @@ try {
   await animation.waitForFunction(() => !!globalThis.__buildkitAnimation); await animation.waitForFunction(() => __buildkitAnimation.getAvatarPreview().ready, { timeout: 120000 });
   await animation.evaluate(() => { const project = __buildkitAnimation.getDocument(); project.duration = 5; __buildkitAnimation.setDocument(project); __buildkitAnimation.renderAt(.5); });
   await animation.waitForFunction(() => document.querySelector("#vfx-library").options.length >= 2);
+  await animation.$eval('#vfx-library', input => input.closest('details').open = true);
   const impact = (await library.list()).find(e => e.name === "QA Impact"); await animation.select("#vfx-library", impact.id); await animation.click("#vfx-add");
   assert.equal(await animation.evaluate(() => __buildkitAnimation.getDocument().vfx[0].time), .5); assert.equal(await animation.$$eval(".vfx-cue-track", rows => rows.length), 1);
   await animation.evaluate(() => __buildkitAnimation.renderAt(.49)); assert.deepEqual(await animation.evaluate(() => __buildkitAnimation.getVfxStats()), []);
@@ -75,7 +76,7 @@ try {
   const narrow = await browser.newPage(); narrow.on("pageerror", e => failures.push(e.message)); await narrow.setViewport({ width: 390, height: 760 }); await narrow.goto(`${base}/vfx.html`, { waitUntil: "networkidle0" }); await narrow.waitForFunction(() => __buildkitVfx.ready);
   const layout = await narrow.evaluate(() => ({ width: document.body.scrollWidth, panels: [...document.querySelectorAll(".workbench-panel")].filter(e => !e.hidden).map(e => ({ id: e.id, left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right })), viewport: document.querySelector("#viewport").getBoundingClientRect().width }));
   assert(layout.width <= 390 && layout.viewport >= 40 && layout.panels.every(p => p.left >= 0 && p.right <= 391), JSON.stringify(layout));
-  const fields = await narrow.$$eval("#inspector input:not([type=checkbox]),#inspector select", inputs => inputs.map(i => ({ width: i.getBoundingClientRect().width, right: i.getBoundingClientRect().right })));
+  const fields = await narrow.$$eval("#inspector input:not([type=checkbox]),#inspector select", inputs => inputs.filter(i => i.checkVisibility()).map(i => ({ width: i.getBoundingClientRect().width, right: i.getBoundingClientRect().right })));
   assert(fields.length > 10 && fields.every(f => f.width >= 45 && f.right <= 391), JSON.stringify(fields));
   await narrow.click("#emitter-panel .panel-close"); await narrow.$eval("#panel-menu-list", e => e.closest("details").open = true); await narrow.click('#panel-menu-list input[data-panel="emitter-panel"]'); assert.equal(await narrow.$eval("#emitter-panel", e => e.hidden), false);
   await narrow.screenshot({ path: path.join(output, "vfx-composition-narrow.png") }); await narrow.close();

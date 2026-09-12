@@ -1,4 +1,6 @@
 import { z } from "zod";
+// @ts-expect-error shared browser advisory module
+import { animationQuality } from '../viewer/animation-quality.js';
 import { validateAnimation, exportAnimationProject } from "./animation-project.js";
 import type { AnimationProject } from "../viewer/animation-project.js";
 // The browser imports this exact module. Keep anatomy, bind pivots, easing, and sampling in one place.
@@ -79,7 +81,7 @@ export const animationRequestSchema = z.object({ action: z.enum(["validate", "ex
 export function handleAnimationRequest(input: unknown) {
   const request = animationRequestSchema.parse(input);
   const document = validateAnimation(request.document);
-  return request.action === "validate" ? { ok: true, document } : { ok: true, document, ...animationOperations(document, request.parent) };
+  return request.action === "validate" ? { ok: true, document, quality:animationQuality(document) } : { ok: true, document, ...animationOperations(document, request.parent) };
 }
 
 /** Parent integration: POST /animation/action with this JSON body and return the result as JSON. */

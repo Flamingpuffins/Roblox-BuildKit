@@ -7,9 +7,19 @@ import puppeteer from "puppeteer";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "viewer");
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
 let insertPayload;
-let savedDocument = null, exportPayload;
+let savedDocument = null, exportPayload, libraryEntries = [];
+const avatarPresets = [{id:'blue', name:'Blue scout', outfit:{rigType:'R6', assets:[], bodyColors:{head:'ffcc99', torso:'2266cc', leftArm:'ffcc99', rightArm:'ffcc99', leftLeg:'333333', rightLeg:'333333'}}}, {id:'red', name:'Red scout', outfit:{rigType:'R15', assets:[], bodyColors:{head:'ffcc99', torso:'cc3322'}}}];
 const server = createServer(async (request, response) => {
   const requested = decodeURIComponent((request.url || "/animation.html").split("?", 1)[0]).replace(/^[/\\]+/, "");
+  if (requested === 'avatar/library') { response.writeHead(200, {'content-type':'application/json'}); response.end(JSON.stringify({outfits:avatarPresets})); return; }
+  if (requested === 'library') { response.writeHead(200, {'content-type':'application/json'}); response.end(JSON.stringify({presets:[], sources:[]})); return; }
+  if (requested === 'animation/library') {
+    if (request.method === 'POST') {
+      let body = ''; for await (const chunk of request) body += chunk;
+      libraryEntries.push({id:'test-animation', ...JSON.parse(body)});
+    }
+    response.writeHead(200, {'content-type':'application/json'}); response.end(JSON.stringify({ok:true, entries:libraryEntries})); return;
+  }
   if (requested.startsWith("avatar/") && request.method === "GET") {
     try {
       const upstream = await fetch(new URL(request.url, process.env.BUILDKIT_VIEWER_URL || "http://127.0.0.1:8642"));
@@ -48,16 +58,17 @@ async function assertLayout(page, width, height, label) {
       const box = element.getBoundingClientRect();
       return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
     };
-    const panels = [...document.querySelectorAll(".panel")].map((element) => {
+    const panels = [...document.querySelectorAll(".panel")].filter(element => !element.hidden).map((element) => {
       const box = element.getBoundingClientRect();
       return { id: element.id, left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
     });
-    const controls = [...document.querySelectorAll("#authoring button, #authoring input, #authoring select, #authoring fieldset, #timeline input, #timeline button")].map((element) => {
+    const controls = [...document.querySelectorAll("#authoring button, #authoring input, #authoring select, #authoring fieldset, #timeline input, #timeline button")].filter(element => element.checkVisibility()).map((element) => {
       const box = element.getBoundingClientRect();
       return { id: element.id || element.textContent?.trim().slice(0, 24), left: box.left, top: box.top, right: box.right, bottom: box.bottom };
     });
     const overlaps = panels.some((left, index) => panels.slice(index + 1).some((right) => left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top));
-    return { panels, controls, overlaps, scrollX, scrollY, body: { scrollWidth: document.body.scrollWidth, scrollHeight: document.body.scrollHeight }, viewport: rect("#viewport"), toolbar: rect("#toolbar"), lane: rect(".track-lane") };
+    const dockOverlap = [...document.querySelectorAll('.dock-stack')].filter(element => !element.hidden).some(element => element.getBoundingClientRect().top < document.querySelector('#toolbar').getBoundingClientRect().bottom);
+    return { panels, controls, overlaps:overlaps || dockOverlap, scrollX, scrollY, body: { scrollWidth: document.body.scrollWidth, scrollHeight: document.body.scrollHeight }, viewport: rect("#viewport"), toolbar: rect("#toolbar"), lane: rect(".track-lane") };
   });
   const outside = [...layout.panels.filter((box) => box.left < -1 || box.right > width + 1 || box.top < -1 || box.bottom > height + 1), ...layout.controls.filter((box) => box.left < -1 || box.right > width + 1)];
   if (layout.overlaps || outside.length || layout.body.scrollWidth > width || layout.body.scrollHeight > height || layout.scrollX !== 0 || layout.scrollY !== 0 || layout.lane.width < 100 || (width <= 760 && layout.panels.some(panel => panel.width < width - 5))) {
@@ -107,16 +118,19 @@ try {
   const background = await page.$eval('#viewport canvas', node => { const box = node.getBoundingClientRect(); return { x: box.left + 12, y: box.top + 12 }; });
   await page.mouse.click(background.x, background.y);
   if (!await page.evaluate(() => document.getElementById('selected-joint').textContent === 'No track selected' && document.getElementById('add-keyframe').disabled && !document.querySelector('.track-row.selected') && !document.querySelector('.joint-label:not([hidden])'))) throw Error('Background did not clear selection');
-  await page.$eval('#joint-list', node => [...node.children].find(button => button.textContent === 'RightUpperArm').click());
+  await page.click('#animation-explorer button[data-joint="RightUpperArm"]');
   await page.mouse.move(background.x, background.y); await page.mouse.down(); await page.mouse.move(background.x + 30, background.y + 15, {steps:4}); await page.mouse.up();
   if (await page.$eval('#selected-joint', node => node.textContent === 'No track selected')) throw Error('Camera drag cleared selection');
   await page.click('#stop');
   await page.screenshot({ path: path.join(outputDir, "animation-authoring-initial-desktop.png") });
   const initial = await page.evaluate(() => ({ joints: document.querySelectorAll(".joint-label").length, frames: __buildkitAnimation.getDocument().actors[0].tracks.RightUpperArm.length, rotation: __buildkitAnimation.getJointRotation("RightUpperArm"), upper: __buildkitAnimation.getJointWorldPosition("RightUpperArm"), lower: __buildkitAnimation.getJointWorldPosition("RightLowerArm") }));
   if (initial.joints !== 16 || initial.frames !== 3 || !Array.isArray(initial.rotation) || initial.upper[1] === initial.lower[1]) throw new Error(`initial rig/bind check failed: ${JSON.stringify(initial)}`);
-  await page.click("#joint-list button:nth-child(8)");
+  await page.click('#animation-explorer button[data-joint="RightUpperArm"]');
   await page.$eval("#playhead", (input) => { input.value = "0.4"; input.dispatchEvent(new Event("input", { bubbles: true })); });
-  await page.$eval("#roll", (input) => { input.value = "30"; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  if (await page.$('#pitch,#yaw,#roll,#joint-list')) throw Error('Legacy joint pose controls must be removed');
+  await page.click('#selected-joint'); await page.keyboard.press('r');
+  // Drive the renderer's joint-edit path rather than a removed numeric slider.
+  await page.evaluate(() => { const transform = __buildkitAnimation.getTransform(); transform.dragging = true; transform.object.rotateZ(Math.PI / 6); transform.dispatchEvent({type:'objectChange'}); transform.dragging = false; });
   await page.click("#add-keyframe");
   const added = await page.evaluate(() => __buildkitAnimation.getDocument().actors[0].tracks.RightUpperArm.length);
   if (added !== 4) throw new Error(`add keyframe check failed: ${added}`);
@@ -149,6 +163,7 @@ try {
   const multi = await page.evaluate(() => ({ actors: __buildkitAnimation.getDocument().actors.length, rows: document.querySelectorAll(".track-row").length, first: JSON.stringify(__buildkitAnimation.getDocument().actors[0].tracks) }));
   if (multi.actors !== 2 || multi.rows !== 33 || multi.first !== originalTracks) throw new Error(`multi-avatar failed: ${JSON.stringify(multi)}`);
   // Capture the real camera next to an avatar, including a rolled orientation.
+  await page.$eval('#camera-mode', node => node.closest('details').open = true);
   await page.select("#camera-mode", "free");
   const captured = await page.evaluate(() => { const { camera } = __buildkitAnimation.getViewport(); camera.position.set(3.2, 4.4, -1.1); camera.rotation.set(.15, .5, .1); camera.fov = 52; camera.updateProjectionMatrix(); document.getElementById("capture-camera").click(); return { position: camera.position.toArray(), quaternion: camera.quaternion.toArray(), fov: camera.fov }; });
   const firstCamera = await page.evaluate(() => __buildkitAnimation.getDocument().camera.keyframes[0]);
@@ -182,6 +197,41 @@ try {
   for (const name of ["position", "quaternion"]) if (playbackCamera.actual[name].some((value, i) => Math.abs(value - playbackCamera.expected[name][i]) > 1e-6)) throw new Error(`Play did not use keyed camera ${name}`);
   if (Math.abs(playbackCamera.actual.fov - playbackCamera.expected.fov) > 1e-6 || playbackCamera.restored.some(value => value !== 99)) throw new Error("Camera FOV/playback restore failed");
   await page.$eval("#save", button => button.click());
+  await page.$eval('#animation-library-save', button => button.click());
+  await page.waitForSelector('#animation-library-list .bk-library-card');
+  const libraryDocument = await page.evaluate(() => __buildkitAnimation.getDocument());
+  await page.$eval('#name', input => { input.value = 'History regression'; input.dispatchEvent(new Event('change')); });
+  await page.$eval('#animation-library-list button', button => button.click());
+  if (JSON.stringify(await page.evaluate(() => __buildkitAnimation.getDocument())) !== JSON.stringify(libraryDocument)) throw Error('Library did not restore the complete animation');
+  await page.$eval('#undo', button => button.click());
+  if (await page.evaluate(() => __buildkitAnimation.getDocument().name) !== 'History regression') throw Error('Library load lost the prior history state');
+  await page.$eval('#animation-history-list button[aria-current] + button', button => button.click());
+  if (JSON.stringify(await page.evaluate(() => __buildkitAnimation.getDocument())) !== JSON.stringify(libraryDocument)) throw Error('History panel did not restore the selected state');
+  await page.$$eval('.dock-tab', tabs => tabs.find(tab => tab.textContent === 'Animator history').click());
+  await page.screenshot({path:path.join(outputDir, 'animation-history-desktop.png')});
+  await page.$$eval('.dock-tab', tabs => tabs.find(tab => tab.textContent === 'Animator library').click());
+  await page.waitForSelector('[data-avatar-preset="blue"]');
+  await page.click('[data-avatar-preset="blue"]');
+  if (!await page.$eval('#avatar-replace', button => button.disabled)) throw Error('Replacement must require an explicit target');
+  const beforeReplacement = await page.evaluate(() => __buildkitAnimation.getDocument());
+  await page.select('#avatar-replace-target', beforeReplacement.actors[1].id);
+  await page.type('#avatar-library-search', 'Blue');
+  if (await page.$$eval('[data-avatar-preset]', cards => cards.length) !== 1) throw Error('Avatar search did not filter the cards');
+  if (JSON.stringify(await page.evaluate(() => __buildkitAnimation.getDocument())) !== JSON.stringify(beforeReplacement)) throw Error('Selecting/searching a card changed the animation');
+  await page.waitForFunction(() => document.querySelector('[data-avatar-preset="blue"] img')?.naturalWidth === 160, {timeout:120000});
+  await page.click('#avatar-replace');
+  await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Replaced '), {timeout:120000});
+  const replaced = await page.evaluate(() => __buildkitAnimation.getDocument());
+  if (JSON.stringify(replaced.actors[0]) !== JSON.stringify(beforeReplacement.actors[0])) throw Error('Replaced the wrong avatar');
+  if (replaced.actors[1].outfit.bodyColors.torso !== '2266cc' || replaced.actors[1].outfit.rigType !== beforeReplacement.actors[1].rig) throw Error('Replacement failed or changed the target rig');
+  const {outfit: ignoredBefore, ...originalActor} = beforeReplacement.actors[1], {outfit: ignoredAfter, ...replacementActor} = replaced.actors[1];
+  if (JSON.stringify(originalActor) !== JSON.stringify(replacementActor)) throw Error('Replacement changed tracks, placement or metadata');
+  await page.screenshot({path:path.join(outputDir, 'animation-avatar-picker-desktop.png')});
+  await page.$eval('#undo', button => button.click());
+  if (JSON.stringify(await page.evaluate(() => __buildkitAnimation.getDocument())) !== JSON.stringify(beforeReplacement)) throw Error('Replacement undo failed');
+  await page.screenshot({path:path.join(outputDir, 'animation-library-desktop.png')});
+  await page.$$eval('.dock-tab', tabs => { tabs.find(tab => tab.textContent === 'Explorer').click(); tabs.find(tab => tab.textContent.startsWith('Timeline')).click(); });
+  await page.$eval("#save", button => button.click());
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Saved project:"));
   await page.$eval("#export", button => button.click());
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Roblox assets exported:"));
@@ -205,6 +255,17 @@ try {
   await narrow.$eval("#authoring .panel-body", (element) => { element.scrollTop = element.scrollHeight; });
   const narrowFinalLayout = await assertLayout(narrow, 390, 700, "narrow final");
   await narrow.screenshot({ path: path.join(outputDir, "animation-authoring-final-narrow.png") });
+  await narrow.$$eval('.dock-tab', tabs => tabs.find(tab => tab.textContent === 'Animator library').click());
+  await narrow.type('#avatar-library-search', 'Blue');
+  await narrow.click('[data-avatar-preset="blue"]');
+  await narrow.waitForFunction(() => document.querySelector('[data-avatar-preset="blue"] img')?.naturalWidth === 160, {timeout:120000});
+  await narrow.$eval('#avatar-replace', button => button.scrollIntoView({block:'nearest'}));
+  const pickerBounds = await narrow.$$eval('#animation-avatar-library-cards, #avatar-replace, #avatar-library-search', nodes => nodes.map(node => {
+    const box = node.getBoundingClientRect(), parent = node.closest('.panel-section-body').getBoundingClientRect();
+    return {left:box.left, right:box.right, parentLeft:parent.left, parentRight:parent.right};
+  }));
+  if (pickerBounds.some(box => box.left < box.parentLeft - 1 || box.right > box.parentRight + 1 || box.right > 390)) throw Error('Avatar picker escaped its narrow panel');
+  await narrow.screenshot({path:path.join(outputDir, 'animation-avatar-picker-narrow.png')});
   await narrow.close();
   if (errors.length) throw new Error(`Browser errors: ${errors.join("; ")}`);
   console.log(JSON.stringify({ initial, added, removedAdded, playing, layouts: { desktopInitialLayout, desktopFinalLayout, narrowLayout, narrowFinalLayout }, screenshots: ["animation-authoring-initial-desktop.png", "animation-authoring-final-desktop.png", "animation-authoring-initial-narrow.png", "animation-authoring-final-narrow.png"] }));

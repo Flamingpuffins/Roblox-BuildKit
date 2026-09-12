@@ -61,8 +61,8 @@ Read only the references relevant to the work:
   use scoped QA to check the changed assembly before multiplying it. Fix the
   canonical part/module and cross-module joins instead of patching every clone.
 - For existing Stage state, read its session, revision, instance epoch, and stable
-  IDs before patching. Generator edits and manual edits can change ownership;
-  follow the Stage editing reference before mixing them.
+  IDs before patching. Placed generator/library objects are independent editable
+  snapshots; generator edits affect future copies, not existing scene objects.
 - Build in useful increments: shell/openings/circulation, then functional
   assemblies, detail, and dressing as the brief requires. Evaluate silhouette,
   support contacts, intentional clearance, and player-height sightlines. If a

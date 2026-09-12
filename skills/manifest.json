@@ -3,7 +3,8 @@
   "skills": {
     "buildkit": [],
     "buildkit-character-animation": [],
-    "buildkit-director": [],
+    "buildkit-animation-craft": ["buildkit-character-animation", "buildkit-vfx"],
+    "buildkit-director": ["buildkit-vfx"],
     "buildkit-gameplay": [],
     "buildkit-mirror": [],
     "buildkit-react": [],

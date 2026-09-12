@@ -419,7 +419,7 @@ async function openHud(options: HudOptions = { mode: "connections" }) {
   page.on("request", (request) => void (async () => {
     const url = new URL(request.url());
     if (url.hostname !== "ui.test") return request.abort();
-    if (["/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) return request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
+    if (["/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) return request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
     if (url.pathname === "/ui.html") return request.respond({ status: 200, contentType: "text/html", body: html });
     if (url.pathname === "/ui.css") return request.respond({ status: 200, contentType: "text/css", body: css });
     if (url.pathname === "/panel-layout.css") return request.respond({ status: 200, contentType: "text/css", body: panelLayoutCss });
@@ -462,6 +462,11 @@ async function openHud(options: HudOptions = { mode: "connections" }) {
       const item = runtime.items.find((entry) => entry.id === payload.id && entry.bucket === payload.bucket);
       if (item) item.category = payload.category;
       return request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, categories: runtime.categories }) });
+    }
+    if (action === 'deleteLibrary') {
+      if (Number(payload.expectedRevision) !== runtime.revision) return request.respond({status:409, contentType:'application/json', body:JSON.stringify({ok:false,error:'UI changed'})});
+      runtime.items = runtime.items.filter(entry => entry.id !== payload.id || entry.bucket !== payload.bucket);
+      return request.respond({status:200, contentType:'application/json', body:JSON.stringify({ok:true})});
     }
     if (action === "load") {
       return request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, snapshot: snapshot(runtime), result: { id: payload.id, bucket: payload.bucket } }) });
@@ -2006,6 +2011,7 @@ describe("HUD Workbench real-browser checks", () => {
     const combined=importLibraryHud(hudDocument as any,deep).document;
     const {page,runtime,pageErrors}=await openHud({mode:"positioning",width:1400,height:900,document:combined});
     try {
+      await page.select('#positioning-explorer-mode', 'layers');
       const before=clone(runtime.document), revision=runtime.revision;
       expect(await page.$$eval('#positioning-layer option',rows=>rows.map(row=>row.value))).toEqual(['1','2','3']);
       expect(await page.$$eval('.positioning-ui-group > summary',rows=>rows.map(row=>row.textContent))).toEqual(['HUD','Deep UI']);
@@ -2115,6 +2121,7 @@ describe("HUD Workbench real-browser checks", () => {
 
       const requestsBeforeOverlay = runtime.requests.length;
       const ignoreInsetBefore = runtime.document.root.ignoreInset;
+      await page.click('#positioning-view details.panel-section > summary');
       await page.click("#positioning-overlay-chat");
       expect(runtime.requests).toHaveLength(requestsBeforeOverlay);
       expect(runtime.document.root.ignoreInset).toBe(ignoreInsetBefore);
@@ -2739,12 +2746,14 @@ describe("HUD Workbench real-browser checks", () => {
       expect(await page.$eval("#save-category", (element) => (element as HTMLSelectElement).value)).toBe("Combat");
       expect(await page.$$eval("#library-select option", (options) => options.map((option) => ({ value: (option as HTMLOptionElement).value, text: option.textContent })))).toEqual([{ value: "", text: "No documents in this view" }]);
       await page.click('[data-library-bucket="ai"]');
+      expect(await page.$eval("#library-category-filter", element => (element as HTMLSelectElement).value)).toBe("\u0000all");
       await page.waitForFunction(() => document.querySelectorAll("#library-select option").length === 1);
       expect(await page.$$eval("#library-select option", (options) => options.map((option) => ({ value: (option as HTMLOptionElement).value, text: option.textContent })))).toEqual([{ value: "ai:shop", text: "AI Shop" }]);
       expect(await page.$$eval("#save-category option", (options) => options.map((option) => ({ value: (option as HTMLOptionElement).value, text: option.textContent }))).then((options) => options)).toContainEqual({ value: "", text: "Uncategorized" });
       await page.select("#library-select", "ai:shop");
-      const actionRects=await page.$$eval('.library-item[data-library-id="shop"] button',buttons=>buttons.map(button=>{const r=button.getBoundingClientRect();return {top:r.top,bottom:r.bottom};}));
-      expect(actionRects).toHaveLength(3);actionRects.slice(1).forEach((rect,index)=>expect(rect.top).toBeGreaterThanOrEqual(actionRects[index].bottom));
+      const actionRects=await page.$$eval('.library-item[data-library-id="shop"] button',buttons=>buttons.map(button=>{const r=button.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right};}));
+      expect(actionRects).toHaveLength(4);
+      actionRects.forEach((rect,index)=>actionRects.slice(index+1).forEach(other=>expect(rect.right<=other.left || other.right<=rect.left || rect.bottom<=other.top || other.bottom<=rect.top).toBe(true)));
       await page.click('.library-item[data-library-id="shop"] button');
       try { await page.waitForFunction(() => document.getElementById("status-message")?.textContent === "Document loaded"); }
       catch(error) { console.log('Library load diagnostic',runtime.requests.slice(-5),await page.evaluate(()=>({status:document.getElementById('status-message')?.textContent,buttons:[...document.querySelectorAll('.library-item button')].map(el=>({text:el.textContent,rect:JSON.stringify(el.getBoundingClientRect())}))})));throw error; }
@@ -2761,6 +2770,15 @@ describe("HUD Workbench real-browser checks", () => {
       await page.click("#move-category-button");
       await page.waitForFunction(() => document.getElementById("status-message")?.textContent === "Library refreshed");
       expect(runtime.requests.findLast((request) => request.action === "setCategory")?.payload).toMatchObject({ id: "shop", bucket: "ai", category: "Combat" });
+      const openDocument = clone(runtime.document), beforeDelete = runtime.revision;
+      page.once('dialog', dialog => void dialog.dismiss());
+      await page.click('[data-library-delete="shop"]');
+      expect(runtime.requests.some(request => request.action === 'deleteLibrary')).toBe(false);
+      page.once('dialog', dialog => void dialog.accept());
+      await page.click('[data-library-delete="shop"]');
+      await page.waitForFunction(() => !document.querySelector('[data-library-delete="shop"]'));
+      expect(runtime.requests.findLast(request => request.action === 'deleteLibrary')?.payload).toMatchObject({id:'shop', bucket:'ai', expectedRevision:beforeDelete});
+      expect(runtime.document).toEqual(openDocument);
       expect(pageErrors).toEqual([]);
     } finally { await page.close(); }
   });

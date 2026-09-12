@@ -246,7 +246,7 @@ describe("endpoint guards", () => {
   it("rejects browser-origin requests to the plugin endpoints", async () => {
     const port = await freePort();
     await startBridge(port);
-    for (const [method, path] of [["GET", "/poll?place=P"], ["POST", "/result"], ["POST", "/mirror"], ["POST", "/submit"]] as const) {
+    for (const [method, path] of [["GET", "/poll?place=P"], ["POST", "/result"], ["POST", "/mirror"], ["POST", "/photobooth"], ["POST", "/submit"]] as const) {
       const withOrigin = await req(port, method, path, {}, { Origin: "https://evil.example" });
       expect(withOrigin.status, `${method} ${path} with Origin`).toBe(403);
       const withFetchSite = await req(port, method, path, {}, { "Sec-Fetch-Site": "cross-site" });
@@ -278,6 +278,7 @@ describe("endpoint guards", () => {
       ["GET", "/poll?place=P"],
       ["POST", "/result"],
       ["POST", "/mirror"],
+      ["POST", "/photobooth"],
       ["POST", "/submit"],
       ["POST", "/config"],
       ["GET", "/places"],
@@ -319,6 +320,16 @@ describe("endpoint guards", () => {
     await startBridge(port);
     const res = await req(port, "POST", "/mirror", { place: "TestPlace", dump: {} }, { "Content-Type": "application/json" });
     expect(res.status).toBe(400);
+  });
+
+  it('routes Photobooth copies independently without replacing Mirror', async () => {
+    const port = await freePort(), bridge = await startBridge(port);
+    const photos: unknown[] = [], mirrors: unknown[] = [];
+    bridge.setMirrorHandler((_place, dump) => { mirrors.push(dump); });
+    bridge.setPhotoboothHandler((_place, dump) => { photos.push(dump); });
+    const dump = { parts: [], models: [{ id: 'one', name: 'One', parts: [] }] };
+    expect((await req(port, 'POST', '/photobooth', { place: 'Test', dump }, { 'Content-Type': 'application/json' })).status).toBe(200);
+    expect(photos).toEqual([dump]); expect(mirrors).toEqual([]);
   });
 
   it("serves a poll with X-BuildKit-Auth: ok when the token is validated", async () => {

@@ -260,7 +260,7 @@ let connectionBaseRevision = null;
 let connectionLink = null;
 let connectionWiresFrame = 0;
 let interactionWiresFrame = 0;
-const sharedLibrary = createUiLibrary(document.getElementById("shared-ui-library"), { loadLibraryItem, renderReusableImages, previewHud: previewLibraryHud, addHud: addLibraryHud });
+const sharedLibrary = createUiLibrary(document.getElementById("shared-ui-library"), { loadLibraryItem, deleteLibraryItem, renderReusableImages, previewHud: previewLibraryHud, addHud: addLibraryHud });
 let reusableImages = [];
 let panelLayoutController = null;
 let editorSelectionOutline = null;
@@ -1494,6 +1494,13 @@ function readStateDraft() {
 
 function previewLibraryHud(item, button) { return loadLibraryItem(item, button, true); }
 
+async function deleteLibraryItem(item, button) {
+  try {
+    await runAction("deleteLibrary", { id: item.id, bucket: item.bucket }, { button, success: "Library item deleted; saved bundle moved to local trash" });
+    await runAction("list", {}, { success: "Library refreshed" });
+  } catch { /* runAction reports errors without changing the open document. */ }
+}
+
 async function addLibraryHud(item, button) {
   if(guardInspectorEdit("adding a library HUD")||hasLocalEdits("Apply or discard edits before adding a HUD"))return;
   try {
@@ -1615,6 +1622,12 @@ function renderReusableImages() {
     useButton.textContent = "Use";
     useButton.onclick = () => void reuseLibraryImage(image.id, useButton);
     actions.append(previewButton, useButton);
+    const remove = document.createElement('button'); remove.textContent = 'Delete';
+    remove.onclick = async () => {
+      if (!confirm(`Delete "${image.name}" from the reusable image library? Saved-document references are protected; open documents and Roblox assets remain unchanged.`)) return;
+      try { await runAction('deleteImage', {id:image.id}, {button:remove,success:'Library image deleted'}); await refreshReusableImages(); } catch { /* runAction reports errors */ }
+    };
+    actions.append(remove);
     card.append(preview, meta, actions);
     ui.reusableImageList.append(card);
   }
@@ -2862,6 +2875,7 @@ function renderPositioningExplorer(documentValue) {
   }
 }
 
+const collapsedExplorerNodes = new Set();
 function renderExplorer(documentValue) {
   if (!ui.explorerTree) return;
   const layered=!CONNECTIONS_MODE&&!CAPTURE_MODE;
@@ -2927,11 +2941,22 @@ function renderExplorer(documentValue) {
     rename.title = `Rename ${nodeLabel(node)}`;
     rename.setAttribute("aria-label", rename.title);
     rename.onclick = (event) => { event.preventDefault(); event.stopPropagation(); startExplorerNameEdit(node.id); };
+    const expandable = Boolean(node.children?.length || wiresBySource.get(node.id)?.length);
+    if (expandable) {
+      const toggle = document.createElement('button'); toggle.className = 'explorer-collapse'; toggle.type = 'button';
+      toggle.dataset.collapseNode = node.id;
+      const collapsed = collapsedExplorerNodes.has(node.id);
+      toggle.textContent = collapsed ? '▸' : '▾'; toggle.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${nodeLabel(node)}`);
+      toggle.setAttribute('aria-expanded', String(!collapsed)); item.setAttribute('aria-expanded', String(!collapsed));
+      toggle.onclick = () => { if (collapsed) collapsedExplorerNodes.delete(node.id); else collapsedExplorerNodes.add(node.id); renderExplorer(documentValue); ui.explorerTree.querySelector(`[data-collapse-node="${CSS.escape(node.id)}"]`)?.focus(); };
+      row.append(toggle);
+    }
     row.append(button, visibility, rename);
     item.append(row);
     if (node.children?.length) {
       const children = document.createElement("div");
       children.className = "explorer-children";
+      children.hidden = collapsedExplorerNodes.has(node.id);
       for (const child of node.children) children.append(build(child, level + 1));
       item.append(children);
     }
@@ -2939,6 +2964,7 @@ function renderExplorer(documentValue) {
     if (wires?.length) {
       const wireList = document.createElement("div");
       wireList.className = "explorer-wires";
+      wireList.hidden = collapsedExplorerNodes.has(node.id);
       for (const entry of wires) wireList.append(buildExplorerWireRow(documentValue, entry));
       item.append(wireList);
     }

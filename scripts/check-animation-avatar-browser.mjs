@@ -58,10 +58,26 @@ async function runViewport(width, height, label) {
     if (visualDifference < 0.01) throw new Error(`${label}: dressed avatar pixels did not change (${visualDifference})`);
     const screenshot = path.join(outputDir, `animation-dressed-avatar-proof-${label}.png`);
     await page.screenshot({ path: screenshot });
+    await page.evaluate(() => { [...document.querySelectorAll('.dock-tab')].find(tab => tab.textContent === 'Authoring')?.click(); document.getElementById('rig').closest('details').open = true; });
     await page.select("#rig", "R6");
     await page.waitForFunction(() => globalThis.__buildkitAnimation.getAvatarPreview().ready, { timeout: 120_000 });
     const r6 = await page.evaluate(() => ({ rig: __buildkitAnimation.getDocument().actors[0].rig, joints: __buildkitAnimation.getModel().joints.length, error: __buildkitAnimation.getAvatarPreview().error }));
     if (r6.rig !== "R6" || r6.joints !== 6 || r6.error) throw new Error(`${label}: R6 migration failed: ${JSON.stringify(r6)}`);
+    const converted = await page.evaluate(() => __buildkitAnimation.getDocument());
+    if (!converted.actors[0].tracks['Right Arm']?.length) throw Error('R6 conversion cleared the animation');
+    await page.select('#rig','R15');
+    await page.waitForFunction(() => __buildkitAnimation.getAvatarPreview().ready && __buildkitAnimation.getDocument().actors[0].rig === 'R15', {timeout:120000});
+    await page.evaluate(() => [...document.querySelectorAll('.dock-tab')].find(tab => tab.textContent === 'Explorer')?.click());
+    await page.click('[data-select-avatar]');
+    const highlighted = await page.evaluate(() => {
+      const {scene} = __buildkitAnimation.getViewport();
+      return {count:scene.children.filter(mesh => mesh.material?.opacity === .24 && mesh.visible).length,
+        selected:document.querySelector('[data-select-avatar]').getAttribute('aria-pressed'),
+        cards:document.querySelectorAll('#animation-explorer .panel-section').length,
+        keys:__buildkitAnimation.getDocument().actors[0].tracks.RightUpperArm.length};
+    });
+    if (highlighted.count < 6 || highlighted.selected !== 'true' || highlighted.cards || !highlighted.keys) throw Error('Whole-avatar highlight / flat explorer / R15 roundtrip failed: '+JSON.stringify(highlighted));
+    await page.screenshot({path:path.join(outputDir, 'animation-whole-avatar-'+label+'.png')});
     return { label, width, height, before, after, visualDifference, screenshot, r6 };
   } finally {
     await page.close();

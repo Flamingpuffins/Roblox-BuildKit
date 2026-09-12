@@ -9,10 +9,8 @@
     "roblox-buildkit-mcp": "dist/index.js"
   },
   "scripts": {
-    "build": "node scripts/check-skills.mjs && tsc && node scripts/gen-rbxmx.mjs && node scripts/check-plugin.mjs && node scripts/postbuild.mjs",
+    "build": "node scripts/check-skills.mjs && tsc && node scripts/gen-rbxmx.mjs --no-install && node scripts/check-plugin.mjs && node scripts/postbuild.mjs",
     "setup": "node scripts/setup-mcp.mjs",
-    "setup:codex": "node scripts/setup-mcp.mjs --client codex",
-    "setup:claude": "node scripts/setup-mcp.mjs --client claude",
     "skills:check": "node scripts/check-skills.mjs",
     "prepack": "node scripts/check-skills.mjs",
     "start": "node dist/index.js",

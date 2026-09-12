@@ -13,6 +13,15 @@ import { WORKBENCH_TOOLS, WORKBENCH_SKILLS, guidanceForTools } from "../src/work
 
 const root = fileURLToPath(new URL("../skills/", import.meta.url));
 
+it("documents existing npm commands and every packaged skill in the README", () => {
+  const readme = readFileSync(path.join(root, '..', 'README.md'), 'utf8');
+  const scripts = JSON.parse(readFileSync(path.join(root, '..', 'package.json'), 'utf8')).scripts;
+  for (const document of [readme, readFileSync(path.join(root, 'README.md'), 'utf8')]) {
+    for (const [, command] of document.matchAll(/npm run ([a-z][a-z0-9:-]*)/g)) expect(scripts, command).toHaveProperty(command);
+  }
+  for (const skill of Object.keys(JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8')).skills)) expect(readme).toContain(skill);
+});
+
 it("resolves every Workbench skill route to packaged guidance", async () => {
   for (const page of WORKBENCH_TOOLS) {
     expect(WORKBENCH_SKILLS[page.page]?.length, page.page).toBeGreaterThan(0);

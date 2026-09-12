@@ -196,22 +196,21 @@
             <option value="dance1">Dance 1</option><option value="dance2">Dance 2</option><option value="dance3">Dance 3</option>
           </select>
         </div>
-        <p class="note">Animations loop. Drag to orbit; WASD moves the camera, Q and E drop and lift it.</p>
+<p class="note">Animations loop. Drag to orbit; WASD moves the camera, Q and E drop and lift it. Hold Shift to move faster.</p>
       </fieldset>
-      <fieldset id="scales">
+      <details class="panel-section"><summary>Body proportions</summary><div class="panel-section-body"><fieldset id="scales">
         <legend>Body</legend>
-      </fieldset>
+      </fieldset></div></details>
       <fieldset>
         <legend>Skin tone</legend>
         <div class="row"><input id="skin" type="color" value="#c08e6c" aria-label="Skin tone for the whole body"><button id="skin-all">Apply to all</button></div>
-        <div id="body-colors"></div>
+        <details class="panel-section"><summary>Individual body colors</summary><div class="panel-section-body"><div id="body-colors"></div></div></details>
       </fieldset>
-      <fieldset>
-        <legend>Visibility</legend>
+      <details class="panel-section"><summary>Visibility</summary><div class="panel-section-body">
         <label class="check-row"><input id="hide-head" type="checkbox"> Hide head</label>
         <label class="check-row"><input id="hide-face" type="checkbox"> Hide face texture</label>
         <p class="note">These flags affect the preview and the next Studio insertion.</p>
-      </fieldset>
+      </div></details>
     </div>
   </aside>
 

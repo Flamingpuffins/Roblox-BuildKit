@@ -21,7 +21,8 @@ and UI workflows. Additional focused skills:
 | `buildkit-mirror` | Existing-place spatial inspection, fresh Mirror images, hierarchy, coverage, and fidelity limits |
 | `buildkit-tooling` | Portable checkout setup, source-of-truth and script-sync workflows, React-Lua integration |
 | `buildkit-character-animation` | Avatar outfits, R6/R15 joint animation documents, export and scoped rig/sequence insertion |
-| `buildkit-director` | Cast, poses, props, lighting, composition, saved thumbnail/portrait captures |
+| `buildkit-animation-craft` | Fluid motion, ranked pose advisories, rig-aware bending and VFX staging |
+| `buildkit-director` | Character staging, pose/contact, backgrounds and clean composition references for thumbnails or AI image generation |
 | `buildkit-vfx` | ParticleEmitter/Beam/Trail curves, reusable presets, export and runtime integration |
 | `buildkit-react` | Workspace stories, generated HUD stories, linked React library items, preview limitations |
 | `buildkit-testing` | Static input QA, bounded official-Studio playtests, Analytics telemetry, release evidence |
@@ -49,8 +50,9 @@ are BuildKit-specific and standalone; no external skill collection is required.
 |---|---|
 | Stage | `roblox-building` and its stable-ID Stage editing reference |
 | Mirror | `buildkit-mirror` |
-| Avatar / Animation | `buildkit-character-animation` |
+| Avatar / Animator | `buildkit-character-animation`; `buildkit-animation-craft` for motion quality |
 | Director | `buildkit-director` |
+| Photobooth / isolated model images | `buildkit-director` and its Photobooth reference |
 | VFX | `buildkit-vfx` |
 | Connections / Positioning | `roblox-gui` Workbench reference; `buildkit-ui-design` for composition |
 | React | `buildkit-react` |
@@ -75,7 +77,8 @@ For parallel map or prop work, use `roblox-build-subagents`. It defines the isol
 session, headless rendering, library handoff, and coordinator-only integration boundary.
 
 The server lazy-loads specialist tools. Use `rbx_list_tools({query:"..."})` to search the full
-catalog, then `rbx_enable_tools({names:["rbx_tool_name"]})` before calling a specialist tool.
+catalog, then enable an exact returned name (for example,
+`rbx_enable_tools({names:["rbx_stage_build"]})`) before calling that specialist tool.
 
 ## Install
 
@@ -96,29 +99,29 @@ the relevant skills installed in that agent's configured skills directory. MCP
 registration alone cannot inject instructions into an unrelated, disconnected
 file-authoring session. Rebuild and reconnect MCP to load the new tool/instructions.
 
-**1. Install the Studio plugin** — copy `plugin/BuildKitPlugin.rbxmx` into your local
-Roblox Studio **Plugins** folder (Studio → Plugins → Plugins Folder), then enable it.
-Keep Studio open for live-place readback. Mirror images do not need Studio in the
-foreground; Studio captures are for final appearance and runtime checks.
+Run `npm ci`, `npm run build`, then `npm run setup`. The client-neutral default
+installs all skills/companions into `~/.agents/skills`, installs the checked Studio
+plugin, and prints the server command/arguments as a standard MCP JSON configuration.
+Add it to your client's settings; generic setup does not modify unknown client configs.
+Use `--skills-dir <directory>` for the agent's actual or existing legacy location.
+Clients without local skills can read the same content through `rbx_guidance`.
 
-**2. Build and set up the agent** — run `npm ci`, `npm run build`, then
-`npm run setup:codex` for Codex or `npm run setup:claude` for Claude Code.
-`npm run setup` remains the Claude alias. Both explicit setup flows register MCP and
-install every skill folder, including licenses and references. Select a subset with
-`--skills buildkit,roblox-building`; the manifest automatically includes Mirror.
-The MCP server also exposes the same contents through `rbx_guidance` without local
-skill copies. Use `--no-skills` when only MCP registration is needed.
+Optional registration: `npm run setup -- --client codex` or `--client claude`.
+The selected CLI must be on PATH. Codex reuses existing BuildKit skill locations and
+preserves unrelated MCP settings; Claude uses its user scope and `~/.claude/skills`.
+Select a subset with `--skills buildkit,roblox-building`; required companions are included.
+Use `--plugin-dir <directory>` for Studio's **Plugins Folder**, or `--no-plugin` and
+`--no-skills` to skip those installation steps. Changed installed files are backed up.
+Setup neither starts Studio nor installs the separate official Studio MCP.
 
-**3. Update with the same setup command** — after rebuilding, rerun the command for
-your agent. It resolves this checkout's absolute `dist/index.js`, reuses a matching
-registration, and refreshes installed skill content. Codex updates preserve other MCP
-settings and keep a backup of changed configuration. New Codex installs use
-`~/.agents/skills`; existing BuildKit installs in `$CODEX_HOME/skills` (normally
-`~/.codex/skills`) are updated in place to avoid a second copy. Claude uses
-`~/.claude/skills`. Override with `--skills-dir <directory>` when needed. Existing
-changed skill folders are backed up beside that directory before replacement.
-Run `npm run setup:codex -- --print` (or `setup:claude -- --print`) to preview without
-changing files or invoking the agent CLI. Reconnect MCP and reload skills after setup.
+After rebuilding, repeat setup with the same flags. `npm run setup -- --print`
+previews without writes or client CLI calls. Reconnect MCP, reload skills, and restart
+Studio to load the installed plugin. The separate **Photobooth** button opens the
+selection-copy window; the main **BuildKit** button still toggles bridge polling.
+
+A development skill junction/symlink pointing to its exact packaged source folder
+is already current: setup and the installed check retain it without writing through
+it. Links to other locations and linked installation ancestors remain rejected.
 
 The server starts when the agent session starts and stops when it ends — it is not tied to
 Studio. The plugin long-polls it and auto-reconnects, so order of launch doesn't matter.
@@ -126,5 +129,7 @@ Studio. The plugin long-polls it and auto-reconnects, so order of launch doesn't
 ## Config / credentials
 
 Credentials are **never** committed. The Open Cloud key (for asset upload) lives only in
-your user-local `~/.buildkit/config.json` — set it via the plugin's **Settings** panel,
-which pushes values to the server over the bridge. `~/.buildkit/` is gitignored.
+your user-local `~/.buildkit/config.json` (or `BUILDKIT_CONFIG_DIR`) — set it via
+the BuildKit website's **Settings**, not a Studio plugin settings panel. Runtime
+data defaults to the checkout's ignored `.buildkit/`; 3D presets use `library/`.
+Worktrees do not automatically share those stores. Never include credentials in exports.

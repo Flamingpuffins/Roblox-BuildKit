@@ -8,7 +8,7 @@ it('confirms session deletion, preserves cancellation, retries errors and clears
   const browser = await puppeteer.launch({headless:true});
   try {
     const page = await browser.newPage(), errors: string[] = [], deleted: string[] = [];
-    let sessions = ['fixture-one', 'fixture-two'], fail = false;
+    let sessions = ['fixture-one', 'fixture-two'], fail = false, failId = '';
     page.on('pageerror', error => errors.push(String(error)));
     await page.setViewport({width:1280, height:800});
     await page.setRequestInterception(true);
@@ -22,9 +22,13 @@ it('confirms session deletion, preserves cancellation, retries errors and clears
         const id = decodeURIComponent(route.split('/').pop()!);
         if (request.method() === 'DELETE') {
           deleted.push(id);
-          if (fail) { await request.respond({status:500, contentType:'application/json', body:JSON.stringify({ok:false,error:'Fixture delete failure'})}); return; }
+          if (fail || failId === id) { await request.respond({status:500, contentType:'application/json', body:JSON.stringify({ok:false,error:'Fixture delete failure'})}); return; }
           sessions = sessions.filter(s => s !== id); body = {ok:true};
-        } else body = {sessionId:id, stats:{}, samples:1, events:0, eventCounts:{}, records:[]};
+        } else body = {sessionId:id, stats:{}, samples:2, events:1, eventCounts:{}, records:[
+          {kind:'perf', ts:'2026-09-09T12:00:00Z', stats:{FrameTime:.01, totalMemoryMb:100, DataReceiveKbps:12}, timings:{Inventory:2}},
+          {kind:'event', ts:'2026-09-09T12:00:01Z', name:'InventoryOpen'},
+          {kind:'perf', ts:'2026-09-09T12:00:03Z', stats:{FrameTime:.02, totalMemoryMb:120, DataReceiveKbps:24}, memoryCategories:{LuaHeap:4}},
+        ]};
       } else {
         try { await request.respond({status:200, contentType:route.endsWith('.js') ? 'text/javascript' : route.endsWith('.css') ? 'text/css' : 'text/html', body:readFileSync(new URL(`../viewer${route}`, import.meta.url))}); }
         catch { await request.respond({status:404, body:''}); }
@@ -34,6 +38,13 @@ it('confirms session deletion, preserves cancellation, retries errors and clears
     })().catch(error => errors.push(String(error))); });
     await page.goto('http://analytics.test/analytics.html');
     await page.waitForFunction(() => document.getElementById('status')?.textContent === 'Ready');
+    await page.select('#timeline-metric', 'DataReceiveKbps');
+    await page.$eval('#timeline-cursor', el => { (el as HTMLInputElement).value='1'; el.dispatchEvent(new Event('input')); });
+    expect(await page.$eval('#timeline-sample', el => el.textContent)).toContain('24.000 Kbps');
+    const evidence = await page.$eval('#timeline-evidence', el => JSON.parse(el.textContent!));
+    expect(evidence.memoryCategories).toEqual({LuaHeap:4});
+    expect(evidence.eventsSincePreviousSample[0].name).toBe('InventoryOpen');
+    expect(evidence.attribution).toContain('not proof of script causality');
     await page.click('[data-id="fixture-two"] .session-delete');
     expect(deleted).toEqual([]);
     expect(await page.$eval('#delete-session-name', n => n.textContent)).toBe('fixture-two');
@@ -63,6 +74,18 @@ it('confirms session deletion, preserves cancellation, retries errors and clears
     expect(await page.$eval('#session-label', n => n.textContent)).toBe('No session selected.');
     expect(await page.$eval('#cards', n => n.textContent)).toContain('Samples0');
     expect(deleted).toEqual(['fixture-two', 'fixture-two', 'fixture-one']);
+    sessions = ['bulk-one', 'bulk-two', 'bulk-three'];
+    await page.setViewport({width:1280, height:800});
+    await page.waitForFunction(() => document.querySelectorAll('.session-row').length === 3);
+    await page.click('#select-sessions'); await page.click('#delete-selected');
+    await page.click('#delete-session-cancel'); expect(deleted).toHaveLength(3);
+    await page.click('#delete-selected'); failId = 'bulk-two'; await page.click('#delete-session-confirm');
+    await page.waitForFunction(() => document.getElementById('delete-session-error')?.textContent?.includes('bulk-two'));
+    expect(deleted.slice(3)).toEqual(['bulk-one', 'bulk-two']);
+    expect(await page.$eval('#delete-session-name', el => el.textContent)).toBe('bulk-two, bulk-three');
+    failId = ''; await page.click('#delete-session-confirm');
+    await page.waitForFunction(() => document.querySelectorAll('.session-row').length === 0);
+    expect(deleted.slice(3)).toEqual(['bulk-one', 'bulk-two', 'bulk-two', 'bulk-three']);
     expect(errors).toEqual([]);
   } finally { await browser.close(); }
 }, 30_000);

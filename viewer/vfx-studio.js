@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createLibraryCard, libraryDeleteButton } from './library-card.js';
 import { createViewport } from "./viewport.js";
 import { setupPanelLayout } from "./panel-layout.js";
 import { applyWorkbenchNavigation } from "./workbench-nav.js";
@@ -16,13 +17,13 @@ const view = createViewport({ container: viewport, studio: true });
 view.renderer.domElement.id = "vfx-canvas"; view.scene.background = new THREE.Color(0x080c18); view.grid.visible = true;
 view.camera.position.set(8, 6, 17); view.controls.target.set(0, 3, 4); view.camera.lookAt(view.controls.target); view.controls.update();
 const navigation = setupDirectorCamera({ camera: view.camera, controls: view.controls, element: view.renderer.domElement, mode: "free", speed: 10, onFrame: view.onFrame });
-view.renderer.domElement.setAttribute("aria-label", "VFX viewport. Right-drag to look, WASD to move, Q/E vertical, Escape to release.");
+view.renderer.domElement.setAttribute("aria-label", "VFX viewport. Right-drag to look, WASD to move, Q/E vertical, Shift to move faster, Escape to release.");
 const renderer = createVfxRenderer(view, { onWarning: message => status.textContent = message });
 const panels = [$("emitter-panel"), $("library-panel")];
 $("emitter-panel").querySelector(".panel-title").textContent = "Layer inspector";
 $("emitter-panel").querySelector(".panel-body").innerHTML = '<div id="inspector"></div><div id="curve-error" role="status"></div>';
 $("library-panel").querySelector(".panel-title").textContent = "Composition";
-$("library-panel").querySelector(".panel-body").innerHTML = `<div id="project-fields"></div><div class="button-row"><button id="undo">Undo</button><button id="redo">Redo</button></div><h3>Layers</h3><div class="row"><select id="add-kind" aria-label="New layer type">${["emitter", "beam", "trail", "shape", "light", "screen"].map(k => `<option>${k}</option>`).join("")}</select><button id="add-layer">+ Layer</button></div><div id="layers"></div><div class="button-row"><button id="duplicate">Duplicate</button><button id="delete-layer">Delete</button></div><div class="button-row"><button id="move-up">↑ Layer</button><button id="move-down">↓ Layer</button></div><h3>Starting points</h3><select id="preset" aria-label="Composition preset"><option value="energy">Astral discharge</option><option value="impact">Ember impact</option><option value="magic">Arcane impact</option><option value="beam">Energy arc</option><option value="trail">Orbital slash</option><option value="fire">Layered flame</option></select><button id="reset">Load starting point</button><h3>Shared library</h3><div id="preset-list"></div><div class="button-row"><button id="export">Export runtime</button><button id="import">Import JSON</button></div><input id="import-file" type="file" accept=".json,application/json" hidden><h3>Whole composition</h3><div class="row"><input id="factor" aria-label="Scale or retime factor" type="number" value="2" min=".05" max="20" step=".1"><button id="scale">Scale</button><button id="retime">Retime</button></div>`;
+$("library-panel").querySelector(".panel-body").innerHTML = `<div id="project-fields"></div><div class="button-row"><button id="undo">Undo</button><button id="redo">Redo</button></div><h3>Layers</h3><div class="row"><select id="add-kind" aria-label="New layer type">${["emitter", "beam", "trail", "shape", "light", "screen"].map(k => `<option>${k}</option>`).join("")}</select><button id="add-layer">+ Layer</button></div><div id="layers"></div><div class="button-row"><button id="duplicate">Duplicate</button><button id="delete-layer">Delete</button></div><div class="button-row"><button id="move-up">↑ Layer</button><button id="move-down">↓ Layer</button></div><details class="panel-section"><summary>Starting points</summary><div class="panel-section-body"><select id="preset" aria-label="Composition preset"><option value="energy">Astral discharge</option><option value="impact">Ember impact</option><option value="magic">Arcane impact</option><option value="beam">Energy arc</option><option value="trail">Orbital slash</option><option value="fire">Layered flame</option></select><button id="reset">Load starting point</button></div></details><h3>Shared library</h3><div id="preset-list"></div><div class="button-row"><button id="export">Export runtime</button><button id="import">Import JSON</button></div><input id="import-file" type="file" accept=".json,application/json" hidden><details class="panel-section"><summary>Scale and retime composition</summary><div class="panel-section-body"><div class="row"><input id="factor" aria-label="Scale or retime factor" type="number" value="2" min=".05" max="20" step=".1"><button id="scale">Scale</button><button id="retime">Retime</button></div></div></details>`;
 const timeline = document.createElement("section"); timeline.id = "vfx-timeline-panel"; timeline.className = "workbench-panel"; timeline.dataset.panel = "timeline"; timeline.setAttribute("aria-label", "Effect timeline");
 timeline.innerHTML = '<div class="panel-title">Effect timeline · seconds</div><div class="panel-body"><div class="row"><button id="play">Pause</button><button id="restart">Restart</button><input id="seek" aria-label="Preview time" type="range" min="0" step=".001"><output id="time"></output><select id="play-speed" aria-label="Preview speed"><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div><div id="timeline-tracks"></div><div id="stats" role="status"></div></div>'; document.body.append(timeline); panels.push(timeline);
 const panelMenu = document.createElement("details"); panelMenu.className = "toolbar-menu"; panelMenu.innerHTML = '<summary>Panels</summary><div id="panel-menu-list" class="toolbar-menu-popover"></div>'; $("toolbar").querySelector("nav").append(panelMenu);
@@ -44,14 +45,24 @@ function field(parent, label, value, set, { options, min, max, step = .1, id } =
   input.onchange = () => { if (!input.checkValidity()) { error(Error(`${label}: ${input.validationMessage}`)); return; } const next = Array.isArray(value) ? input.value.split(",").map(v => v.trim() === "" ? NaN : Number(v)) : typeof value === "boolean" ? input.checked : typeof value === "number" ? Number(input.value) : input.value; set(next); };
   row.append(title, input); parent.append(row); return input;
 }
+const sectionState = new Map();
+function inspectorSection(root, label, open = false) {
+  const details = document.createElement("details"), summary = document.createElement("summary"), body = document.createElement("div");
+  details.className = "panel-section"; body.className = "panel-section-body"; summary.textContent = label;
+  details.open = sectionState.get(label) ?? open;
+  details.addEventListener("toggle", () => { if (details.isConnected) sectionState.set(label, details.open); });
+  details.append(summary, body); root.append(details); return body;
+}
 function renderInspector() {
-  const parent = $("inspector"), layer = current(), e = layer.effect; parent.replaceChildren();
+  const root = $("inspector"), layer = current(), e = layer.effect; root.replaceChildren();
+  let parent = root;
   const edit = (key, value, effect = false) => change(p => { const l = p.layers.find(l => l.id === selected); (effect ? l.effect : l)[key] = value; }, `Change ${key}`, false);
   const f = (label, key, options = {}) => field(parent, label, e[key], value => edit(key, value, true), options);
   field(parent, "Layer name", e.name, value => edit("name", value, true), { id: "name" });
   field(parent, "Type", e.kind, value => { edit("kind", value, true); renderInspector(); }, { id: "kind", options: ["emitter", "beam", "trail", "shape", "light", "screen"] });
   for (const [label, key] of [["Enabled", "enabled"], ["Start (s)", "start"], ["Duration (s)", "duration"]]) field(parent, label, layer[key], value => edit(key, value));
   if (e.kind !== "screen") {
+    parent = inspectorSection(root, "Placement and motion");
     f("Origin (x,y,z)", "attachment0", { id: "a0" });
     field(parent, "Orientation ° (x,y,z)", layer.orientation, value => edit("orientation", value));
     field(parent, "Motion", layer.motion, value => edit("motion", value), { options: ["none", "line", "orbit"] });
@@ -59,11 +70,15 @@ function renderInspector() {
     field(parent, "Motion speed", layer.motionSpeed, value => edit("motionSpeed", value), { min: 0, max: 50 });
   }
   if (e.kind === "emitter") {
+    parent = inspectorSection(root, "Spawning", true);
     field(parent, "Emission", layer.mode, value => edit("mode", value), { options: ["burst", "continuous"] });
     field(parent, "Burst count", layer.emitCount, value => edit("emitCount", value), { min: 0, max: 1000, step: 1 });
-    f("Rate / second", "rate", { id: "rate", min: 0, max: 10000 }); f("Lifetime (min,max)", "lifetime"); f("Speed (min,max)", "speed");
-    f("Direction", "direction", { options: Object.keys(DIRECTIONS) }); f("Spread ° (x,y)", "spread"); f("Acceleration (x,y,z)", "acceleration"); f("Drag", "drag", { min: 0, max: 100 }); f("Rotation ° (min,max)", "rotation"); f("Spin °/s (min,max)", "rotSpeed"); f("Locked to host", "lockedToPart");
+    f("Rate / second", "rate", { id: "rate", min: 0, max: 10000 }); f("Lifetime (min,max)", "lifetime");
+    f("Direction", "direction", { options: Object.keys(DIRECTIONS) }); f("Spread ° (x,y)", "spread");
+    parent = inspectorSection(root, "Movement");
+    f("Speed (min,max)", "speed"); f("Acceleration (x,y,z)", "acceleration"); f("Drag", "drag", { min: 0, max: 100 }); f("Rotation ° (min,max)", "rotation"); f("Spin °/s (min,max)", "rotSpeed"); f("Locked to host", "lockedToPart");
   }
+  parent = inspectorSection(root, "Appearance", true);
   if (e.kind === "beam" || e.kind === "trail") { f("Endpoint (x,y,z)", "attachment1", { id: "a1" }); f(e.kind === "trail" ? "Width scale (0–1)" : "Start width", "width", { id: "width", min: .001, max: e.kind === "trail" ? 1 : 100 }); if (e.kind === "beam") { f("End width", "width1"); f("Curve 0", "curve0"); f("Curve 1", "curve1"); } else f("Lifetime (min,max)", "lifetime"); f("Texture speed", "textureSpeed"); f("Texture length", "textureLength"); }
   if (e.kind === "shape") { f("Shape", "shape", { options: ["ring", "slash", "sphere", "dome", "box", "cylinder"] }); f("Dimensions (x,y,z)", "dimensions"); f("Ring thickness", "thickness", { min: .005, max: .49, step: .005 }); f("Arc °", "arc", { min: 1, max: 360 }); field(parent, "Spin °/s (x,y,z)", layer.spin, value => edit("spin", value)); }
   if (!["screen", "light"].includes(e.kind)) { f("Texture", "texture", { id: "texture" }); field(parent, "Texture gallery", e.texture, value => { edit("texture", value, true); renderInspector(); }, { options: [{ name: "Custom / none", value: "" }, ...TEXTURES] }); f("Light emission", "lightEmission", { min: 0, max: 1, step: .05 }); }
@@ -71,7 +86,7 @@ function renderInspector() {
   if (e.kind === "light") f("Light range", "lightRange", { min: 0, max: 60 });
   if (e.kind === "screen") f("Screen mode", "screenMode", { options: ["flash", "vignette"] });
   for (const [label, key, isLayer] of [["Color", "colors", false], ["Transparency", "transparency", false], ...(e.kind === "emitter" ? [["Size", "size", false]] : e.kind === "shape" ? [["Scale", "scale", true]] : [])]) {
-    const box = document.createElement("div"); box.className = "curve-editor"; parent.append(box); const keys = isLayer ? layer[key] : e[key];
+    const box = document.createElement("div"); box.className = "curve-editor"; inspectorSection(root, `${label} over lifetime`).append(box); const keys = isLayer ? layer[key] : e[key];
     mountVfxCurve(box, { keys, color: key === "colors", label, max: key === "transparency" ? 1 : Math.max(2, ...keys.map(p => p.value || 0)) * 1.25, onChange: value => edit(key, value, !isLayer) });
   }
 }
@@ -94,8 +109,10 @@ function renderTracks() {
 function renderUI() {
   if (!project.layers.some(l => l.id === selected)) selected = project.layers[0].id;
   const parent = $("project-fields"); parent.replaceChildren();
-  for (const [label, key] of [["Project name", "name"], ["Length (s)", "duration"], ["Seed", "seed"], ["Loop", "looping"]]) field(parent, label, project[key], value => change(p => p[key] = value));
-  for (const key of ["strength", "radius", "threshold"]) field(parent, `Glow ${key}`, project.bloom[key], value => change(p => p.bloom[key] = value), { min: 0, max: key === "radius" ? 1 : key === "strength" ? 3 : 4, step: .05 });
+  for (const [label, key] of [["Project name", "name"], ["Length (s)", "duration"]]) field(parent, label, project[key], value => change(p => p[key] = value));
+  const glow = inspectorSection(parent, "Playback and glow");
+  for (const [label, key] of [["Seed", "seed"], ["Loop", "looping"]]) field(glow, label, project[key], value => change(p => p[key] = value));
+  for (const key of ["strength", "radius", "threshold"]) field(glow, `Glow ${key}`, project.bloom[key], value => change(p => p.bloom[key] = value), { min: 0, max: key === "radius" ? 1 : key === "strength" ? 3 : 4, step: .05 });
   renderInspector(); renderTracks();
 }
 function sample() { const stats = renderer.sample(time, { solo }); $("seek").value = time; $("time").textContent = `${time.toFixed(2)} / ${project.duration.toFixed(2)}s`; $("stats").textContent = `${stats.particles} particles · ${stats.layers} active layers${stats.clipped ? " · preview cap reached" : ""} · Browser approximation; verify textures/physics in Studio`; }
@@ -112,7 +129,7 @@ $("reset").onclick = () => { selectedPresetId = null; replace($("preset").value 
 $("scale").onclick = () => { try { replace(scaleVfxProject(project, Number($("factor").value)), "Scale composition"); } catch (e) { error(e); } };
 $("retime").onclick = () => { try { replace(retimeVfxProject(project, Number($("factor").value)), "Retime composition"); } catch (e) { error(e); } };
 $("import").onclick = () => $("import-file").click(); $("import-file").onchange = async () => { try { const file = $("import-file").files[0]; if (!file) return; if (file.size > 1024 * 1024) throw Error("Import exceeds 1 MiB"); const raw = JSON.parse(await file.text()); replace(raw.effect || raw, "Import composition"); selectedPresetId = null; } catch (e) { error(e); } };
-async function library() { try { const data = await api("/vfx/presets"); $("preset-list").replaceChildren(...data.presets.map(entry => { const button = document.createElement("button"); button.textContent = entry.name; button.onclick = () => { replace(entry.effect, "Load library effect"); selectedPresetId = entry.id; }; return button; })); } catch (e) { $("preset-list").textContent = e.message; } }
+async function library() { try { const data = await api("/vfx/presets"); $("preset-list").replaceChildren(...data.presets.map(entry => { const button = document.createElement("button"); button.textContent = 'Load effect'; button.onclick = () => { replace(entry.effect, "Load library effect"); selectedPresetId = entry.id; }; return createLibraryCard(entry.name, `${entry.effect.duration}s · VFX`, [button, libraryDeleteButton(entry.name, '/vfx/presets?id='+encodeURIComponent(entry.id), async () => { if(selectedPresetId === entry.id) selectedPresetId=null; await library(); })]); })); } catch (e) { $("preset-list").textContent = e.message; } }
 for (const [id, route] of [["save", "presets"], ["export", "export"], ["insert", "insert"]]) $(id).onclick = async () => { if (!valid) return; try { const data = await api(`/vfx/${route}`, { method: "POST", body: JSON.stringify({ effect: project, ...(id === "save" && selectedPresetId ? { id: selectedPresetId } : {}) }) }); if (id === "save") { selectedPresetId = data.preset.id; await library(); } status.textContent = id === "save" ? "Saved to shared VFX library" : id === "insert" ? "Inserted VFX runtime into Studio" : `Runtime exported: ${data.saved?.directory || "ready"}`; } catch (e) { status.textContent = e.message; } };
 window.__buildkitVfx = { getProject: () => clone(project), setProject: next => replace(next, "Set composition"), getEffect: () => clone(current().effect), getPreviewTime: () => time, seek(value) { time = value; playing = false; sample(); view.render(); }, getParticleCount: () => renderer.getStats().particles, getRenderer: () => renderer, getView: () => view, isFormValid: () => valid, getCanvas: () => view.renderer.domElement, getCamera: () => ({ position: view.camera.position.toArray(), direction: view.camera.getWorldDirection(new THREE.Vector3()).toArray(), orbitEnabled: view.controls.enabled }), setRate: value => change(p => p.layers.find(l => l.id === selected).effect.rate = value), setKind: value => change(p => p.layers.find(l => l.id === selected).effect.kind = value), setCurve: (id, value) => change(p => p.layers.find(l => l.id === selected).effect[({ "size-curve": "size", "transparency-curve": "transparency", "color-curve": "colors" })[id]] = value) };
 renderer.setProject(project); await view.setBloom(project.bloom); renderUI(); sample(); library();

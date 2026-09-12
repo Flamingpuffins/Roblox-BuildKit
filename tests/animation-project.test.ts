@@ -5,6 +5,25 @@ import { exportAnimationProject, animationProjectFiles } from "../src/animation-
 import { animationOperations, animationHttpHandler } from "../src/animation.js";
 
 describe("multi-avatar timeline", () => {
+  it('copies legacy library vector strings without mutating saved parts', () => {
+    const project = toAnimationProject();
+    project.props = [{source:'library',name:'Legacy',position:[0,0,0],rotation:[0,0,0],scale:1,size:[2,2,2],colour:'ffffff',ops:[{action:'build',args:{center:'0 0 0',parts:[{shape:'box',pos:'1 2 3',size:'2, 3, 4',color:'100 120 140'}]}}]}] as any;
+    const before = structuredClone(project);
+    const normalized = validateProject(project);
+    expect(normalized.props![0].ops![0].args.parts[0].pos).toEqual([1,2,3]);
+    expect(normalized.props![0].ops![0].args.parts[0].size).toEqual([2,3,4]);
+    expect(project).toEqual(before);
+    (project.props![0].ops![0].args.parts[0] as any).pos = '1 NaN 3';
+    expect(() => validateProject(project)).toThrow();
+  });
+  it('roundtrips isolated scene props without changing avatar tracks', () => {
+    const project = toAnimationProject(), tracks = structuredClone(project.actors[0].tracks);
+    project.props = [{ source:'library', name:'Crate', position:[1,2,3], rotation:[0,45,0], scale:1, size:[2,2,2], colour:'ffffff', ops:[{action:'build', args:{kind:'prop', center:[0,0,0], parts:[{shape:'box',pos:[0,0,0],size:[2,2,2],color:[100,120,140]}]}}] }];
+    expect(validateProject(project).props).toEqual(project.props);
+    expect(exportAnimationProject(project).project.actors[0].tracks).toEqual(tracks);
+    const invalid = structuredClone(project); invalid.props![0].scale = -1;
+    expect(() => validateProject(invalid)).toThrow(/scale/);
+  });
   it("samples independent tracks and shortest-path quaternion rotation with easing", () => {
     const project = toAnimationProject(), actor = createActor("R6"); project.actors = [actor];
     actor.tracks.Head = [{ time: 0, position: [0, 0, 0], rotation: [0, 0, 170 * Math.PI / 180] }, { time: 1, position: [8, 0, 0], rotation: [0, 0, -170 * Math.PI / 180], easing: { style: "Cubic", direction: "In" }, comment: "Turn" }];

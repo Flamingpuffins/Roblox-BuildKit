@@ -1,6 +1,6 @@
 ---
 name: buildkit-director
-description: Compose and capture BuildKit Director scenes with avatar outfits, poses, props, lighting, and saved shots. Use for thumbnails and staged portraits, not live gameplay camera control.
+description: Stage readable character poses, relationships, props and backgrounds in BuildKit Director for thumbnails, portraits and AI image-generation composition references.
 ---
 
 # BuildKit Director
@@ -8,6 +8,21 @@ description: Compose and capture BuildKit Director scenes with avatar outfits, p
 Discover `rbx_director` with `rbx_list_tools`, then `rbx_enable_tools`; use the
 running installation's Director page rather than assuming a port. This is a
 composition workspace, not a Studio camera controller or a cinematic timeline.
+
+For isolated model art and transparent item icons, use the separate
+[Photobooth workflow](references/photobooth.md). It has browser/bridge controls,
+not Director scene fields or a dedicated MCP authoring tool.
+
+Director's purpose is to establish the shot: who is where, what each character is
+doing, what they touch or look at, and how the environment supports that action.
+A clean 3D reference can be the final output or input to an image generator; it
+does not need to imitate a reference's rendering style, typography or effects.
+
+For thumbnail staging or image-generator reference work, read
+[Pose and composition craft](references/pose-composition.md). It contains the
+user-supplied reference breakdown, pose/contact checks and a generation handoff.
+Use the current scene schema for capabilities; guidance is not a promise that
+Director supports skeletal detection, depth passes, split layouts or crowds natively.
 
 ## Compose from the real scene
 
@@ -46,6 +61,39 @@ composition workspace, not a Studio camera controller or a cinematic timeline.
   returned data as `scene.terrain`. Inspect bounds and terrain warnings. A synthetic
   occupancy fixture tests the renderer, not live capture completeness. Do not hide
   clipped terrain edges or an occluded story prop behind a successful capture call.
+
+## VFX in a still
+
+Read `skills/buildkit-vfx/SKILL.md` through the current checkout or `rbx_guidance`
+when authoring effect layers. Director accepts `scene.vfx`: up to eight world-space
+instances, each with unique `id`, `name`, `effect` (an embedded VFX project),
+`enabled`, `position`, `rotation` in degrees, `scale`, and `time` in seconds within
+the effect duration. Total scene budget is 32 layers and 20,000 particle births.
+The Library panel imports editable snapshots from VFX Studio; it does not link
+future preset edits. Position, rotation, scale, visibility and sample time are
+editable in Director; layer authoring remains in VFX Studio. These are static
+samples, not Animator cues or joint attachments. Captures wait for effect textures
+and retain the seed and sample time. Inspect the rendered effect and actual light
+spill; additive particles alone do not illuminate nearby geometry.
+
+## Faces and enclosed lighting
+
+Preserve the default rounded Roblox head unless a different head is requested.
+Use an expression accessory with `hideFace:true` when appropriate; inspect a
+close-up for overlapping eyes or mouths. Hide Face clears baked/decal textures
+and removes embedded face geometry only for the recognized default head mesh.
+Custom heads may still need asset-specific work; never substitute a block head
+or hide the entire head to conceal a facial artifact. Verify both frozen capture
+and live pose changes when changing the shared face implementation.
+
+Walls alone do not occlude global ambient/environment light or non-shadowing
+fill. For interiors, reuse `scene.environment` local lights with shadows, reduce
+global brightness, ambient and specular contribution, and disable duplicate VFX
+light layers. The current renderer bounds local shadow lights to four with
+512-pixel maps: use a few motivated torches, not one light per particle.
+Compare shadow-enabled and disabled captures to verify real wall/contact shadows,
+then inspect faces and dark clothing for readability. Place visible light sources
+on connected fixtures; support coins and clutter physically before adding glow.
 
 ## Saved output and boundaries
 

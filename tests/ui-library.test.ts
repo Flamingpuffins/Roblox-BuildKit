@@ -97,6 +97,46 @@ afterEach(async () => {
 });
 
 describe("UI library storage and service integration", () => {
+  it('deletes reusable images durably while protecting saved-document references', async () => {
+    const {directory,service}=await makeService();
+    const document=imageDocumentFixture('protected');
+    await service.library.save(document,{bucket:'my'});
+    const id=(await service.library.listImages())[0].id;
+    await expect(service.action({action:'deleteImage',id})).rejects.toThrow(/saved document/);
+    await service.library.remove('protected','my');
+    await service.action({action:'deleteImage',id});
+    expect(await new UiLibraryStore(directory).listImages()).toEqual([]);
+    await expect(service.library.removeImage('../unsafe')).rejects.toThrow();
+  });
+  it("deletes only the chosen bucket, preserves the open HUD, and does not resurrect legacy saves", async () => {
+    const { directory, service } = await makeService();
+    const legacy = createUiWorkbench(directory); legacy.setDocument(documentFixture()); await legacy.save();
+    const current = await service.action({ action: "setDocument", document: documentFixture("open"), expectedRevision: 0 });
+    await service.library.save(documentFixture(), { bucket: "my" });
+    const ai = await service.library.save(documentFixture(), { bucket: "ai" });
+    await expect(service.action({ action: "deleteLibrary", id: "shop", bucket: "my", expectedRevision: current.snapshot.revision - 1 })).rejects.toThrow(/UI changed/);
+    await service.action({ action: "deleteLibrary", id: "shop", bucket: "my", expectedRevision: current.snapshot.revision });
+    expect(await service.library.list({ bucket: "my" })).toEqual([]);
+    expect(await service.library.list({ bucket: "ai" })).toHaveLength(1);
+    expect((await service.action({ action: "state" })).snapshot.document.id).toBe("open");
+    await service.action({ action: "deleteLibrary", id: ai.item.id, bucket: "ai", expectedRevision: current.snapshot.revision });
+    expect(await new UiLibraryStore(directory).list()).toEqual([]);
+    await expect((await import("node:fs/promises")).readdir(path.join(directory, "ui-library", ".trash"))).resolves.toHaveLength(3);
+    await expect(service.library.remove("../outside", "my")).rejects.toThrow();
+  });
+  it("resets Recent on restart without hiding saved My or AI documents", async () => {
+    const { directory } = await makeService();
+    const store = new UiLibraryStore(directory);
+    await store.save(documentFixture("saved"), { bucket: "my" });
+    await store.recordGeneration(documentFixture());
+    expect(await store.list({ bucket: "recent" })).toHaveLength(1);
+    const restarted = new UiLibraryStore(directory);
+    expect(await restarted.list({ bucket: "recent" })).toEqual([]);
+    expect(await restarted.list({ bucket: "my" })).toHaveLength(1);
+    expect(await restarted.list({ bucket: "ai" })).toHaveLength(1);
+    await restarted.recordGeneration(documentFixture("new"));
+    expect(await restarted.list({ bucket: "recent" })).toHaveLength(1);
+  });
   it("adds a saved HUD without replacing the current HUD or its preview state and guards stale imports",async()=>{
     const {service}=await makeService();
     const set=await service.action({action:"setDocument",document:documentFixture(),expectedRevision:0});

@@ -31,6 +31,7 @@ export function setupDirectorCamera({ camera, controls, element, onChange, onFra
   let yaw = 0;
   let pitch = 0;
   const keys = new Set();
+  let boosted = false;
   const position = camera.position;
   const direction = camera.position.clone?.() || { x: 0, y: 0, z: -1 };
 
@@ -56,6 +57,7 @@ export function setupDirectorCamera({ camera, controls, element, onChange, onFra
   };
   const clearInput = () => {
     keys.clear();
+    boosted = false;
     dragging = false;
     if (pointerId !== null && element.hasPointerCapture?.(pointerId)) element.releasePointerCapture(pointerId);
     pointerId = null;
@@ -66,9 +68,11 @@ export function setupDirectorCamera({ camera, controls, element, onChange, onFra
     if (event.code === "Escape") { clearInput(); element.blur?.(); return; }
     if (!allowedKeyboard(event) || !CONTROL_KEYS.has(event.code)) return;
     keys.add(event.code);
+    boosted = event.shiftKey;
     event.preventDefault();
   };
   const onKeyUp = (event) => {
+    boosted = event.shiftKey;
     if (CONTROL_KEYS.has(event.code)) keys.delete(event.code);
   };
   const onPointerDown = (event) => {
@@ -143,7 +147,7 @@ export function setupDirectorCamera({ camera, controls, element, onChange, onFra
       if (keys.has("KeyQ")) y -= 1;
       const length = Math.hypot(x, y, z);
       if (length > 0 && delta > 0) {
-        const amount = moveSpeed * (keys.has("ShiftLeft") || keys.has("ShiftRight") ? BOOST : 1) * delta / length;
+        const amount = moveSpeed * (boosted ? BOOST : 1) * delta / length;
         position.x += x * amount; position.y += y * amount; position.z += z * amount;
         if (mode === "orbit") {
           controls.target.x += x * amount; controls.target.y += y * amount; controls.target.z += z * amount;

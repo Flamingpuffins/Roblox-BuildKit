@@ -129,7 +129,7 @@ async function openUi(options: { capture?: boolean; width?: number; height?: num
       await request.abort();
       return;
     }
-    if (["/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) {
+    if (["/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) {
       await request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
     } else if (url.pathname === "/ui.html") {
       await request.respond({ status: 200, contentType: "text/html", body: html });
@@ -419,6 +419,7 @@ describe("UI Workbench real-browser smoke", () => {
     const { page } = await openUi();
     try {
       await showPanel(page, "library");
+      await page.click('#library > details.panel-section > summary');
       await page.evaluate(() => {
         const scope = window as typeof window & { __downloadBlob?: Blob; __downloadName?: string };
         URL.createObjectURL = (blob: Blob) => { scope.__downloadBlob = blob; return "blob:ui-test"; };
@@ -693,7 +694,7 @@ describe("UI Workbench real-browser smoke", () => {
   it("guards dirty navigation and exposes Stage and Mirror mode links", async () => {
     const { page } = await openUi({ clearLayout: true });
     try {
-      expect(await page.$$eval("a[data-mode-link]", (links) => links.map((link) => link.getAttribute("href")))).toEqual(["./stage.html", "./stage.html?mirror=1", "./avatar.html", "./director.html", "./vfx.html", "./animation.html", "./analytics.html"]);
+      expect(await page.$$eval("a[data-mode-link]", (links) => links.map((link) => link.getAttribute("href")))).toEqual(["./stage.html", "./stage.html?mirror=1", "./avatar.html", "./director.html", "./vfx.html", "./animation.html", "./photobooth.html", "./analytics.html"]);
       const navigationColors = await page.evaluate(() => {
         const color = (selector: string) => getComputedStyle(document.querySelector(selector)!).color;
         const state = (selector: string) => ({ active: document.querySelector(selector)!.classList.contains("active"), current: document.querySelector(selector)!.getAttribute("aria-current"), color: color(selector) });
@@ -712,7 +713,7 @@ describe("UI Workbench real-browser smoke", () => {
       expect(navigationColors.mirror).toMatchObject({ active: false, current: null, color: navigationColors.positioning.color });
       expect(navigationColors.connections).toMatchObject({ active: true, current: "page" });
       for (const selector of ["#builder-menu > summary", "#hud-menu > summary"]) {
-        const accent = (value: string) => /131\s*,\s*168\s*,\s*255/.test(value);
+        const accent = (value: string) => /66\s*,\s*170\s*,\s*255/.test(value);
         const style = () => page.$eval(selector, (element) => {
           const computed = getComputedStyle(element);
           return { color: computed.color, backgroundColor: computed.backgroundColor, borderColor: computed.borderColor };

@@ -76,6 +76,7 @@ async function open(mirror = false, mockAvatars = false, terrainRead?: (input:an
       return;
     }
     if (url.hostname !== "stage.test") { await request.abort(); return; }
+    if (url.pathname === "/library-card.js") return request.respond({ status: 200, contentType: "text/javascript", body: readFileSync(new URL("library-card.js", viewer), "utf8") });
     const path = url.pathname;
     requests.push(path);
     if(path.startsWith('/mirror/texture/')||path.startsWith('/react/content/')){
@@ -153,6 +154,10 @@ describe("Stage issues and direct camera (real browser, mocked transport)", () =
       await page.locator('#library-category-list .library-category-row:nth-child(4) > button').click();
       expect(await names()).toEqual(["Named category"]);
       expect(await page.$$eval('#library-category-list button.active', nodes => nodes.length)).toBe(1);
+      await page.click('[data-library-tab="user"]');
+      expect(await page.$eval('#library-category-list button.active', node => node.textContent)).toBe('All categories');
+      await page.click('[data-library-tab="ai"]');
+      expect(await names()).toEqual(["Generator", "Chair", "Loose", "Named category"]);
       await page.locator('#library-category-list .library-category-row:first-child > button').click();
       expect(await page.$eval('#library-category-list button.active', node => node.textContent)).toBe('All categories');
       await page.type('#library-search', 'no-match');
@@ -533,7 +538,7 @@ describe("Stage issues and direct camera (real browser, mocked transport)", () =
   it("does not apply Stage events to Mirror", async () => {
     const {page}=await open(true);
     try {
-      expect(await page.$$eval(".mode-actions a", (links) => links.map((link) => ({ id: link.id, text: link.textContent, active: link.classList.contains("active"), current: link.getAttribute("aria-current") })))).toEqual([{ id: "mode-stage", text: "Stage", active: false, current: null }, { id: "mode-mirror", text: "Mirror", active: true, current: "page" }, { id: "mode-avatar", text: "Avatar", active: false, current: null }, { id: "mode-director", text: "Director", active: false, current: null }, { id: "mode-vfx", text: "VFX creator", active: false, current: null }, { id: "mode-animation", text: "Animation authoring", active: false, current: null }, { id: "mode-connections", text: "Connections", active: false, current: null }, { id: "mode-ui", text: "Positioning", active: false, current: null }, { id: "mode-react", text: "React stories", active: false, current: null }, { id: "mode-analytics", text: "Test-session analytics", active: false, current: null }]);
+      expect(await page.$$eval(".mode-actions a", (links) => links.map((link) => ({ id: link.id, text: link.textContent, active: link.classList.contains("active"), current: link.getAttribute("aria-current") })))).toEqual([{ id: "mode-stage", text: "Stage", active: false, current: null }, { id: "mode-mirror", text: "Mirror", active: true, current: "page" }, { id: "mode-avatar", text: "Avatar", active: false, current: null }, { id: "mode-director", text: "Director", active: false, current: null }, { id: "mode-vfx", text: "VFX creator", active: false, current: null }, { id: "mode-animation", text: "Animator", active: false, current: null }, { id: "mode-photobooth", text: "Photobooth", active: false, current: null }, { id: "mode-connections", text: "Connections", active: false, current: null }, { id: "mode-ui", text: "Positioning", active: false, current: null }, { id: "mode-react", text: "React stories", active: false, current: null }, { id: "mode-analytics", text: "Test-session analytics", active: false, current: null }]);
       await page.evaluate(ops => (window as any).__issuesTest.event({ops,instance:'server',revision:1}),fixture());
       expect(await page.evaluate(()=>(window as any).__issuesTest.ops())).toEqual([]);
     }finally{await page.close();}
@@ -698,7 +703,7 @@ describe("Stage issues and direct camera (real browser, mocked transport)", () =
     try {
       await page.setViewport({ width: 620, height: 480 });
       await page.evaluate(() => {
-        localStorage.setItem("buildkit-layout", JSON.stringify({ panels: {
+        localStorage.setItem("buildkit-layout.compact", JSON.stringify({ panels: {
           explorer: { open: false }, properties: { open: false }, history: { open: false }, generations: { open: false },
           issues: { left: 8, top: 80, width: 270, height: 300, open: true },
         } }));

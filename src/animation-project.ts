@@ -2,12 +2,14 @@ import { toAnimationProject, sampleActor, sampleCamera, cframeComponents, rotati
 import { validateAnimationDocument, type RobloxNode } from "./animation.js";
 import { avatarInsertRequest } from "./avatar-catalog.js";
 import { animationVfxFiles } from "./animation-vfx.js";
+import { directorSceneSchema } from './director.js';
 // @ts-expect-error shared anatomy module
 import { RIG_JOINTS, RIG_PARENTS } from "../viewer/animation-model.js";
 
 export function validateAnimation(input: unknown) {
   if ((input as { version?: number })?.version !== 2) return validateAnimationDocument(input);
   const project = toAnimationProject(input);
+  if (project.props) project.props = directorSceneSchema.shape.props.parse(project.props);
   for (const actor of project.actors) if (actor.outfit) {
     const { assets, bodyColors, scales, hideHead, hideFace } = actor.outfit;
     actor.outfit = avatarInsertRequest.parse({ assets, bodyColors, scales, hideHead, hideFace, rigType: actor.rig });

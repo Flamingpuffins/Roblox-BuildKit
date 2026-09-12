@@ -55,7 +55,8 @@ export function mountUiLibrary(element) {
 </div>
 `;
 }
-export function createUiLibrary(root, { loadLibraryItem, renderReusableImages = () => {}, previewHud, addHud }) {
+import { formatLibraryCard } from './library-card.js';
+export function createUiLibrary(root, { loadLibraryItem, deleteLibraryItem, renderReusableImages = () => {}, previewHud, addHud }) {
  const ui = Object.fromEntries([...root.querySelectorAll('[id]')].map(el=>[el.id.replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),el]));
  const isRecord=value=>value && typeof value==='object' && !Array.isArray(value);
  let libraryItems=[],libraryCategories=[],libraryBucket='my';
@@ -192,6 +193,15 @@ function renderLibraryControls() {
     if (item.type === "hud" && previewHud) { const preview=document.createElement("button");preview.type="button";preview.textContent="Preview in React";preview.onclick=()=>previewHud(item,preview);row.append(preview); }
     if (item.type === "hud" && addHud) { const add=document.createElement("button");add.type="button";add.textContent="Add to Positioning";add.dataset.libraryAdd=item.id;add.onclick=()=>addHud(item,add);row.append(add); }
     ui.libraryItems.append(row);
+    if (deleteLibraryItem) {
+      const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
+      remove.dataset.libraryDelete = item.id;
+      remove.onclick = () => {
+        if (window.confirm(`Delete "${item.name}" from ${item.bucket === "my" ? "My Library" : item.bucket === "ai" ? "AI Library" : "Recent"}? The open document and shared images will remain unchanged.`)) void deleteLibraryItem(item, remove);
+      };
+      row.append(remove);
+    }
+    formatLibraryCard(row);
   }
   if (!visible.length) {
     const empty = document.createElement("span");
@@ -201,8 +211,12 @@ function renderLibraryControls() {
   }
 }
 
+let libraryDataKey = null;
 function renderLibrary(data) {
   const source = Array.isArray(data) ? data : data?.items ?? data?.entries;
+  const key = JSON.stringify([source, data?.categories]);
+  if (key === libraryDataKey) return;
+  libraryDataKey = key;
   libraryItems = Array.isArray(source) ? source.map(normalizedLibraryItem).filter(Boolean) : [];
   if (Array.isArray(data?.categories)) libraryCategories = data.categories.filter((category) => typeof category === "string");
   renderLibraryControls();
@@ -213,6 +227,7 @@ function renderLibrary(data) {
     const target = event.target instanceof Element ? event.target.closest("button[data-library-bucket]") : null;
     if (!target) return;
     libraryBucket = ["ai", "recent", "images"].includes(target.dataset.libraryBucket) ? target.dataset.libraryBucket : "my";
+    libraryCategory = LIBRARY_ALL_CATEGORY;
     for (const tab of ui.libraryTabs.querySelectorAll("button[data-library-bucket]")) tab.setAttribute("aria-selected", String(tab === target));
     renderLibraryControls();
   });

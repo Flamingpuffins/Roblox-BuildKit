@@ -2,12 +2,15 @@
 // Avatar renderer integration. RoAvatar Renderer: https://github.com/steinann/RoAvatar-Renderer
 import { API, CFrame, FLAGS, Instance, RBXRenderer, Outfit, OutfitRenderer, Authentication, Vector3 } from "./avatar/vendor/renderer.js";
 import { setupPanelLayout } from "./panel-layout.js";
+import { formatLibraryCard } from './library-card.js';
+import { avatarThumbnail, clearAvatarThumbnails } from './avatar-thumbnail.js';
 import { applyWorkbenchNavigation } from "./workbench-nav.js";
 import * as THREE from "three";
 import { createViewport } from "./viewport.js";
 import { parseAvatarModel, disposeAvatarModel, avatarMatrix, invertAvatarPose } from "./avatar-model.js";
 import { avatarMeshSources, bindLiveAvatarModel, exportAvatarStageModel } from "./avatar-stage-export.js";
 import { setupDirectorCamera } from "./director-camera.js";
+import { setAvatarFaceHidden } from "./avatar-face.js";
 
 // Upstream throws when a load label is stopped twice (happens when a body swap supersedes a pending load),
 // which aborts the render. The label list is only a loading indicator, so dropping the duplicate is safe.
@@ -371,7 +374,7 @@ function applyHeadReplacement() {
   if (!head) return false;
   const hidden = hideHead || headCoveredBy(rig) !== null;
   const faceHidden = hideFace || hidden;
-  let changed = false;
+  let changed = setAvatarFaceHidden(head, faceHidden);
   if (Boolean(head.PropOrDefault("Transparency", 0)) !== hidden) {
     head.setProperty("Transparency", hidden ? 1 : 0);
     changed = true;
@@ -761,6 +764,7 @@ function currentOutfitPayload() {
 
 function showOutfits(entries) {
   const list = $("outfit-list");
+  clearAvatarThumbnails(list);
   list.replaceChildren();
   if (!entries.length) {
     const empty = document.createElement("p");
@@ -785,6 +789,7 @@ function showOutfits(entries) {
     const remove = document.createElement("button");
     remove.textContent = "Delete";
     remove.onclick = async () => {
+      if (!confirm(`Delete "${entry.name}" from the avatar library? The open avatar is unchanged.`)) return;
       remove.disabled = true;
       try {
         const response = await fetch(`/avatar/library?${new URLSearchParams({ id: entry.id })}`, { method: "DELETE" });
@@ -794,7 +799,8 @@ function showOutfits(entries) {
         report(`Deleted ${entry.name}`);
       } catch (error) { report(`Could not delete the outfit: ${error.message}`, true); } finally { remove.disabled = false; }
     };
-    row.append(name, when, load, remove);
+    row.append(avatarThumbnail(entry.outfit, entry.name), name, when, load, remove);
+    formatLibraryCard(row);
     list.append(row);
   }
 }
@@ -1132,9 +1138,9 @@ setupPanelLayout({
   panels: ["catalog", "equipped", "appearance", "outfits", "account"].map((id) => $(id)),
   toolbar: $("toolbar"),
   menu: $("panel-menu-list"),
-  storageKey: "buildkit.avatar.panels.v1",
-  defaultDock: { catalog: "left", equipped: "right", appearance: "right", outfits: "right", account: "bottom" },
-  dockSizes: { left: 288, right: 300, top: 180, bottom: 150 },
+  storageKey: innerWidth <= 700 ? "buildkit.avatar.panels.v1.compact" : "buildkit.avatar.panels.v1",
+  defaultDock: innerWidth <= 700 ? { catalog: "top", equipped: "top", appearance: "bottom", outfits: "bottom", account: "bottom" } : { catalog: "left", equipped: "right", appearance: "right", outfits: "right", account: "bottom" },
+  dockSizes: { left: 288, right: 300, top: 220, bottom: innerWidth <= 700 ? 220 : 150 },
   onViewportChange: ({ left, top, width, height }) => {
     // The status strip sits along the bottom, so the renderer stops just above it.
     const usable = Math.max(1, height - 28);
@@ -1370,6 +1376,14 @@ async function createLiveModel(options, existingModel) {
       const result = applyAuthoredJointTransforms(converted);
       if (result.rejected.length) throw new Error(result.rejected.map(entry => `${entry.name}: ${entry.reason}`).join("; "));
       this.update();
+    },
+    getJointFrames() {
+      if (disposed || renderer.currentRig !== rig) throw new Error("Avatar model is no longer active");
+      const { motors } = currentMotors();
+      return model.joints.map(joint => {
+        const motor = motors.get(joint.name);
+        return { ...joint, transform: cframe12(motor.Prop("Transform")), basis: cframe12(motor.Prop("Part0").Prop("CFrame").multiply(motor.Prop("C0"))) };
+      });
     },
     getJointPose(name, { space = "avatar" } = {}) {
       const { motors, byPart } = currentMotors(), motor = motors.get(name) || byPart.get(name);

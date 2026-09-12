@@ -322,10 +322,14 @@
                 <span class="muted-readout">Selected wire</span>
               </div>
               <form id="connection-form" class="connection-form">
+                <details class="panel-section" open><summary>Connection endpoints</summary><div class="panel-section-body">
                 <label for="connection-source">Source panel<select id="connection-source"></select></label>
                 <label for="connection-target">Destination panel<select id="connection-target"></select></label>
+                </div></details>
+                <details class="panel-section" open><summary>Trigger and behavior</summary><div class="panel-section-body">
                 <label for="connection-trigger">Trigger<select id="connection-trigger"></select></label>
                 <label class="check-row"><input id="connection-hide-starting" type="checkbox" /> Hide previous panel</label>
+                </div></details>
                 <div class="button-row">
                   <button id="connection-save-button" class="button-primary" type="submit">Create connection</button>
                   <button id="connection-delete-button" type="button" disabled>Delete</button>
@@ -351,7 +355,7 @@
             <span id="explorer-selection" class="muted-readout">No selection</span>
           </div>
           <section id="explorer-panel" class="explorer-surface" aria-label="Explorer" aria-description="Ctrl/Cmd+X then V moves the selected node into a container; Escape cancels.">
-            <label id="positioning-explorer-mode-label" hidden>Explorer mode<select id="positioning-explorer-mode"><option value="layers">UIs and layers</option><option value="nodes">Node hierarchy</option></select></label>
+            <label id="positioning-explorer-mode-label" hidden>Explorer mode<select id="positioning-explorer-mode"><option value="nodes">Node hierarchy</option><option value="layers">UIs and layers</option></select></label>
             <div id="explorer-tree" class="explorer-tree tree" role="tree" aria-label="UI node hierarchy"></div>
           </section>
         </section>
@@ -370,15 +374,14 @@
           <div class="positioning-layer-controls"><button id="positioning-layer-previous" type="button" aria-label="Previous layer">←</button><select id="positioning-layer" aria-label="Editing layer"></select><button id="positioning-layer-next" type="button" aria-label="Next layer">→</button></div>
           <p class="field-help">Only the previous layer is translucent. Other layers are hidden. Explorer eye controls affect this editor view only.</p>
           <button id="positioning-library-button" type="button">Open UI library</button>
-          <div class="positioning-options">
-            <strong>Reference overlays</strong>
+          <details class="panel-section"><summary>Reference overlays</summary><div class="positioning-options panel-section-body">
             <label class="check-row"><input id="positioning-overlay-topbar" type="checkbox" checked /> Top bar</label>
             <label class="check-row"><input id="positioning-overlay-chat" type="checkbox" checked /> Chat</label>
             <label class="check-row"><input id="positioning-overlay-player-list" type="checkbox" checked /> Player list</label>
             <label class="check-row"><input id="positioning-overlay-backpack" type="checkbox" /> Inventory</label>
             <label class="check-row"><input id="positioning-overlay-hotbar" type="checkbox" checked /> Quick-access bar</label>
             <label class="check-row"><input id="positioning-overlay-touchpad" type="checkbox" /> Show movement guide</label>
-          </div>
+          </div></details>
           <p id="positioning-status" class="muted-readout" aria-live="polite">Load or add a HUD from the UI library.</p>
         </section>
 
@@ -404,8 +407,8 @@
               <h2 id="library-heading">Save and move</h2>
             </div>
           </div>
-          <div class="library-toolbar">
-            <button id="list-button" type="button">Refresh</button>
+          <button id="list-button" type="button">Refresh</button>
+          <details class="panel-section"><summary>Import and export</summary><div class="panel-section-body"><div class="library-toolbar">
             <select id="export-format" aria-label="Default export format" title="Default export format">
               <option value="json">Portable JSON</option>
               <option value="react">React Lua</option>
@@ -418,6 +421,7 @@
             <ul id="react-export-diagnostics" class="react-export-diagnostics"></ul>
             <div id="react-export-files" class="react-export-files"></div>
           </div>
+          </div></details>
           <div id="shared-ui-library"></div>
         </section>
 

@@ -29,10 +29,10 @@ coordinator may port to Studio.
 - `rbx_stage_build` appends. Before replacing a candidate, call `rbx_stage_clear` and send
   the complete revised op list; otherwise old and new geometry stack together.
 - Open each worker with `rbx_stage_session({session:"unique-worker",initialization:"empty"})`.
-  This persists an allowlist: later generator files stay disabled. A `generators` list
-  enables only the named files. `initialization:"inherit"` retains the existing default
-  behavior. Reopening does not reset a session; `action:"status"` looks it up without
-  creating it. Clear removes manual ops and retains generator choices. Check the first
+  A `generators` list copies only those files' current output once as editable objects.
+  `initialization:"inherit"` copies initially visible sources once. Neither links future
+  file changes into placed objects. Reopening does not reset a session;
+  `action:"status"` looks it up without creating it. Clear removes scene objects. Check the first
   detailed status for unexpected generators before using the render as evidence.
 
 ## Summon a headless renderer

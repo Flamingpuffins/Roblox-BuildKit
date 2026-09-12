@@ -51,8 +51,9 @@ describe("VFX compositions", () => {
   });
   it("preserves frame cues as embedded snapshots, markers, and executable companions", async () => {
     const project = toAnimationProject(); project.duration = 5;
-    project.vfx = [{ id: "impact", name: "Impact", time: .713, enabled: true, actorId: project.actors[0].id, joint: "RightHand", follow: true, position: [0, 0, 0], rotation: [0, 0, 0], scale: 1, libraryId: "source-id", effect: compositionPreset() }];
+    project.vfx = [{ id: "impact", name: "Impact", time: .713, enabled: true, actorId: project.actors[0].id, joint: "RightHand", follow: true, position: [0, 0, 0], rotation: [0, 0, 0], scale: 1, libraryId: "source-id", comment: 'Impact aligned with contact', effect: compositionPreset() }];
     expect(validateProject(project)).toEqual(project);
+    const invalidNote = structuredClone(project); invalidNote.vfx![0].comment = 'x'.repeat(2001); expect(() => validateProject(invalidNote)).toThrow(/comment/);
     const bad = structuredClone(project); bad.vfx![0].actorId = "missing"; expect(() => validateProject(bad)).toThrow(/actor/);
     bad.vfx![0].actorId = project.actors[0].id; bad.vfx![0].joint = "not-a-joint"; expect(() => validateProject(bad)).toThrow(/joint/);
     const result = exportAnimationProject(project), frame = result.sequences[0].sequence.children.find(f => f.properties.Time === .713)!;

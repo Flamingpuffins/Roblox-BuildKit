@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,24 @@ it("fails when a declared companion is absent or an existing sibling link is und
   expect(() => validateSkills(source)).toThrow("needs declared companion mirror");
   rmSync(path.join(source, "mirror"), { recursive: true });
   expect(() => validateSkills(source)).toThrow("Missing skill entrypoint: mirror/SKILL.md");
+});
+
+it("retains exact source-linked skills while updating companions, but rejects foreign links", () => {
+  const { root, source, installed } = fixture();
+  mkdirSync(installed);
+  const linked = path.join(installed, "building");
+  symlinkSync(path.join(source, "building"), linked, process.platform === "win32" ? "junction" : "dir");
+  expect(compareInstalled(source, installed, ["building"])).toEqual([]);
+  expect(installSkills(source, installed, ["building"]).installed).toEqual(["mirror"]);
+  expect(lstatSync(linked).isSymbolicLink()).toBe(true);
+  const foreign = path.join(root, "foreign");
+  cpSync(source, foreign, { recursive: true });
+  const foreignInstall = path.join(root, "foreign-install");
+  mkdirSync(foreignInstall);
+  symlinkSync(path.join(foreign, "building"), path.join(foreignInstall, "building"), process.platform === "win32" ? "junction" : "dir");
+  expect(() => installSkills(source, foreignInstall, ["building"])).toThrow(/symlink|source link/);
+  expect(readFileSync(path.join(foreign, "building", "SKILL.md"))).toEqual(readFileSync(path.join(source, "building", "SKILL.md")));
+  expect(existsSync(path.join(foreignInstall, "mirror"))).toBe(false);
 });
 
 it("rejects missing/escaping relative links, including reference definitions and paths with spaces", () => {

@@ -46,6 +46,30 @@ it("discovers schemas and invokes isolated Stage tools across a shared owner wit
     expect(opened.ops.total).toBe(0);
     expect(opened.generators.every((g: any) => !g.enabled)).toBe(true);
     const ops = [{ action: "build", args: { id: "fixture-op", kind: "prop", center: [0, 0, 0], parts: [{ id: "fixture-part", size: [2, 2, 2] }] } }];
+    const post = async (route: string, body: unknown) => {
+      const response = await fetch(`http://127.0.0.1:${viewerPort}${route}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const saved = await post("/library", { action: "save", name: "User snapshot", ops });
+    expect(saved.status).toBe(200);
+    expect((await post("/library", { action: "save", name: "User snapshot", ops })).status).toBe(400);
+    parsed(await call(owner, "rbx_enable_tools", { names: ["rbx_library_save"] }));
+    const updatedOps = structuredClone(ops); updatedOps[0].args.parts[0].size = [4, 4, 4];
+    const replacementPreset = parsed(await call(owner, "rbx_library_save", { name: "Ignored", overwriteFile: saved.body.preset.file, ops: updatedOps, detail: true }));
+    expect(replacementPreset).toMatchObject({ name: "User snapshot", origin: "user", ops: updatedOps });
+    const updated = await post("/library", { action: "overwrite", filename: saved.body.preset.file, name: "Ignored", ops });
+    expect(updated.status).toBe(200); expect(updated.body.preset.ops).toEqual(ops);
+    const snapshot = (await (await fetch(`http://127.0.0.1:${viewerPort}/stage/snapshot?session=${session}`)).json() as any).snapshot;
+    const source = snapshot.generations.find((g: any) => !g.error && g.ops.length && g.ops.length < 10);
+    if (source) {
+      const copied = parsed(await invoke(owner, "rbx_stage_session", { session: "copied", initialization: "empty", generators: [source.name] }));
+      expect(copied.ops.total).toBe(source.ops.length);
+      expect(copied.generators.every((g: any) => !g.enabled)).toBe(true);
+      const remove = parsed(await invoke(owner, "rbx_stage_patch", { session: "copied", instanceEpoch: copied.instance, expectedRevision: copied.revision, patches: [{ id: source.ops[0].args.id, remove: true }] }));
+      expect(remove).toBeTruthy();
+      expect(parsed(await invoke(owner, "rbx_stage_status", { session: "copied" })).ops.total).toBe(source.ops.length - 1);
+      parsed(await invoke(owner, "rbx_stage_session", { session: "copied", action: "close", discard: true }));
+    }
     expect((await invoke(agent, "rbx_stage_build", { session, ops })).isError).not.toBe(true);
     const status = parsed(await invoke(owner, "rbx_stage_status", { session }));
     expect(status).toMatchObject({ dirty: true, ops: { total: 1 } });
@@ -80,6 +104,25 @@ it("discovers schemas and invokes isolated Stage tools across a shared owner wit
     parsed(await call(agent, "rbx_enable_tools", { names: ["rbx_stage_build"] }));
     expect((await agent.listTools()).tools.some(tool => tool.name === "rbx_stage_build")).toBe(true);
     expect(notifications).toBeGreaterThan(0);
+    // Audit every advertised input against the SDK's callable schema, without
+    // executing any additional tools (enabling alone must not mutate Studio).
+    const discovered: any[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = parsed(await call(agent, "rbx_list_tools", { schemas: true, offset, limit: 100 }));
+      discovered.push(...page.tools);
+      offset = page.nextOffset;
+      expect(discovered.length).toBeLessThanOrEqual(page.total);
+    }
+    expect(new Set(discovered.map(tool => tool.name)).size).toBe(discovered.length);
+    for (let start = 0; start < discovered.length; start += 50) {
+      expect(parsed(await call(agent, "rbx_enable_tools", { names: discovered.slice(start, start + 50).map(tool => tool.name) })).unknown).toEqual([]);
+    }
+    const callable = (await agent.listTools()).tools;
+    expect(callable.length).toBe(discovered.length);
+    for (const tool of discovered) {
+      expect(callable.find(entry => entry.name === tool.name)?.inputSchema, tool.name).toEqual(tool.inputSchema);
+    }
   } finally {
     for (const client of clients.reverse()) await client.close();
     expect(path.dirname(dir)).toBe(tmpdir());

@@ -72,6 +72,25 @@ than reusing the BuildKit place-name filter.
 
 ## Troubleshooting and evidence
 
+Classify failures before retrying:
+
+- `Transport closed` means the host's MCP connection is unavailable, before tool
+  argument validation. Reconnect it through the host; `rbx_dev_reload` cannot repair
+  a dead transport. Do not repeatedly call it or launch a replacement bridge merely
+  to conceal the connection failure.
+- An unknown/hidden tool needs fresh discovery and enablement, not guessed arguments.
+  An input-validation error needs the current `schemas:true` contract and its action
+  constraints. JSON Schema does not express every server-side refinement.
+- `artifact-mismatch` means compiled files do not match their build stamp; it does
+  not prove they are old. Rebuild/stamp and refresh the authorized process, then verify
+  its loaded identity. Do not stamp arbitrary stale files just to make status green.
+- A revision conflict needs read/reconcile before retrying. A timeout after a mutation
+  needs readback because the operation may already have completed.
+
+If MCP status is unavailable but the known viewer is reachable, its read-only
+`/runtime/status` reports viewer-owner identity. The bridge uses `/status`; they
+are different endpoints. A healthy viewer does not prove the host MCP reconnected.
+
 On stale/disconnected results, inspect connection and process ownership before
 repeating writes. A timeout does not prove that a mutation failed: read back first.
 `rbx_status` distinguishes the local MCP process from bridge/viewer owners and

@@ -474,6 +474,7 @@ textarea::placeholder { color: #657388; }
 .ui-bar-fill { position: absolute; inset: 0 auto 0 0; background: var(--ui-accent, #d4af37); }
 .ui-bar-label { position: relative; z-index: 1; display: block; color: var(--ui-text, #ebebf0); font-size: 11px; line-height: 18px; text-align: center; }
 .ui-icon { display: block; object-fit: contain; border-radius: var(--ui-corner, 4px); }
+.ui-icon > .ui-icon { width: 100%; height: 100%; }
 .ui-icon-placeholder { display: grid; place-items: center; background: var(--ui-surface-alt, #2a2a34); color: var(--ui-text-muted, #9696a5); font-size: 10px; }
 .ui-icon-button { border: 0; padding: 0; background: transparent; min-height: 0; }
 .ui-icon-button:hover:not(:disabled) { background: transparent; transform: none; }
@@ -1306,6 +1307,16 @@ html.positioning-mode .renderer-pan-layer > .preview-root {
 .renderer-popover .button-row { gap: 6px; }
 .renderer-popover .button-row > * { min-width: 0; }
 .renderer-popover .connection-form { margin: 0; padding: 0; border-top: 0; }
+.renderer-popover .connection-form { display:grid; gap:12px; }
+.renderer-popover .connection-form label { display:grid; gap:6px; margin:0; min-width:0; }
+.renderer-popover .connection-form .check-row { display:flex; gap:8px; align-items:center; }
+.renderer-popover details.inspector-section { margin:8px 0; border:1px solid var(--seam-strong); border-radius:3px; }
+.renderer-popover details.inspector-section > summary { display:list-item; list-style:disclosure-closed inside; padding:8px; cursor:pointer; color:var(--ink-2); }
+.renderer-popover details.inspector-section[open] > summary { list-style-type:disclosure-open; border-bottom:1px solid var(--seam); }
+.renderer-popover details.inspector-section > :not(summary) { margin:8px; }
+.explorer-collapse { flex:0 0 22px; width:22px; min-height:22px; padding:1px; background:transparent; border:0; color:var(--muted); }
+.explorer-row .explorer-rename { opacity:0; }
+.explorer-row:hover .explorer-rename,.explorer-row:focus-within .explorer-rename { opacity:1; }
 
 /* Compact inspector appearance controls use one keyboard-accessible HSL wheel. */
 .inspector-appearance { margin-top: 10px; border-top: 1px solid var(--line-soft); }

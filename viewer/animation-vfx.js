@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createLibraryCard, libraryDeleteButton } from './library-card.js';
 import { RIG_JOINTS } from "./animation-model.js";
 import { snapTime } from "./animation-project.js";
 import { toVfxProject } from "./vfx-model.js";
@@ -12,7 +13,14 @@ export function createAnimationVfx({ view, getProject, getTime, edit, seek, reso
   function run(fn) { try { fn(); refresh(); } catch (error) { status.textContent = error.message; } }
   async function loadLibrary() {
     try { const response = await fetch("/vfx/presets"), data = await response.json(); if (!response.ok || !data.ok) throw Error(data.error || "VFX library unavailable"); library = data.presets; $("vfx-library").replaceChildren(...library.map(entry => new Option(entry.name, entry.id))); $("vfx-add").disabled = !library.length; if (!library.length) $("vfx-library").add(new Option("Save an effect in VFX Studio first", "")); }
-    catch (error) { $("vfx-library").replaceChildren(new Option(error.message, "")); $("vfx-add").disabled = true; }
+    catch (error) { library = []; $("vfx-library").replaceChildren(new Option(error.message, "")); $("vfx-add").disabled = true; }
+    let cards = $('vfx-library-cards');
+    if (!cards) { cards = document.createElement('div'); cards.id = 'vfx-library-cards'; $('vfx-add').after(cards); }
+    cards.replaceChildren(...library.map(entry => {
+      const add = document.createElement('button'); add.textContent = 'Add at current frame';
+      add.onclick = () => { $('vfx-library').value = entry.id; $('vfx-add').click(); };
+      return createLibraryCard(entry.name, 'VFX preset · editable copy', [add, libraryDeleteButton(entry.name, '/vfx/presets?id='+encodeURIComponent(entry.id), loadLibrary)]);
+    }));
   }
   $("vfx-refresh").onclick = loadLibrary;
   $("vfx-add").onclick = () => run(() => {
@@ -43,6 +51,9 @@ export function createAnimationVfx({ view, getProject, getTime, edit, seek, reso
     field("Name", "name"); field("Frame", "frame"); field("Enabled", "enabled"); field("Attach to", "actorId", [["World", ""], ...getProject().actors.map(a => [a.name, a.id])]);
     if (cue.actorId) { field("Joint", "joint", RIG_JOINTS[getProject().actors.find(a => a.id === cue.actorId).rig].map(j => [j, j])); field("Follow joint", "follow"); }
     field("Offset x,y,z", "position"); field("Rotation ° x,y,z", "rotation"); field("Scale", "scale");
+    const noteLabel = document.createElement('label'); noteLabel.textContent = 'Keyframe note';
+    const note = document.createElement('textarea'); note.id = 'cue-comment'; note.maxLength = 2000; note.rows = 3; note.value = cue.comment || ''; note.setAttribute('aria-label', 'VFX keyframe note');
+    note.onchange = () => run(() => edit('VFX keyframe note', () => { cues().find(item => item.id === selected).comment = note.value; })); noteLabel.append(note); fields.append(noteLabel);
     const remove = document.createElement("button"); remove.textContent = "Remove VFX cue"; remove.id = "vfx-remove"; remove.onclick = () => run(() => edit("Remove VFX cue", () => getProject().vfx = cues().filter(c => c.id !== selected))); fields.append(remove);
   }
   function tracks(container) {
@@ -52,6 +63,7 @@ export function createAnimationVfx({ view, getProject, getTime, edit, seek, reso
       const row = document.createElement("div"); row.className = "track-row vfx-cue-track"; const name = document.createElement("button"); name.className = "track-label"; name.textContent = cue.name; name.onclick = () => { selected = cue.id; refresh(); seek(cue.time); };
       const lane = document.createElement("div"); lane.className = "track-lane"; const key = document.createElement("button"); key.className = "key-diamond"; key.textContent = "◆"; key.style.left = `${cue.time / getProject().duration * 100}%`; key.title = `${cue.name}: frame ${Math.round(cue.time * getProject().fps)} (${cue.time.toFixed(3)}s)`; key.setAttribute("aria-label", key.title); key.onclick = name.onclick;
       key.onkeydown = event => { if (!["ArrowLeft", "ArrowRight", "Delete"].includes(event.key)) return; event.preventDefault(); selected = cue.id; run(() => edit("Move/remove VFX cue", () => { if (event.key === "Delete") getProject().vfx = cues().filter(c => c.id !== cue.id); else cues().find(c => c.id === cue.id).time = snapTime(getProject(), cue.time + (event.key === "ArrowLeft" ? -1 : 1) / getProject().fps); })); };
+      if (cue.comment) { key.title += `\n${cue.comment}`; key.setAttribute('aria-label', key.title); key.classList.add('has-comment'); }
       const span = document.createElement("div"); span.className = "vfx-cue-duration"; span.style.left = key.style.left; span.style.width = `${Math.min(cue.effect.duration, getProject().duration - cue.time) / getProject().duration * 100}%`; lane.append(span, key); row.append(name, lane); container.append(row);
     }
   }
@@ -69,7 +81,9 @@ export function createAnimationVfx({ view, getProject, getTime, edit, seek, reso
       const offset = new THREE.Matrix4().compose(new THREE.Vector3(...cue.position), new THREE.Quaternion().setFromEuler(new THREE.Euler(...cue.rotation, "XYZ")), new THREE.Vector3().setScalar(cue.scale));
       preview.renderer.sample(time - cue.time, { origin: origin.clone().multiply(offset) });
     }
-    const bloom = active.reduce((result, cue) => cue.effect.bloom.strength > result.strength ? cue.effect.bloom : result, { strength: 0, radius: .4, threshold: .75 });
+    // Bloom affects the entire scene, including emissive props. Keep it stable
+    // across cue boundaries; cue-local emission still starts and stops normally.
+    const bloom = cues().filter(cue => cue.enabled).reduce((result, cue) => cue.effect.bloom.strength > result.strength ? cue.effect.bloom : result, { strength: 0, radius: .4, threshold: .75 });
     const signature = JSON.stringify(bloom); if (signature !== glow) { glow = signature; view.setBloom(bloom).catch(error => status.textContent = error.message); }
   }
   void loadLibrary();

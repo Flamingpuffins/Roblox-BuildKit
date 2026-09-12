@@ -47,6 +47,7 @@ local function sample()
 	local record = { kind = "perf", sessionId = sessionId, testSession = true, ts = DateTime.now():ToIsoDate(), stats = {
 		FrameTime = number("FrameTime"), HeartbeatTime = number("HeartbeatTime"), PhysicsStepTime = number("PhysicsStepTime"),
 		RenderCPUFrameTime = number("RenderCPUFrameTime"), RenderGPUFrameTime = number("RenderGPUFrameTime"), InstanceCount = number("InstanceCount"), totalMemoryMb = totalMemory(),
+		DataReceiveKbps = number("DataReceiveKbps"), DataSendKbps = number("DataSendKbps"), PhysicsReceiveKbps = number("PhysicsReceiveKbps"), PhysicsSendKbps = number("PhysicsSendKbps"),
 	}, memoryCategories = memoryCategories() }
 	if next(timings) then record.timings = timings; timings = {} end
 	post(record); count += 1

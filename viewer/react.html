@@ -17,7 +17,7 @@
 </main>
 <aside id="story-source" class="workbench-panel" data-panel="story-source" aria-label="Stories">
   <h2 class="panel-title">Stories</h2><div class="panel-body">
-    <form id="connect"><label for="root">Synced workspace</label><input id="root" placeholder="Absolute path to your Synced folder" required><button>Connect workspace</button></form>
+    <details class="panel-section" open><summary>Workspace connection</summary><div class="panel-section-body"><form id="connect"><label for="root">Synced workspace</label><input id="root" placeholder="Absolute path to your Synced folder" required><button>Connect workspace</button></form></div></details>
     <label for="stories">Story</label><select id="stories"><option value="">Connect a workspace first</option></select>
     <div class="row"><button id="reload">Reload</button><label class="check"><input type="checkbox" id="auto" checked> Auto-refresh</label></div>
     <p class="hint">Synced Luau files are read, never rewritten by this preview.</p>

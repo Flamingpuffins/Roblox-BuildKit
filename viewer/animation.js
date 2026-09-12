@@ -1,5 +1,11 @@
 import * as THREE from "three";
-import { initScene } from "./shared.js";
+import { createLibraryCard, libraryDeleteButton } from './library-card.js';
+import { avatarThumbnail, clearAvatarThumbnails } from './avatar-thumbnail.js';
+import { retargetAnimation } from './animation-retarget.js';
+import { animationQuality } from './animation-quality.js';
+import { initScene, addPart } from "./shared.js";
+import { disposeObject } from './viewport.js';
+import { directorPropPart } from './director-scene.js';
 import { setupPanelLayout } from "./panel-layout.js";
 import { applyWorkbenchNavigation } from "./workbench-nav.js";
 import { loadLiveAvatar } from "./avatar-model.js";
@@ -8,25 +14,106 @@ import { createDirectorHistory } from "./director-history.js";
 import { RIG_JOINTS, clone } from "./animation-model.js";
 import { toAnimationProject, validateProject, createActor, sampleActor, sampleCamera, snapTime, timelineTime, keyAt, upsertKey, moveKey, formatTime } from "./animation-project.js";
 import { createAnimationVfx } from "./animation-vfx.js";
+import { setupAnimationTransform } from "./animation-transform.js";
 
 const $ = id => document.getElementById(id), status = $("status"), viewport = $("viewport"), playhead = $("playhead");
 let project = toAnimationProject(), actorId = project.actors[0].id, selected = "RightUpperArm", playing = false, time = 0, draft = null, outfits = [], disposed = false;
 const history = createDirectorHistory(project), characters = new Map(), labels = new Map();
+const collapsedActors = new Set();
 // Keep the authored shot identical when docks move or the preview is rendered at 16:9.
 const view = await initScene({ container: viewport, studio: true, aspect: 16 / 9 });
 const { scene, camera, renderer, controls } = view;
+const propsRoot = new THREE.Group(); propsRoot.name = 'Animator scene props'; scene.add(propsRoot);
+let renderedProps = null, propPresets = [];
+function renderProps() {
+  if (renderedProps === project.props) return;
+  renderedProps = project.props;
+  for (const child of [...propsRoot.children]) { propsRoot.remove(child); disposeObject(child); }
+  for (const prop of project.props || []) {
+    const group = new THREE.Group(); propsRoot.add(group); group.position.fromArray(prop.position); group.rotation.set(...prop.rotation.map(THREE.MathUtils.degToRad)); group.scale.setScalar(prop.scale);
+    for (const op of prop.ops) for (const part of op.args.parts) addPart(group, directorPropPart(prop, op.args, part));
+  }
+  $('animation-props').replaceChildren(...(project.props || []).map((prop, index) => {
+    const row = document.createElement('fieldset'), legend = document.createElement('legend'); legend.textContent = prop.name; row.append(legend);
+    for (const key of ['position', 'rotation', 'scale']) {
+      const label = document.createElement('label'); label.textContent = key === 'rotation' ? 'Rotation °' : key;
+      const input = document.createElement('input'); input.setAttribute('aria-label', `${prop.name} ${key}`); input.value = Array.isArray(prop[key]) ? prop[key].join(', ') : prop[key];
+      input.onchange = report(() => { edit(`Prop ${key}`, () => { project.props[index][key] = key === 'scale' ? Number(input.value) : input.value.split(',').map(value => value.trim() ? Number(value) : NaN); }); renderPose(); }); label.append(input); row.append(label);
+    }
+    const remove = document.createElement('button'); remove.textContent = 'Remove from scene'; remove.onclick = report(() => { edit('Remove scene prop', () => project.props.splice(index, 1)); renderPose(); }); row.append(remove); return row;
+  }));
+}
+async function loadPropPresets() {
+  const response = await fetch('/library'), data = await response.json(); if (!response.ok || !Array.isArray(data.presets)) throw Error(data.error || 'Scene library unavailable');
+  propPresets = [...(data.sources || []), ...data.presets].filter(preset => preset.ops?.length && preset.ops.every(op => Array.isArray(op.args?.parts)));
+  $('animation-prop-preset').replaceChildren(...propPresets.map((preset, index) => new Option(preset.name || preset.file, String(index)))); $('animation-prop-add').disabled = !propPresets.length;
+  let cards = $('animation-prop-library-cards');
+  if (!cards) { cards = document.createElement('div'); cards.id = 'animation-prop-library-cards'; $('animation-prop-add').after(cards); }
+  cards.replaceChildren(...propPresets.map((preset, index) => {
+    const add = document.createElement('button'); add.textContent = 'Add to scene';
+    add.onclick = () => { $('animation-prop-preset').value = String(index); $('animation-prop-add').click(); };
+    return createLibraryCard(preset.name || preset.file, 'Stage / Mirror preset', [add, ...(preset.file ? [libraryDeleteButton(preset.name || preset.file, '/library', loadPropPresets, {action:'delete',filename:preset.file})] : [])]);
+  }));
+}
+$('animation-prop-refresh').onclick = async () => { try { await loadPropPresets(); } catch (error) { status.textContent = error.message; } };
+$('animation-prop-add').onclick = () => {
+  try {
+    const preset = propPresets[Number($('animation-prop-preset').value)]; if (!preset) throw Error('Choose a built preset first');
+    edit('Add scene prop', () => { (project.props ||= []).push({ source:'library', name:preset.name || preset.file, ops:clone(preset.ops), position:[0,0,0], rotation:[0,0,0], scale:1, size:[2,2,2], colour:'ffffff' }); }); renderPose();
+  } catch (error) { status.textContent = error.message; }
+};
 camera.position.set(0, 3, -12); controls.target.set(0, 3, 0); camera.fov = 60; camera.updateProjectionMatrix(); controls.update();
 let navigation, savedCamera = null;
 function navigate() { controls.enabled = $("camera-mode").value === "orbit"; navigation = setupDirectorCamera({ camera, controls, element: renderer.domElement, mode: $("camera-mode").value, speed: 7, onFrame: view.onFrame }); }
 navigate();
 renderer.domElement.setAttribute("aria-label", "Animation viewport. Click a body part to select its track. Right-drag to navigate.");
 const selectionBox = new THREE.BoxHelper(undefined, 0x4da7ff); selectionBox.visible = false; scene.add(selectionBox);
+let wholeAvatarSelected = false, highlightedModel = null;
+const highlightParts = [], highlightMaterial = new THREE.MeshBasicMaterial({color:0x42aaff,transparent:true,opacity:.24,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+addEventListener('pagehide', event => { if (!event.persisted) { highlightAvatar(null); highlightMaterial.dispose(); } });
+function highlightAvatar(object) {
+  if (object !== highlightedModel) {
+    for (const {overlay} of highlightParts) scene.remove(overlay);
+    highlightParts.length = 0; highlightedModel = object;
+    object?.traverse(mesh => { if (mesh.isMesh && mesh.visible && [mesh.material].flat().some(material => material.visible && material.opacity > 0)) {
+      const overlay = new THREE.Mesh(mesh.geometry, highlightMaterial); overlay.matrixAutoUpdate = false; overlay.renderOrder = 2;
+      scene.add(overlay); highlightParts.push({mesh,overlay});
+    } });
+  }
+  for (const {mesh,overlay} of highlightParts) { overlay.matrix.copy(mesh.matrixWorld); overlay.visible = mesh.visible; }
+}
+const editing = setupAnimationTransform({ scene, camera, controls, canvas: renderer.domElement,
+  getSelection: () => ({ model: characters.get(actorId)?.model, part: selected, enabled: !playing && !savedCamera }),
+  onPose: pose => { draft = pose; renderPose(); status.textContent = `Adjusted ${selected} · add/update keyframe to keep this pose`; },
+  onError: error => { status.textContent = error.message; }
+});
 const actor = () => project.actors.find(item => item.id === actorId) || project.actors[0];
 const keys = () => selected === "Camera" ? project.camera.keyframes : selected ? (actor().tracks[selected] ||= []) : [];
 const report = fn => async (...args) => { try { await fn(...args); } catch (error) { status.textContent = error.message; } };
-function record(label) { project = validateProject(project); history.record(project, label); renderTimeline(); updateHistory(); vfx.refresh(); }
+function record(label) { project = validateProject(project); history.record(project, label); renderTimeline(); updateHistory(); vfx.refresh(); renderQuality(); }
+function renderQuality() {
+  const report = animationQuality(project), container = $('animation-quality-report');
+  container.replaceChildren();
+  const summary = document.createElement('small'); summary.textContent = report.totalFindings ? report.totalFindings + ' advisory findings · highest rank ' + report.highestRank : 'No sampled advisories. Review motion and contacts visually.'; container.append(summary);
+  for (const warning of report.warnings) {
+    const button = document.createElement('button'); button.textContent = 'R' + warning.rank + ' · ' + warning.joint + ' · ' + warning.time.toFixed(2) + 's · ' + warning.code;
+    button.title = warning.message; button.onclick = () => { selectTrack(warning.actorId,warning.joint); seek(warning.time); status.textContent = warning.message; }; container.append(button);
+  }
+  const details = document.createElement('details'), label = document.createElement('summary'), json = document.createElement('pre');
+  label.textContent = 'Model-readable evidence'; json.textContent = JSON.stringify(report,null,2); details.append(label,json); container.append(details);
+}
 function edit(label, fn) { const before = clone(project); try { fn(); record(label); } catch (error) { project = before; throw error; } }
-function updateHistory() { const state = history.state(); $("undo").disabled = !state.canUndo; $("redo").disabled = !state.canRedo; }
+function updateHistory() {
+  const state = history.state(); $('undo').disabled = !state.canUndo; $('redo').disabled = !state.canRedo;
+  $('animation-history-position').textContent = `${state.index + 1} / ${state.entries.length} · This session`;
+  $('animation-history-list').replaceChildren(...state.entries.map(entry => {
+    const button = document.createElement('button'); button.type = 'button'; button.textContent = `${entry.index + 1}. ${entry.label}`;
+    button.dataset.historyIndex = entry.index;
+    if (entry.index === state.index) button.setAttribute('aria-current', 'step');
+    button.onclick = () => { const next = history.select(entry.index); if (next) setProject(next, false); };
+    return button;
+  }));
+}
 function cameraPreview(enabled) {
   if (enabled && project.camera.keyframes.length) {
     if (!savedCamera) { savedCamera = { position: camera.position.clone(), quaternion: camera.quaternion.clone(), fov: camera.fov, target: controls.target.clone() }; navigation?.dispose(); navigation = null; controls.enabled = false; }
@@ -54,12 +141,39 @@ const vfx = createAnimationVfx({ view, getProject: () => project, getTime: () =>
 
 function baseOutfit(rig) { return { assets: [], rigType: rig, bodyColors: Object.fromEntries(["head", "torso", "leftArm", "rightArm", "leftLeg", "rightLeg"].map(name => [name, "c08e6c"])) }; }
 function currentOutfit() { try { const value = JSON.parse(localStorage.getItem("buildkit.avatar.last.v1") || "null"); return value && Array.isArray(value.assets) ? value : null; } catch { return null; } }
-function outfitChoice() {
-  let outfit;
-  if ($("avatar-outfit").value === "project") return clone(actor().outfit || baseOutfit(actor().rig));
-  if ($("avatar-outfit").value === "current") outfit = currentOutfit();
-  else if ($("avatar-outfit").value !== "base") outfit = outfits.find(item => item.id === $("avatar-outfit").value)?.outfit;
-  return { ...(outfit || baseOutfit(actor().rig)), rigType: actor().rig };
+let replacementTarget = '', replacementPreset = '';
+function avatarChoices() {
+  const current = currentOutfit();
+  return [...outfits, ...(current ? [{id:'current', name:'Current Avatar', outfit:current}] : []), {id:'base', name:'Base character', outfit:baseOutfit('R15')}];
+}
+function updateReplacement() {
+  const target = project.actors.find(item => item.id === replacementTarget), preset = avatarChoices().find(item => item.id === replacementPreset);
+  $('avatar-replace').disabled = !target || !preset;
+  $('avatar-replace-selection').textContent = target && preset ? `Replace ${target.name} with ${preset.name}` : 'Select an avatar and a preset.';
+  document.getElementById('avatar-preset-delete')?.remove();
+  if (preset && outfits.some(item => item.id === preset.id)) {
+    const remove = libraryDeleteButton(preset.name, '/avatar/library?id='+encodeURIComponent(preset.id), async () => { replacementPreset = ''; await loadOutfits(); });
+    remove.id = 'avatar-preset-delete'; $('avatar-replace').after(remove);
+  }
+}
+function renderAvatarCards() {
+  const query = $('avatar-library-search').value.trim().toLocaleLowerCase();
+  const choices = avatarChoices().filter(item => item.name.toLocaleLowerCase().includes(query));
+  clearAvatarThumbnails($('animation-avatar-library-cards'));
+  $('animation-avatar-library-cards').replaceChildren(...choices.map(item => {
+    const card = document.createElement('button'); card.type = 'button'; card.className = 'bk-library-card avatar-preset-card'; card.dataset.avatarPreset = item.id;
+    const title = document.createElement('strong'); title.className = 'bk-library-title'; title.textContent = item.name;
+    card.append(avatarThumbnail(item.outfit, item.name), title);
+    card.setAttribute('aria-pressed', String(item.id === replacementPreset));
+    card.onclick = () => {
+      replacementPreset = item.id;
+      for (const node of $('animation-avatar-library-cards').children) node.setAttribute('aria-pressed', String(node.dataset.avatarPreset === item.id));
+      updateReplacement();
+    };
+    return card;
+  }));
+  if (!choices.length) $('animation-avatar-library-cards').textContent = 'No matching avatars.';
+  updateReplacement();
 }
 async function syncCharacters() {
   for (const [id, entry] of characters) if (!project.actors.some(item => item.id === id)) { entry.model?.object.removeFromParent(); entry.model?.dispose(); characters.delete(id); }
@@ -81,10 +195,10 @@ async function syncCharacters() {
 }
 async function loadOutfits() {
   try { const result = await request("/avatar/library"); outfits = result.outfits || []; } catch { /* base and current remain usable */ }
-  $("avatar-outfit").replaceChildren(new Option("Project outfit", "project"), new Option("Current Avatar", "current"), new Option("Base character", "base"), ...outfits.map(item => new Option(item.name, item.id)));
-  $("avatar-outfit").value = actor().outfit ? "project" : "base";
+  renderAvatarCards();
 }
 function renderPose() {
+  renderProps();
   for (const item of project.actors) {
     const entry = characters.get(item.id); if (!entry?.model) continue;
     const poses = sampleActor(item, time); if (draft && item.id === actorId && selected !== "Camera") poses[selected] = draft;
@@ -93,7 +207,9 @@ function renderPose() {
     entry.model.object.position.fromArray(item.position); entry.model.object.rotation.set(...item.rotation, "XYZ"); entry.model.object.updateMatrixWorld(true);
   }
   const current = characters.get(actorId), mesh = current?.parts.get(selected);
-  selectionBox.visible = Boolean(mesh); if (mesh) selectionBox.setFromObject(mesh);
+  const whole = wholeAvatarSelected ? current?.model?.object : null;
+  highlightAvatar(whole || null);
+  selectionBox.visible = Boolean(whole || mesh); if (whole || mesh) selectionBox.setFromObject(whole || mesh);
   for (const [joint, label] of labels) {
     const part = current?.parts.get(joint); label.hidden = joint !== selected || !part; if (label.hidden) continue;
     const point = new THREE.Box3().setFromObject(part).getCenter(new THREE.Vector3()).project(camera);
@@ -105,31 +221,47 @@ function renderPose() {
   $("timer").textContent = `${formatTime(time, project.fps)} / ${formatTime(project.duration, project.fps)}`;
   cameraPreview(playing || $("camera-preview").checked);
   vfx.render(time);
+  editing.sync();
   $("keyframes").style.setProperty("--playhead", `${time / project.duration * 100}%`);
 }
 function refreshSelection() {
-  $("selected-joint").textContent = selected === null ? "No track selected" : selected === "Camera" ? "Camera · CFrame / FOV" : `${actor().name} / ${selected}`;
+  $("selected-joint").textContent = selected === null ? (wholeAvatarSelected ? actor().name + ' · whole avatar' : "No track selected") : selected === "Camera" ? "Camera · CFrame / FOV" : `${actor().name} / ${selected}`;
   const pose = selected === "Camera" ? null : (draft || sampleActor(actor(), time)[selected]);
-  for (const [index, name] of ["pitch", "yaw", "roll"].entries()) { $(name).disabled = !pose; const degrees = (pose?.rotation[index] || 0) * 180 / Math.PI; $(name).value = degrees; $(`${name}-value`).textContent = `${degrees.toFixed(1)}°`; }
-  for (const [index, axis] of ["x", "y", "z"].entries()) { $(`pose-${axis}`).disabled = !pose; $(`pose-${axis}`).value = pose?.position[index] || 0; }
   $("add-keyframe").disabled = !pose;
   const key = keyAt(keys(), time);
   $("camera-cut").disabled = selected !== "Camera"; $("camera-cut").checked = selected === "Camera" && Boolean(key?.cut);
   $("key-time").value = time; $("key-time").max = project.duration; $("key-time").step = 1 / project.fps;
   $("easing-style").value = key?.easing?.style || "Linear"; $("easing-direction").value = key?.easing?.direction || "InOut"; $("key-comment").value = key?.comment || "";
   $("remove-keyframe").disabled = !key; $("move-key").disabled = !key; $("update-key").disabled = !key;
-  $("joint-list").querySelectorAll("button").forEach(button => button.classList.toggle("active", button.textContent === selected));
+  $("animation-explorer").querySelectorAll("button[data-joint]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.actor === actorId && button.dataset.joint === selected)));
 }
-function selectTrack(id, joint) { pause(); actorId = id; selected = joint; draft = null; renderActor(); renderTimeline(); renderPose(); }
+function selectTrack(id, joint) { pause(); actorId = id; selected = joint; wholeAvatarSelected = joint === null; draft = null; renderActor(); renderTimeline(); renderPose(); }
 function renderActor() {
   const item = actor(); actorId = item.id;
   if (selected !== null && selected !== "Camera" && !RIG_JOINTS[item.rig].includes(selected)) selected = RIG_JOINTS[item.rig][0];
   $("actor").replaceChildren(...project.actors.map(item => new Option(item.name, item.id))); $("actor").value = actorId;
   $("actor-name").value = item.name; $("rig").value = item.rig; $("priority").value = item.priority;
-  $("avatar-outfit").value = item.outfit ? "project" : "base";
+  if (!project.actors.some(item => item.id === replacementTarget)) replacementTarget = '';
+  $('avatar-replace-target').replaceChildren(new Option('Choose an avatar…', ''), ...project.actors.map(item => new Option(item.name, item.id)));
+  $('avatar-replace-target').value = replacementTarget; updateReplacement();
   ["x", "y", "z"].forEach((axis, i) => $(`actor-${axis}`).value = item.position[i]); $("actor-heading").value = item.rotation[1] * 180 / Math.PI;
   $("remove-actor").disabled = project.actors.length === 1; $("add-actor").disabled = project.actors.length >= 8;
-  $("joint-list").replaceChildren(...RIG_JOINTS[item.rig].map(joint => { const button = document.createElement("button"); button.textContent = joint; button.onclick = () => selectTrack(actorId, joint); return button; }));
+  const explorer = $("animation-explorer"), closed = new Set([...explorer.querySelectorAll('details:not([open])')].map(node => node.dataset.actor));
+  const focused = document.activeElement?.closest('#animation-explorer button')?.dataset;
+  explorer.replaceChildren(...project.actors.map(item => {
+    const group = document.createElement("details"), summary = document.createElement("summary");
+    group.className = "avatar-explorer-row"; group.dataset.actor = item.id; group.open = !closed.has(item.id);
+    const select = document.createElement('button'); select.type = 'button'; select.textContent = `${item.name} · ${item.rig}`; select.dataset.selectAvatar = item.id;
+    select.setAttribute('aria-pressed', String(wholeAvatarSelected && actorId === item.id));
+    select.onclick = event => { event.preventDefault(); selectTrack(item.id, null); };
+    summary.append(select); group.append(summary);
+    for (const joint of RIG_JOINTS[item.rig]) {
+      const button = document.createElement("button"); button.type = "button"; button.textContent = joint;
+      Object.assign(button.dataset, { actor:item.id, joint }); button.onclick = () => selectTrack(item.id, joint); group.append(button);
+    }
+    return group;
+  }));
+  if (focused) [...explorer.querySelectorAll('button')].find(button => button.dataset.actor === focused.actor && button.dataset.joint === focused.joint)?.focus({preventScroll:true});
   labels.forEach(label => label.remove()); labels.clear();
   for (const joint of RIG_JOINTS[item.rig]) { const label = document.createElement("button"); label.type = "button"; label.className = "joint-label"; label.textContent = joint; label.onclick = () => selectTrack(actorId, joint); label.hidden = true; viewport.append(label); labels.set(joint, label); }
   refreshSelection();
@@ -159,8 +291,11 @@ function renderTimeline() {
     row.append(label, lane); container.append(row);
   }
   for (const item of project.actors) {
-    const heading = document.createElement("button"); heading.className = "track-group"; heading.textContent = `${item.name} · ${item.rig}`; heading.onclick = () => selectTrack(item.id, RIG_JOINTS[item.rig].includes(selected) ? selected : RIG_JOINTS[item.rig][0]); container.append(heading);
-    for (const joint of RIG_JOINTS[item.rig]) row(item.id, joint, item.tracks[joint] || [], joint);
+    const collapsed = collapsedActors.has(item.id);
+    const heading = document.createElement("button"); heading.className = "track-group"; heading.dataset.actorGroup = item.id;
+    heading.textContent = `${collapsed ? '▸' : '▾'} ${item.name} · ${item.rig}`; heading.setAttribute('aria-expanded', String(!collapsed));
+    heading.onclick = () => { if (collapsed) collapsedActors.delete(item.id); else collapsedActors.add(item.id); renderTimeline(); container.querySelector(`[data-actor-group="${CSS.escape(item.id)}"]`)?.focus(); }; container.append(heading);
+    if (!collapsed) for (const joint of RIG_JOINTS[item.rig]) row(item.id, joint, item.tracks[joint] || [], joint);
   }
   row(actorId, "Camera", project.camera.keyframes, "Camera · CFrame / FOV");
   vfx.tracks(container);
@@ -202,19 +337,33 @@ function setProject(input, resetHistory = true) {
   if (input.version === 1 && currentOutfit()) next.actors[0].outfit = { ...currentOutfit(), rigType: next.actors[0].rig };
   pause(); $("camera-preview").checked = false; cameraPreview(false); project = next; draft = null; time = 0;
   $("name").value = project.name; $("duration").value = $("timeline-duration").value = project.duration; $("fps").value = project.fps; $("looping").checked = project.looping; playhead.max = project.duration; playhead.step = "any"; playhead.value = 0;
-  if (resetHistory) history.reset(project); renderActor(); renderTimeline(); updateHistory(); vfx.refresh(); void syncCharacters();
+  if (resetHistory) history.reset(project); renderActor(); renderTimeline(); updateHistory(); vfx.refresh(); renderQuality(); void syncCharacters();
 }
 
-$("actor").onchange = () => selectTrack($("actor").value, selected);
+$("actor").onchange = () => selectTrack($("actor").value, null);
 $("add-actor").onclick = report(() => { edit("Add avatar", () => { const next = createActor($("rig").value, `avatar-${crypto.randomUUID().slice(0, 8)}`, `Avatar ${project.actors.length + 1}`); next.position[0] = project.actors.length * 4; project.actors.push(next); actorId = next.id; }); renderActor(); void syncCharacters(); });
 $("remove-actor").onclick = report(() => { if (project.actors.length === 1 || !confirm(`Remove ${actor().name} and its animation tracks?`)) return; edit("Remove avatar", () => { project.actors = project.actors.filter(item => item.id !== actorId); actorId = project.actors[0].id; }); renderActor(); void syncCharacters(); });
 $("actor-name").onchange = report(() => { edit("Rename avatar", () => actor().name = $("actor-name").value.trim()); renderActor(); });
-$("rig").onchange = report(() => { const rig = $("rig").value; if (Object.values(actor().tracks).some(keys => keys.length) && !confirm("Changing this avatar's rig clears its joint tracks. Continue?")) { $("rig").value = actor().rig; return; } edit("Change rig", () => { actor().rig = rig; actor().tracks = createActor(rig).tracks; if (actor().outfit) actor().outfit.rigType = rig; }); renderActor(); void syncCharacters(); });
+$("rig").onchange = report(() => {
+  const rig = $("rig").value;
+  if (rig === actor().rig) return;
+  if (!confirm('Convert animation to ' + rig + '? Motion and notes are mapped where possible. R6 cannot reproduce separate waist, elbow, wrist, knee or ankle motion; collapsed motion is approximate. Undo restores the original.')) { $("rig").value = actor().rig; return; }
+  try { edit('Convert rig to ' + rig, () => { project = retargetAnimation(project, actorId, rig); }); selected = null; wholeAvatarSelected = true; draft = null; renderActor(); void syncCharacters(); status.textContent = 'Converted to ' + rig + ' — review the approximate motion; Undo restores the original'; }
+  finally { $("rig").value = actor().rig; }
+});
 $("priority").onchange = report(() => edit("Priority", () => actor().priority = $("priority").value));
 for (const [index, axis] of ["x", "y", "z"].entries()) $(`actor-${axis}`).onchange = report(() => edit("Avatar placement", () => actor().position[index] = Number($(`actor-${axis}`).value)));
 $("actor-heading").onchange = report(() => edit("Avatar heading", () => actor().rotation[1] = Number($("actor-heading").value) * Math.PI / 180));
-$("avatar-outfit").onchange = report(() => { edit("Avatar outfit", () => actor().outfit = outfitChoice()); return syncCharacters(); });
-$("reload-avatar").onclick = report(async () => { const outfit = outfitChoice(); await loadOutfits(); edit("Reload outfit", () => actor().outfit = outfit); const entry = characters.get(actorId); if (entry) entry.signature = ""; await syncCharacters(); });
+$('avatar-library-search').oninput = renderAvatarCards;
+$('avatar-replace-target').onchange = () => { replacementTarget = $('avatar-replace-target').value; if (replacementTarget) selectTrack(replacementTarget, null); updateReplacement(); };
+$('avatar-replace').onclick = report(async () => {
+  const target = project.actors.find(item => item.id === replacementTarget), preset = avatarChoices().find(item => item.id === replacementPreset);
+  if (!target || !preset) throw Error('Choose a target avatar and a library preset first');
+  pause(); draft = null;
+  edit('Replace avatar', () => { target.outfit = {...clone(preset.outfit), rigType:target.rig}; });
+  await syncCharacters(); status.textContent = `Replaced ${target.name} with ${preset.name}; animation preserved`;
+});
+$("reload-avatar").onclick = report(loadOutfits);
 for (const id of ["name", "duration", "timeline-duration", "fps", "looping"]) $(id).onchange = report(() => {
   if (id === "timeline-duration") $("duration").value = $(id).value;
   try { edit("Project settings", () => { project.name = $("name").value.trim(); project.duration = Number($("duration").value); project.fps = Number($("fps").value); project.looping = $("looping").checked; }); playhead.max = project.duration; seek(Math.min(time, project.duration)); }
@@ -241,8 +390,6 @@ let timelineWidth = 0;
 const timelineResize = new ResizeObserver(() => { const width = $("timeline-scroll").clientWidth; if (width !== timelineWidth) { timelineWidth = width; scaleTimeline(); } });
 timelineResize.observe($("timeline-scroll"));
 $("add-keyframe").onclick = report(addKey); $("remove-keyframe").onclick = report(removeKey);
-for (const [index, name] of ["pitch", "yaw", "roll"].entries()) $(name).oninput = () => { if (selected === "Camera") return; pause(); draft ||= sampleActor(actor(), time)[selected]; draft.rotation[index] = Number($(name).value) * Math.PI / 180; $(`${name}-value`).textContent = `${$(name).value}°`; renderPose(); };
-for (const [index, axis] of ["x", "y", "z"].entries()) $(`pose-${axis}`).oninput = () => { if (selected === "Camera") return; pause(); draft ||= sampleActor(actor(), time)[selected]; draft.position[index] = Number($(`pose-${axis}`).value); renderPose(); };
 $("update-key").onclick = report(() => { edit("Key easing / comment", () => { const key = keyAt(keys(), time); if (!key) throw new Error("Select a keyframe first"); Object.assign(key, metadata()); }); refreshSelection(); });
 $("move-key").onclick = report(() => { const next = snapTime(project, Number($("key-time").value)); edit("Move key", () => moveKey(keys(), time, next)); seek(next); });
 $("capture-camera").onclick = report(() => {
@@ -267,15 +414,16 @@ $("import").onclick = () => $("file").click(); $("file").onchange = report(async
 const raycaster = new THREE.Raycaster(); let pointerStart;
 renderer.domElement.addEventListener("pointerdown", event => { if (event.button === 0) pointerStart = [event.clientX, event.clientY]; });
 renderer.domElement.addEventListener("pointerup", event => {
+  if (editing.isTransforming()) { pointerStart = null; return; }
   if (event.button !== 0 || !pointerStart) return; const start = pointerStart; pointerStart = null; if (Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 4) return;
   const box = renderer.domElement.getBoundingClientRect(); raycaster.setFromCamera(new THREE.Vector2((event.clientX - box.left) / box.width * 2 - 1, 1 - (event.clientY - box.top) / box.height * 2), camera);
   const hits = [...characters.entries()].flatMap(([id, entry]) => entry.model ? raycaster.intersectObject(entry.model.object, true).filter(hit => RIG_JOINTS[project.actors.find(item => item.id === id).rig].includes(hit.object.userData.avatarPartName)).map(hit => ({ id, hit })) : []).sort((a, b) => a.hit.distance - b.hit.distance);
   if (hits[0]) selectTrack(hits[0].id, hits[0].hit.object.userData.avatarPartName);
-  else { selected = null; draft = null; renderActor(); renderTimeline(); renderPose(); }
+  else { selected = null; wholeAvatarSelected = false; draft = null; renderActor(); renderTimeline(); renderPose(); }
 });
-const compact = innerWidth <= 760;
-setupPanelLayout({ panels: [$("authoring"), $("timeline")], toolbar: $("toolbar"), menu: $("panel-menu-list"), storageKey: `buildkit.animation.panels.v2.${compact ? "compact" : "desktop"}`, defaultDock: compact ? { authoring: "top", timeline: "bottom" } : { authoring: "left", timeline: "bottom" }, dockSizes: compact ? { top: 205, bottom: 185 } : { left: 300, bottom: 280 }, onViewportChange: ({ left, top, width, height }) => { Object.assign(viewport.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, right: "auto", bottom: "auto" }); view.resize(); } });
 applyWorkbenchNavigation(document, { page: "animation" });
+const compact = innerWidth <= 760;
+setupPanelLayout({ panels: [$("explorer"), $("animation-library"), $("authoring"), $("timeline"), $('animation-history')], toolbar: $("toolbar"), menu: $("panel-menu-list"), storageKey: `buildkit.animation.panels.v3.${compact ? "compact" : "desktop"}`, defaultDock: compact ? { explorer: "top", 'animation-library': 'top', authoring: "top", timeline: "bottom", 'animation-history':'bottom' } : { explorer: "left", 'animation-library': 'left', authoring: "right", timeline: "bottom", 'animation-history':'bottom' }, dockSizes: compact ? { top: 205, bottom: 185 } : { left: 230, right: 300, bottom: 280 }, onViewportChange: ({ left, top, width, height }) => { Object.assign(viewport.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, right: "auto", bottom: "auto" }); view.resize(); } });
 try {
   const outfit = currentOutfit();
   if (outfit) project.actors[0].outfit = { ...outfit, rigType: project.actors[0].rig };
@@ -283,7 +431,27 @@ try {
 }
 catch (error) { setProject(project); status.textContent = `Could not load saved project: ${error.message}`; }
 void loadOutfits();
+async function loadAnimationLibrary() {
+  const data = await request('/animation/library');
+  $('animation-library-list').replaceChildren(...data.entries.map(entry => {
+    const button = document.createElement('button'); button.textContent = 'Load animation';
+    button.onclick = report(() => {
+      if (!confirm(`Load ${entry.name}? The current project will remain in this session's History.`)) return;
+      setProject(entry.document, false); record(`Load ${entry.name}`);
+    }); return createLibraryCard(entry.name, `${entry.document.duration}s · ${entry.document.actors?.length || 1} avatars`, [button, libraryDeleteButton(entry.name, '/animation/library?id='+encodeURIComponent(entry.id), loadAnimationLibrary)]);
+  }));
+}
+$('animation-library-refresh').onclick = report(loadAnimationLibrary);
+$('animation-library-save').onclick = report(async () => {
+  const button = $('animation-library-save'); button.disabled = true;
+  try { await request('/animation/library', { name:$('animation-library-name').value.trim() || project.name, document:clone(project) }); await loadAnimationLibrary(); status.textContent = 'Animation saved to library'; }
+  finally { button.disabled = false; }
+});
+void loadAnimationLibrary().catch(error => { $('animation-library-list').textContent = error.message; });
+void loadPropPresets().catch(error => { $('animation-prop-preset').replaceChildren(new Option(error.message, '')); $('animation-prop-add').disabled = true; });
 globalThis.__buildkitAnimation = {
+  getQualityReport: () => animationQuality(project),
+  readyVfx: () => vfx.ready(),
   getDocument: () => clone(project), getPlaying: () => playing, getTime: () => time, setDocument: setProject,
   getActorPreviews: () => project.actors.map(item => ({ id: item.id, ready: Boolean(characters.get(item.id)?.model), error: characters.get(item.id)?.error || "" })),
   renderAt: next => { pause(); time = timelineTime(project, next); draft = null; renderPose(); view.render(); },
@@ -291,14 +459,15 @@ globalThis.__buildkitAnimation = {
   getJointRotation: joint => characters.get(actorId)?.model?.getJointPose(joint, { space: "studio" })?.rotation || null,
   getJointWorldPosition: joint => { const mesh = characters.get(actorId)?.parts.get(joint); return mesh ? new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3()).toArray() : null; },
   getModel: () => characters.get(actorId)?.model, getViewport: () => view,
+  getTransform: () => editing.transform,
   getVfxStats: () => vfx.getStats(),
 };
 view.onFrame((now, elapsed) => { if (playing) { const next = time + elapsed; time = timelineTime(project, next, true); playhead.value = time; if (!project.looping && next >= project.duration) pause(); } renderPose(); });
 view.setCaptureSource({
   duration: () => project.duration,
-  snapshot: () => ({ time, playing, draft, preview: $("camera-preview").checked }),
+  snapshot: () => ({ time, playing, draft, selected, wholeAvatarSelected, preview: $("camera-preview").checked }),
   async ready() { if (project.actors.some(item => !characters.get(item.id)?.model)) throw Error("Wait for all animation avatars to load before capturing"); await vfx.ready(); },
-  renderAt: next => { playing = false; draft = null; time = timelineTime(project, next); $("camera-preview").checked = true; renderPose(); },
-  restore: state => { time = state.time; playing = state.playing; draft = state.draft; $("camera-preview").checked = state.preview; renderPose(); },
+  renderAt: next => { playing = false; draft = null; selected = null; wholeAvatarSelected = false; time = timelineTime(project, next); $("camera-preview").checked = true; renderPose(); },
+  restore: state => { time = state.time; playing = state.playing; draft = state.draft; selected = state.selected; wholeAvatarSelected = state.wholeAvatarSelected; $("camera-preview").checked = state.preview; renderPose(); },
 });
-addEventListener("pagehide", event => { if (!event.persisted) { disposed = true; timelineResize.disconnect(); vfx.dispose(); for (const entry of characters.values()) entry.model?.dispose(); navigation?.dispose(); selectionBox.geometry.dispose(); selectionBox.material.dispose(); } });
+addEventListener("pagehide", event => { if (!event.persisted) { disposed = true; timelineResize.disconnect(); vfx.dispose(); editing.dispose(); for (const entry of characters.values()) entry.model?.dispose(); navigation?.dispose(); selectionBox.geometry.dispose(); selectionBox.material.dispose(); } });

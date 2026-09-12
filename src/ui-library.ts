@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { writeAtomicFile } from "./atomic-file.js";
@@ -362,6 +362,7 @@ export class UiLibraryStore {
   readonly workbenchDirectory: string;
   readonly imageDirectory: string;
   private entries = new Map<string, StoredEntry>();
+  private sessionRecent = new Set<string>();
   private imageEntries = new Map<string, StoredImage>();
   private categories: string[] = [];
   private loaded = false;
@@ -514,6 +515,7 @@ export class UiLibraryStore {
     const previous = new Map(next);
 
     for (const entry of this.entries.values()) {
+      if (entry.type === 'react') continue;
       const document = await this.readDocument(this.entryFile(entry));
       for (const image of document.images) {
         const incoming = normalizeImage(image);
@@ -614,6 +616,7 @@ export class UiLibraryStore {
     const category = filters.category === undefined ? undefined : validateUiLibraryCategory(filters.category);
     const bucketOrder: Record<UiLibraryBucket, number> = { my: 0, ai: 1, recent: 2 };
     return [...this.entries.values()]
+      .filter((entry) => entry.bucket !== "recent" || this.sessionRecent.has(entry.id))
       .filter((entry) => (bucket === undefined || entry.bucket === bucket) && (category === undefined || entry.category === category))
       .sort((a, b) => bucketOrder[a.bucket] - bucketOrder[b.bucket] || b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
       .map(publicItem);
@@ -723,6 +726,55 @@ export class UiLibraryStore {
       return [...this.categories];
     });
   }
+  async removeImage(value: unknown): Promise<void> {
+    const id = validateUiLibraryImageId(value);
+    return this.queue(async () => {
+      await this.discoverUnlocked(); await this.ensureImagesLoaded();
+      if (!this.imageEntries.has(id)) throw Error('UI library image not found');
+      for (const entry of this.entries.values()) {
+        if (entry.type === 'react') continue;
+        const document = await this.readDocument(this.entryFile(entry));
+        if (document.images.some(image => normalizeImage(image).id === id)) throw Error(`Image is used by saved document "${entry.name}". Remove that saved reference first.`);
+      }
+      const next = new Map(this.imageEntries); next.delete(id);
+      const trash = safeChild(this.directory, '.trash'); await mkdir(trash, {recursive:true});
+      const source = safeImageFile(this.imageDirectory, id), target = path.join(trash, `image-${id}-${randomUUID()}.json`);
+      await rename(source, target);
+      try { await this.writeImageIndex(next); this.imageEntries = next; }
+      catch(error) { await rename(target, source); throw error; }
+    });
+  }
+
+  async remove(idValue: unknown, bucketValue: unknown): Promise<void> {
+    const id = validateUiLibraryId(idValue), bucket = validateUiLibraryBucket(bucketValue);
+    return this.queue(async () => {
+      await this.discoverUnlocked();
+      const key = entryKey(bucket, id), entry = this.entries.get(key);
+      if (!entry) throw new Error(`UI library item not found: ${id}`);
+      const files = new Set([this.entryFile(entry)]);
+      // A migrated My item can still have its original legacy bundle on disk.
+      if (bucket === "my") {
+        const legacy = safeChild(this.workbenchDirectory, fileName(id));
+        try { await lstat(legacy); files.add(legacy); }
+        catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+      }
+      const trash = safeChild(this.directory, ".trash");
+      await mkdir(trash, { recursive: true });
+      const moved: [string, string][] = [];
+      try {
+        for (const file of files) {
+          const target = path.join(trash, `${bucket}-${id}-${randomUUID()}.json`);
+          await rename(file, target); moved.push([file, target]);
+        }
+        const next = new Map(this.entries); next.delete(key);
+        await this.writeIndex(next);
+        this.entries = next; this.sessionRecent.delete(id);
+      } catch (error) {
+        for (const [file, target] of moved.reverse()) await rename(target, file);
+        throw error;
+      }
+    });
+  }
 
   private async writeBundle(entry: StoredEntry, document: UiDocumentExport | UiLibraryReactStory): Promise<void> {
     const target = entry.legacy
@@ -816,6 +868,7 @@ export class UiLibraryStore {
       await this.writeBundle(aiEntry, document);
       await writeAtomicFile(safeChild(this.directory, INDEX_FILE), encodedIndex, { mode: 0o600 });
       this.entries = candidate;
+      this.sessionRecent.add(recentId);
       return {
         recent: { item: publicItem(recentEntry), document: clone(document) },
         ai: { item: publicItem(aiEntry), document: clone(document) },

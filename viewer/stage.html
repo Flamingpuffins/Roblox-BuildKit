@@ -175,6 +175,9 @@
   .library-sidebar { flex:0 0 112px; min-width:0; border-right:1px solid var(--seam-soft); padding-right:var(--s2); overflow:auto; }
   .library-main { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
   .library-category-list { display:grid; gap:2px; margin-bottom:6px; }
+  .library-drop-target { outline:2px solid var(--select); background:var(--select-dim) !important; }
+  .library-card[draggable="true"] { cursor:grab; }
+  .library-card.library-dragging { cursor:grabbing; outline:2px solid var(--select); outline-offset:-2px; background:var(--select-dim) !important; border-color:var(--select); }
   .library-category-row { display:flex; min-width:0; }
   .library-category-row button:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; text-align:left; }
   .library-category-row button:last-child { flex:0 0 auto; }
@@ -295,7 +298,7 @@
   </nav>
   <button id="delete" title="Delete selection">Delete</button>
   <button id="lock" disabled title="Lock or unlock selection (L)">Lock</button>
-  <button id="detach" title="Take over the generator file that builds the selection, so it can be edited here">Detach</button>
+  <button id="detach" hidden title="Take over a legacy generator-linked selection">Detach</button>
   <button id="mirror-copy" hidden title="Copy the selected instances into the Stage editor for manual edits">Copy to stage</button>
   <button id="group" title="Group the selected parts into one prop">Group</button>
   <button id="ungroup" title="Make the selected prop parts standalone">Ungroup</button>
@@ -306,18 +309,18 @@
   <div id="options-menu">
     <button id="options-button" type="button" aria-expanded="false">Options</button>
     <div id="options-popout" hidden role="dialog" aria-label="Options">
-      <section class="options-section">
-        <div class="options-heading">Viewport</div>
+      <details class="options-section panel-section" open>
+        <summary>Viewport</summary>
         <label class="options-check" for="renderer-grid"><input id="renderer-grid" type="checkbox" /><span>Show grid</span></label>
-      </section>
-      <section id="options-csg" class="options-section">
-        <div class="options-heading">Renderer</div>
+      </details>
+      <details id="options-csg" class="options-section panel-section">
+        <summary>Renderer</summary>
         <label class="options-row" for="csg-mode-select"><span>CSG mode</span><select id="csg-mode-select"><option value="edit">Edit operands</option><option value="preview">Preview solids</option></select></label>
         <label class="options-row" for="csg-max"><span>CSG max parts</span><input id="csg-max" type="number" min="1" step="1" value="100" style="width:76px" /></label>
         <div id="csg-limit" class="mode"></div>
-      </section>
-      <section class="options-section">
-        <div class="options-heading">Terrain rendering</div>
+      </details>
+      <details class="options-section panel-section">
+        <summary>Terrain rendering</summary>
         <label class="options-check" for="terrain-chunk-loading"><input id="terrain-chunk-loading" type="checkbox" aria-describedby="terrain-chunk-help" /><span>Chunk loading</span></label>
         <div id="terrain-chunk-help" class="hint">On fetches nearby Studio terrain and releases distant meshes. Off progressively loads all terrain in the scan bounds, expanding automatic bounds toward Studio's cell-count estimate. Saved snapshots remain region-only.</div>
         <div id="terrain-stream-options" hidden>
@@ -327,9 +330,9 @@
           <div class="hint">Leave both bounds blank for automatic discovery. Explicit bounds align to 128-stud tiles. This only reads terrain; autosync settings stay unchanged.</div>
         </div>
         <div id="terrain-stream-status" class="hint" role="status" aria-live="polite"></div>
-      </section>
-      <section id="options-mirror" class="options-section" hidden>
-        <div class="options-heading">Mirror</div>
+      </details>
+      <details id="options-mirror" class="options-section panel-section" hidden open>
+        <summary>Mirror</summary>
         <label for="mirror-max-parts">Maximum parts <output id="mirror-max-parts-value" for="mirror-max-parts">Loading…</output></label>
         <input id="mirror-max-parts" type="range" min="1" max="20000" step="1" value="1" disabled aria-describedby="mirror-max-parts-help mirror-options-state" />
         <div id="mirror-max-parts-help" class="hint">Higher limits show more Studio parts but may reduce Mirror responsiveness.</div>
@@ -339,23 +342,23 @@
         </label>
         <label class="options-row" for="mirror-interval"><span>Sync interval (ms)</span><input id="mirror-interval" type="number" min="100" max="60000" step="50" value="1500" style="width:76px" aria-describedby="mirror-options-state" /></label>
         <div id="mirror-options-state" class="hint" role="status" aria-live="polite">Loading authoritative Mirror options…</div>
-      </section>
-      <section class="options-section">
-        <div class="options-heading">Selection</div>
+      </details>
+      <details class="options-section panel-section">
+        <summary>Selection</summary>
         <label class="options-check" for="smart-select">
           <input id="smart-select" type="checkbox" aria-label="Smart select: include missed parts when 90% of an unlocked group is marquee-selected" aria-describedby="smart-select-help" />
           <span>Smart select</span>
         </label>
         <div id="smart-select-help" class="hint">Marquee-select at least 90% of an unlocked group to include its other selectable parts.</div>
-      </section>
-      <section id="options-ground" class="options-section" hidden>
-        <div class="options-heading">Map ground</div>
+      </details>
+      <details id="options-ground" class="options-section panel-section" hidden>
+        <summary>Map ground</summary>
         <div id="ground-target" class="ground-target">No ground part set</div>
         <div class="ground-actions">
           <button id="ground-set" type="button" title="Use the selected mirror instance as the map ground">Use selected</button>
           <button id="ground-clear" type="button" title="Remove the map ground restriction">Clear</button>
         </div>
-      </section>
+      </details>
     </div>
   </div>
   <details id="panels-menu" class="toolbar-menu">
@@ -382,11 +385,6 @@
 </aside>
 <aside id="properties" class="panel" aria-label="Properties">
   <div class="panel-title">Properties</div>
-  <div id="transform-tools" class="transform-tools" aria-label="Transform mode">
-    <button id="tool-translate" type="button" title="Move (F)" aria-pressed="false">Move</button>
-    <button id="tool-rotate" type="button" title="Rotate (R)" aria-pressed="false">Rotate</button>
-    <button id="tool-scale" type="button" title="Scale (G)" aria-pressed="false">Scale</button>
-  </div>
   <div id="property-content"><div class="empty">Select an op or part.</div></div>
 </aside>
 <aside id="generations" class="panel" aria-label="Library">
@@ -408,6 +406,7 @@
     </div>
     <div class="library-main">
       <div id="library-user-actions">
+        <details class="panel-section"><summary>Save selection and import</summary><div class="panel-section-body">
         <div class="library-toolbar">
           <button id="library-import" type="button">Import preset</button>
           <input id="library-file" type="file" accept=".bkasset.json,.json,application/json" hidden />
@@ -418,6 +417,7 @@
           <button type="submit" title="Save the selected stage object(s) to the library">Save</button>
           <select id="library-save-category" aria-label="Save category"><option value="">Uncategorized</option></select>
         </form>
+        </div></details>
       </div>
       <div id="library-recent-actions" hidden>
         <form id="recent-save-form">
@@ -465,6 +465,7 @@
 import * as THREE from "three";
 import { ADDITION, INTERSECTION, SUBTRACTION, Brush, Evaluator } from "three-bvh-csg";
 import { addMirrorParts, addPart, addPlaceholder, geometryFor, hashString, initScene, meshForPart, selectionTargetForHit, sameMirrorValue, updateMirrorTransforms } from "./shared.js";
+import { formatLibraryCard } from './library-card.js';
 import { requestTerrain } from './terrain-stream.js';
 import { materialTextureStatus } from './material-textures.js';
 import { terrainBounds, validateTerrainStream } from './terrain-stream-data.js';
@@ -738,10 +739,10 @@ const panelLayout = setupPanelLayout({
   panels: layoutPanels,
   toolbar: document.getElementById("toolbar"),
   menu: document.getElementById("panel-menu-list"),
-  storageKey: layoutKey,
-  legacyStorageKey: legacyLayoutKey,
-  defaultDock: { explorer: "left", properties: "right", issues: "right", ...(mirrorMode ? { "script-tools-panel": "right" } : {}) },
-  dockSizes: { left: 238, right: 286, top: 180, bottom: 180 },
+  storageKey: innerWidth <= 700 ? `${layoutKey}.compact` : layoutKey,
+  legacyStorageKey: innerWidth <= 700 ? undefined : legacyLayoutKey,
+  defaultDock: innerWidth <= 700 ? { explorer: "top", generations: "top", properties: "bottom", issues: "bottom", history: "bottom", ...(mirrorMode ? { "script-tools-panel": "bottom" } : {}) } : { explorer: "left", properties: "right", issues: "right", ...(mirrorMode ? { "script-tools-panel": "right" } : {}) },
+  dockSizes: { left: 238, right: 286, top: innerWidth <= 700 ? 220 : 180, bottom: innerWidth <= 700 ? 220 : 180 },
   preserveUnlisted: mirrorMode,
   onViewportChange: ({ left, top, right, bottom, width, height }) => {
     view.resize({ width, height });
@@ -2173,13 +2174,7 @@ function drawLibraryPreview(canvas, preview, ops) {
 }
 
 function paintLibraryPreviewImage(canvas, source) {
-  const image = new Image();
-  image.addEventListener("load", () => {
-    if (!canvas.isConnected) return;
-    const context = canvas.getContext("2d");
-    context?.drawImage(image, 0, 0, canvas.width, canvas.height);
-  }, { once: true });
-  image.src = source;
+  canvas.getContext("2d")?.drawImage(source, 0, 0, canvas.width, canvas.height);
 }
 
 function renderNextLibraryPreview() {
@@ -2195,7 +2190,11 @@ function renderNextLibraryPreview() {
   else {
     drawLibraryPreview(canvas, preview, ops);
     try {
-      libraryPreviewCache.set(cacheKey, canvas.toDataURL("image/jpeg", 0.78));
+      const snapshot = document.createElement("canvas");
+      snapshot.width = canvas.width;
+      snapshot.height = canvas.height;
+      snapshot.getContext("2d").drawImage(canvas, 0, 0);
+      libraryPreviewCache.set(cacheKey, snapshot);
       while (libraryPreviewCache.size > 128) libraryPreviewCache.delete(libraryPreviewCache.keys().next().value);
     } catch {}
   }
@@ -2206,9 +2205,9 @@ function renderNextLibraryPreview() {
 }
 
 function scheduleLibraryPreview(canvas, preset, cacheKey) {
-  drawFlatLibraryPreview(canvas, preset.preview, preset.ops);
   const cached = libraryPreviewCache.get(cacheKey);
   if (cached) return paintLibraryPreviewImage(canvas, cached);
+  drawFlatLibraryPreview(canvas, preset.preview, preset.ops);
   canvas.libraryPreviewData = { cacheKey, preview: preset.preview, ops: preset.ops };
   if (libraryPreviewObserver) libraryPreviewObserver.observe(canvas);
   else {
@@ -2339,11 +2338,12 @@ function renderSavedAvatars() {
     const add = document.createElement("button"); add.type = "button"; add.textContent = mirrorMode ? "Insert into Mirror" : "Add to Stage"; add.addEventListener("click", async () => { add.disabled = true; try { await addSavedAvatar(entry); } catch (error) { setStatus(`avatar add failed: ${error.message}`, "error"); } finally { add.disabled = false; } });
     const open = document.createElement("a"); open.className = "button"; open.textContent = "Open Avatar"; open.href = savedAvatarOpenUrl(entry); open.target = "_blank"; open.rel = "noopener";
     const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete"; remove.addEventListener("click", async () => { remove.disabled = true; try { const response = await fetch(`/avatar/library?id=${encodeURIComponent(entry.id)}`, { method: "DELETE" }); const body = await response.json(); if (!response.ok || body.ok !== true) throw new Error(body.error || `delete HTTP ${response.status}`); await loadLibrary(); } catch (error) { remove.disabled = false; setStatus(`avatar delete failed: ${error.message}`, "error"); } });
-    actions.append(add, open, remove); card.append(name, meta, actions); generationsList.append(card);
+    actions.append(add, open, remove); card.append(name, meta, actions); formatLibraryCard(card); generationsList.append(card);
   }
   if (!entries.length) { const empty = document.createElement("div"); empty.className = "empty"; empty.textContent = query ? "No saved avatars match this search." : "No saved avatars yet."; generationsList.append(empty); }
 }
 
+let draggedLibraryItem = null;
 function renderLibrary() {
   libraryPreviewObserver?.disconnect();
   libraryPreviewQueue.length = 0;
@@ -2375,6 +2375,14 @@ function renderLibrary() {
     const renderableCount = preset.ops.length - staleCount;
     card.className = `library-card${staleCount ? " stale" : ""}`;
     const displayName = item.librarySource ? friendlyLabel(preset.name) : preset.name;
+    card.draggable = true;
+    card.addEventListener('dragstart', event => {
+      draggedLibraryItem = item; card.classList.add('library-dragging');
+      event.dataTransfer.effectAllowed=item.librarySource?'copy':'move'; event.dataTransfer.setData('text/plain',displayName);
+      const bounds=card.getBoundingClientRect();
+      event.dataTransfer.setDragImage(card, Math.max(0,Math.min(bounds.width,event.clientX-bounds.left)), Math.max(0,Math.min(bounds.height,event.clientY-bounds.top)));
+    });
+    card.addEventListener('dragend', () => { card.classList.remove('library-dragging'); draggedLibraryItem=null; document.querySelectorAll('.library-drop-target').forEach(node=>node.classList.remove('library-drop-target')); });
     const name = document.createElement("div");
     name.className = "library-card-name";
     name.textContent = displayName;
@@ -2382,19 +2390,9 @@ function renderLibrary() {
     meta.className = "library-card-meta";
     const filename = item.filename || item.file;
     const origin = item.librarySource
-      ? `generator${item.enabled === false ? " · disabled" : ""}${item.error ? ` · ${item.error}` : ""}`
+      ? `AI source${item.error ? ` · ${item.error}` : ""}`
       : `${item.origin === "ai" ? "AI" : "User"} · ${item.kind}${item.category ? ` · ${libraryCategories.find((category) => category.id === item.category)?.name || "Uncategorized"}` : " · Uncategorized"}`;
     meta.textContent = `${renderableCount} renderable op${renderableCount === 1 ? "" : "s"}${staleCount ? ` · ${staleCount} stale` : ""}${origin ? ` · ${origin}` : ""}`;
-    const generatorToggle = item.librarySource ? document.createElement("label") : null;
-    if (generatorToggle) {
-      generatorToggle.className = "library-generator-toggle";
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = item.enabled === true;
-      input.title = "Enable or disable this generator in the stage";
-      input.addEventListener("change", () => setGenerationEnabled(item.name, input.checked, input));
-      generatorToggle.append(input, document.createTextNode(input.checked ? "Generator enabled" : "Generator disabled"));
-    }
     const staleMessage = staleCount ? document.createElement("div") : null;
     if (staleMessage) {
       staleMessage.className = "library-stale";
@@ -2417,7 +2415,38 @@ function renderLibrary() {
     exportButton.textContent = "Export";
     exportButton.addEventListener("click", () => downloadLibraryPreset(preset));
     actions.append(add, exportButton);
+    if (item.librarySource || item.origin === 'ai') {
+      const save = document.createElement('button'); save.type = 'button'; save.textContent = 'Add to your library';
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        try {
+          await postLibrary({action:'save', filename:crypto.randomUUID(), name:displayName, ops:preset.ops, sockets:preset.sockets, preview:libraryPreview(preset.ops), category:null}, `save ${displayName}`);
+          await loadLibrary(); setStatus(`saved "${displayName}" to your library`, 'ok');
+        } catch(error) { setStatus(`library save failed: ${error.message}`, 'error'); }
+        finally { save.disabled = false; }
+      });
+      actions.insertBefore(save, exportButton);
+    }
     if (filename && item.kind === "saved") {
+      if (item.origin === "user") {
+        const overwrite = document.createElement("button");
+        overwrite.type = "button";
+        overwrite.textContent = "Overwrite";
+        overwrite.title = "Replace this saved snapshot with the selected scene objects";
+        overwrite.addEventListener("click", async () => {
+          const ops = selectedLibraryOps();
+          if (!ops.length || !validStageOps(ops)) return setStatus("Select the scene objects to save first", "error");
+          if (!confirm(`Overwrite "${displayName}" with the selected objects? The previous saved snapshot will be replaced. Other placed copies and generator files will not change.`)) return;
+          overwrite.disabled = true;
+          try {
+            await postLibrary({ action: "overwrite", filename, name: preset.name, ops, preview: libraryPreview(ops) }, `overwrite ${displayName}`);
+            await loadLibrary();
+            setStatus(`Updated saved snapshot "${displayName}"`, "ok");
+          } catch (error) { setStatus(`library overwrite failed: ${error.message}`, "error"); }
+          finally { overwrite.disabled = false; }
+        });
+        actions.append(overwrite);
+      }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = "Delete";
@@ -2430,9 +2459,9 @@ function renderLibrary() {
       actions.append(remove);
     }
     card.append(name, meta);
-    if (generatorToggle) card.append(generatorToggle);
     if (staleMessage) card.append(staleMessage);
     card.append(preview, actions);
+    formatLibraryCard(card);
     generationsList.append(card);
     scheduleLibraryPreview(preview, preset, `${filename || item.name}:${item.updated || item.created || ""}:${hashString(JSON.stringify(preset.ops))}`);
   }
@@ -2455,6 +2484,21 @@ function renderLibraryCategories() {
     filter.classList.toggle("active", libraryCategory === id);
     filter.addEventListener("click", () => { libraryCategory = id; renderLibrary(); });
     row.append(filter);
+    if (id !== '') {
+      filter.addEventListener('dragover', event => { if(draggedLibraryItem) {event.preventDefault();event.dataTransfer.dropEffect=draggedLibraryItem.librarySource?'copy':'move';filter.classList.add('library-drop-target');} });
+      filter.addEventListener('dragleave',()=>filter.classList.remove('library-drop-target'));
+      filter.addEventListener('drop', async event => {
+        event.preventDefault();filter.classList.remove('library-drop-target');const item=draggedLibraryItem;draggedLibraryItem=null;if(!item)return;
+        try {
+          if(item.librarySource) {
+            const preset=libraryPresetFrom(item);
+            await postLibrary({action:'save',filename:crypto.randomUUID(),name:friendlyLabel(preset.name),ops:preset.ops,sockets:preset.sockets,preview:libraryPreview(preset.ops),category:id},'categorize AI copy');
+            libraryTab='user';
+          } else await postLibrary({action:'category-set',filename:item.filename||item.file,category:id},'move library category');
+          libraryCategory=id;await loadLibrary();setStatus(item.librarySource ? `copied to your library in ${label}` : `moved to ${label}`,'ok');
+        } catch(error) {setStatus(`category move failed: ${error.message}`,'error');}
+      });
+    }
     if (removable) {
       const remove = document.createElement("button");
       remove.type = "button";
@@ -2531,6 +2575,7 @@ async function loadLibrary() {
 
 document.querySelectorAll("[data-library-tab]").forEach((button) => button.addEventListener("click", () => {
   libraryTab = button.dataset.libraryTab;
+  libraryCategory = "";
   renderLibrary();
 }));
 librarySearchInput?.addEventListener("input", () => { librarySearch = librarySearchInput.value; renderLibrary(); });
@@ -3638,6 +3683,15 @@ async function copyMirrorPartsToStage(parts, name) {
   await appendStageOpsAtRendererCenter(ops, name, `Copied ${ops.length} op(s) into Stage`);
 }
 
+const propertySectionState = new Map();
+function propertySection(label) {
+  const section = document.createElement("details"), summary = document.createElement("summary");
+  section.className = "prop-section panel-section"; summary.textContent = label;
+  section.open = propertySectionState.get(label) ?? true;
+  section.addEventListener("toggle", () => { if (section.isConnected) propertySectionState.set(label, section.open); });
+  section.append(summary); return section;
+}
+
 function renderProperties() {
   if (mirrorMode) return;
   propertyContent.replaceChildren();
@@ -3687,9 +3741,7 @@ function renderProperties() {
   title.append(heading, document.createTextNode(target.name || args.name || args.kind || op.action));
   propertyContent.append(title);
 
-  const transformSection = document.createElement("div");
-  transformSection.className = "prop-section";
-  transformSection.innerHTML = '<div class="prop-heading">Transform</div>';
+  const transformSection = propertySection("Transform");
   let shown = false;
   const positionKey = selected.partIndex >= 0 ? "pos" : "center";
   shown = vectorFields(transformSection, selected.partIndex >= 0 ? "Local" : "Pos", target[positionKey], (index, value) => patchSelection((part, root) => {
@@ -3718,9 +3770,7 @@ function renderProperties() {
   if (!shown) transformSection.insertAdjacentHTML("beforeend", '<div class="hint">No transform fields in this op.</div>');
   propertyContent.append(transformSection);
 
-  const appearance = document.createElement("div");
-  appearance.className = "prop-section";
-  appearance.innerHTML = '<div class="prop-heading">Appearance</div>';
+  const appearance = propertySection("Appearance");
   let appearanceShown = false;
   const color = rgbHex(target.color || (selected.partIndex < 0 ? args.color : undefined));
   if (color) {
@@ -3797,6 +3847,7 @@ function applyStageSync(sync) {
     return false;
   }
   if (sync.generations !== undefined) renderGenerations(stageGenerations);
+  document.getElementById("detach").hidden = !stageGenerations.some(generation => generation.enabled);
   updateCsgLabel();
   if (changed) { renderExplorer(); renderProperties(); }
   refreshIssues();

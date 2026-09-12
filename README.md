@@ -27,7 +27,7 @@ Windows tooling for building Roblox scenes with an AI agent. The repository cont
 - a Roblox Studio plugin;
 - a browser Stage editor and read-only Studio Mirror;
 - a browser Avatar builder that previews outfits and inserts character rigs;
-- Director shot composition, multi-avatar Animation authoring, and layered VFX workbenches;
+- Director shot composition, multi-avatar Animator, layered VFX, and isolated Photobooth workbenches;
 - a browser UI Creator with Connections, Positioning, and a personal UI/image library;
 - React-Lua story previews and Insights for local Studio test-session telemetry;
 - generator files, reusable library presets, and agent skills.
@@ -66,48 +66,54 @@ git clone https://github.com/zouploop/BuildkitMCP.git
 cd BuildkitMCP
 npm ci
 npm run build
-npm run setup:codex
+npm run setup
 ```
 
 `npm run build` compiles `src/`, regenerates `plugin/BuildKitPlugin.rbxmx`, validates the
-plugin module graph, and copies the plugin into `%LOCALAPPDATA%\Roblox\Plugins` when that
-folder exists. If automatic installation is skipped, copy
-`plugin/BuildKitPlugin.rbxmx` into the folder opened by Studio's **Plugins → Plugins
-Folder** command.
+plugin module graph, and stamps the server build. It does not install files into Studio;
+setup handles installation and backups. For manual installation, copy the generated
+plugin into Studio's **Plugins Folder**, preserving any previous copy first.
 
-`npm run setup:codex` registers this checkout's absolute `dist/index.js` with the
-**Codex CLI** and installs all BuildKit skills, including Mirror and companion references.
-Run the same command after an update or checkout move. A matching MCP registration is reused;
-a moved Codex entry changes only its command/args, retaining environment variables, timeouts,
-other settings, and a configuration backup. Setup does not append duplicate server entries.
-Codex must be on `PATH`; its `CODEX_HOME` is respected for MCP configuration.
+`npm run setup` is client-neutral. It installs all packaged skills and their companion
+references into `~/.agents/skills`, installs the checked Studio plugin, and prints a
+standard `mcpServers` configuration using this checkout's absolute `dist/index.js` and
+the current Node executable. Add that server to your MCP client's settings; clients
+with a different configuration format use the same command and arguments. Generic
+setup does not claim to register an unknown client or edit its configuration.
 
-New Codex skill installs use `~/.agents/skills`. If BuildKit is already installed under
-`$CODEX_HOME/skills` (normally `~/.codex/skills`), setup updates that location instead.
-If both locations contain BuildKit, specify the intended location with `--skills-dir`
-and review the duplicate copies. This follows the current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
-and [MCP registration commands](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+Use `--skills-dir` for your agent's actual skill location, including an existing legacy
+installation. Clients without local skill support can read the same guidance through
+`rbx_guidance`. Optional CLI registration supports Codex and Claude Code with `--client`.
+Those CLIs must be on PATH. Codex respects `CODEX_HOME`, reuses an existing BuildKit
+skill installation, and preserves other MCP settings when updating a moved checkout.
+Claude registration is user-scoped and uses `~/.claude/skills`.
 
 ```powershell
-npm run setup:codex -- --print
-npm run setup:codex -- --skills buildkit,roblox-building
-npm run setup:codex -- --skills-dir "C:\path\to\agent\skills"
-npm run setup:claude
+npm run setup -- --print
+npm run setup -- --client codex
+npm run setup -- --client claude
+npm run setup -- --skills buildkit,roblox-building --skills-dir "C:\path\to\agent\skills"
+npm run setup -- --plugin-dir "C:\path\to\Roblox\Plugins"
 ```
 
 `--print` (or `--dry-run`) previews registration, destination, and dependency closure
 without calling an agent CLI or writing files. `--skills` selects a comma-separated subset;
 required companions are always included. Updated skill folders are compared byte for byte
 with source, and prior changed copies are retained in `.buildkit-skill-backups` beside the
-skills directory. Unrelated skill folders are left in place. `--no-skills` only registers MCP.
-`npm run setup` remains the Claude Code alias; `setup:claude` registers at user scope and
-installs into `~/.claude/skills`. Setup does not install the separate official Studio MCP.
+skills directory. Unrelated skill folders are left in place. `--no-skills` skips skills;
+`--no-plugin` skips plugin installation. `--plugin-dir` overrides the Studio Plugins folder.
+Setup creates the default Windows plugin folder if needed and retains a changed old plugin
+in a sibling `.buildkit-plugin-backup-*` directory. Repeated setup reuses matching files.
+On macOS it uses `~/Documents/Roblox/Plugins`; other hosts must supply `--plugin-dir` or
+install the plugin on their Studio machine. Setup does not install the separate official Studio MCP.
 
 Restart Studio after the first build. The **BuildKit** toolbar button starts enabled; its
-highlighted state means the plugin is polling. The plugin and MCP server may start in
+highlighted state means the plugin is polling. A separate **Photobooth** button opens a
+selection list with **Send copies to Photobooth**; it does not move or delete Studio objects.
+The plugin and MCP server may start in
 either order and reconnect automatically.
 
-After updating, run `npm ci`, `npm run build`, and `npm run setup:codex` (or `setup:claude`).
+After updating, run `npm ci`, `npm run build`, and `npm run setup` with the same client/directory flags.
 Reconnect BuildKit MCP and reload the agent's skills, restart Studio to load the regenerated
 plugin, and refresh browser pages after saving unsaved drafts. For build verification without
 installing the plugin, use `npm run skills:check`, `npx tsc`,
@@ -194,7 +200,7 @@ Open [Stage](http://localhost:8642/stage.html) while the MCP server is running.
 
 The colored dot at the upper left shows the connection state. Use **Builder** to
 switch between **Stage**, **Mirror**, **Avatar**, **Director**, **VFX creator**, and
-**Animation authoring**. **HUD** contains **Connections**, **Positioning**, and
+**Animator**, and **Photobooth**. **HUD** contains **Connections**, **Positioning**, and
 **React stories**; **Insights** opens **Test-session analytics**. The Stage/Mirror toolbar
 has separate **Options**, **Panels**, and **Force sync** controls.
 
@@ -203,9 +209,9 @@ has separate **Options**, **Panels**, and **Force sync** controls.
 Stage is the editable construction bench. Every `generators/*.js` file exports a
 synchronous `generate(args)` function that returns validated build operations. The server
 watches those files, keeps the last good result after a bad edit, and broadcasts updates
-to the page. Generator visibility overrides are persisted per Stage session in the
-project-local `BUILDKIT_DATA_DIR`; new generator files default enabled, and clearing Stage
-removes manual ops while keeping enabled generator source outputs live.
+to library source previews. Adding a source copies its current output into independent
+editable Stage objects; later file changes do not alter placed copies. Clearing Stage
+removes its scene objects, not saved library assets or generator files.
 
 #### Camera and selection
 
@@ -245,7 +251,7 @@ Mirror; editing shortcuts are Stage-only because Mirror is read-only.
 
 #### Editing objects
 
-- Choose **Move**, **Rotate**, or **Scale** in the toolbar, or press **F**, **R**, or **G**.
+- Press **F**, **R**, or **G** for Move, Rotate, or Scale in the renderer.
   Drag the gizmo on the selected object. A multi-selection transforms around its shared
   center; multi-object scaling is uniform.
 - Edit supported values in Properties. Double-click a name in Explorer to rename it.
@@ -254,27 +260,32 @@ Mirror; editing shortcuts are Stage-only because Mirror is read-only.
   to reparent it.
 - **Lock** prevents accidental editing of the selection. **Delete** removes the complete
   selection. **Ctrl+C**, **Ctrl+V**, and **Ctrl+D** copy, paste, and duplicate.
-- Generator-owned objects regenerate from their source file and cannot be edited directly.
-  Select one or more and click **Detach** to turn those generator outputs into manual Stage
-  objects in one undoable action; the HTTP route accepts the compatible `{name}` or normalized
-  `{names}` form and rejects the whole selection if any owner is unavailable.
+- Objects added from a generator or library are editable snapshots. Edit/delete them directly;
+  no Detach step is required. Undo restores removed objects. Updating a library source is a
+  separate explicit overwrite and does not change existing scene copies.
 - **Ctrl+Z** undoes; **Ctrl+Y** or **Ctrl+Shift+Z** redoes. The History panel shows the
   action queue, and clicking an older entry restores that Stage state.
 
 #### Library, replay, and Roblox
 
-The Library reads shareable presets from `library/`. Generator entries also live in the
-Library panel and can be enabled or disabled there.
+The Library reads shareable presets from this checkout's `library/` directory and lists
+generator sources separately. `BUILDKIT_LIBRARY_DIR` overrides it. Worktrees do not
+automatically share their libraries; point them at the intended data directories when sharing.
 
 - **My Library** contains user presets. Select one or more Stage objects, enter a name and
   optional category, then click **Save**. **Import preset** accepts a shared
   `.bkasset.json`; **Export** downloads a preset for another user.
 - **AI Library** contains agent-saved presets and generator entries. Clicking **Add** places
   the complete preset at the center of the current renderer view and selects it.
+- **Add to My Library** saves a user copy. **Overwrite** deliberately replaces a selected
+  user preset with the current selection; models use `rbx_library_save` with its exact
+  `overwriteFile`. Delete and export remain separate actions. Drag cards onto a category
+  to organize them; a dragged card is highlighted blue.
 - Presets may carry named assembly sockets (`name`, local `pos`, and XYZ `rot`). Socket metadata
   round-trips through save/import/export; omitted sockets preserve an existing preset and `[]`
   clears them. `rbx_socket_align` is a read-only transform/residual calculator.
-- **Recent** saves or restores complete Stage snapshots and can export a `.bkstage` file.
+- **Recent** lists generations produced during this server session and resets on restart.
+  Scene snapshots can still be saved/restored and exported as `.bkstage` files.
 - **Build** replays the construction order without changing Stage. Use the slider to scrub
   through the build, or enable **auto** to replay after Stage changes.
 - **Port to Roblox** opens a review of the enabled Stage snapshot, managed root and
@@ -363,9 +374,10 @@ winners with `rbx_library_save`. Those sessions do not touch Studio until explic
 committed.
 
 Open isolated sessions with `rbx_stage_session({session:"worker-a",initialization:"empty"})`.
-An optional `generators` list selects the only enabled files, including after new files
-appear or the server restarts. `initialization:"inherit"` keeps the original inheritance
-behavior; the default session retains it. Reopening does not reset a session.
+An optional `generators` list copies those sources once into the empty session.
+`initialization:"inherit"` copies initially visible sources once; later generator changes
+never change those objects. The default session uses inherited initialization.
+Reopening does not reset a session.
 `action:"status"` looks up without creating; capacity pressure never evicts dirty drafts.
 Save wanted output, close the session's viewer tabs, and use `action:"close",discard:true`
 to explicitly discard an owned draft. Manual drafts are still in memory: save them before
@@ -431,9 +443,9 @@ Click **Insert into Studio** to build the outfit as a real character rig in the 
 place (via `rbx_avatar_insert`). The Visibility toggles hide the head and face texture in
 both the preview and the inserted rig. The editor remembers your last avatar between visits.
 
-### Animation
+### Animator
 
-Choose **Builder > Animation** to edit R6/R15 joint tracks, multiple avatars, and
+Choose **Builder > Animator** to edit R6/R15 joint tracks, multiple avatars, and
 camera keyframes. Use the timeline **Play/Pause** button, drag the playhead, or use
 Left/Right arrows on the timeline to step frames. Select a key to move it with the
 arrow keys; zoom in for precise dragging. Clicking empty renderer background clears
@@ -445,6 +457,14 @@ editable project locally. **Export Roblox assets** writes per-avatar sequences a
 companion files; **Insert into Studio** inserts sequences into ReplicatedStorage.
 Neither action publishes Roblox animation asset IDs; publish those in Studio.
 
+Select the avatar to replace in Explorer, select an outfit in the searchable Avatar
+Library, then use Replace. Same-rig replacement keeps its tracks; R6/R15 conversion
+is approximate and should be visually reviewed. Avatar timeline rows collapse, selected
+avatars highlight in the renderer, and History includes ranked pose advisories. Joint
+and camera key comments preserve authoring notes. The Animator Library saves reusable
+projects and imports avatar, Stage/Mirror prop, and VFX snapshots. Its project-library
+actions are browser controls; `rbx_animation save` saves the current project, not a named library entry.
+
 ### Director and VFX
 
 Choose **Builder > Director** to compose shots with avatars, poses, props, camera,
@@ -455,6 +475,30 @@ Choose **Builder > VFX** to author ParticleEmitter, Beam, and Trail presets, adj
 curves, and inspect playback in the renderer. Local preset saving, export, and Studio
 insertion are separate actions; verify exported effects in Roblox before shipping.
 
+Director also imports VFX project snapshots at a chosen sample time. Effects, local
+lights, and shadow settings can support enclosed shots; a wall does not block global
+ambient light. Hide Face can remove recognized default-head facial geometry as well
+as face textures; custom head meshes may need asset-specific handling.
+
+### Photobooth
+
+Select Models or parts in Studio, click **Plugins > BuildKit > Photobooth**, review
+the selection, and click **Send copies to Photobooth**. Open the browser Photobooth
+page and click **Load Studio copy**. The bridge transfers geometry snapshots, not
+live instances or scripts; originals stay untouched. Nested selections are deduplicated,
+with limits of 100 models and 20,000 parts. A stale installed plugin needs updating
+and Studio must reload it before the toolbar button appears.
+
+The browser can also import independent Stage/Mirror library presets. It edits one
+selected model unless **Bulk editing** is enabled; shared appearance edits preserve
+each model's position, rotation, and scale. Focus/isolation frames the selected model,
+transparent PNG capture removes the background, and post-processing adjusts the image.
+The scene library retains editable models. **Take screenshot → Save to library** adds a thumbnail to
+the image library; its cards offer Delete, Download, and Export to Roblox. Bulk
+selection applies the chosen card action to selected images. PNG export never uploads
+automatically. Roblox export requires the configured Open Cloud key/creator and may
+remain pending moderation. Photobooth currently has browser/bridge routes, not a dedicated MCP tool.
+
 ### Insights
 
 Choose **Insights > Analytics** to inspect locally collected test sessions and their
@@ -464,6 +508,11 @@ confirmation dialog. Cancel leaves it intact; confirming permanently deletes tha
 local session's stored data. An active collector can recreate its session on the next
 sample. This does not delete Roblox production analytics, and the `rbx_telemetry`
 MCP tool does not expose session deletion.
+
+Session checkboxes support **Delete selected** with confirmation. The timeline shows
+frame time, memory, and available network send/receive metrics, plus memory categories,
+instrumented timings, and nearby events. Copy its sample evidence for investigation.
+Per-script heap usage is not collected, and a nearby event does not prove causation.
 
 ## UI Creator
 
@@ -709,7 +758,7 @@ with `opIndex`, or request a smaller overview with `width:480, height:320`. Defa
 800×600. Increase resolution when checking fine seams; do not rely on thumbnails for QA.
 
 Agent Stage calls on the same viewer port share the viewer owner's state. Adds, clears,
-repairs, and generator-file updates rebuild the Stage view automatically, preserving the
+and repairs update the Stage view automatically; generator-file changes update library previews, preserving the
 camera and panel layout. Pending user edits are allowed to finish first; failed,
 unacknowledged edits are retained instead of overwritten. Mirror keeps its own autosync.
 Different viewer ports intentionally remain independent.
@@ -796,11 +845,11 @@ The website settings UI stores accepted server configuration in
 `~/.buildkit/config.json`; override that directory with `BUILDKIT_CONFIG_DIR`. Open Cloud
 keys are never written into a place file. Creator ID and local generation endpoints are
 user settings and have no machine-specific account defaults. The Studio plugin itself
-has no settings UI — its toolbar button only toggles the bridge connection.
+has no credentials settings UI; its buttons toggle the bridge connection and open the Photobooth selection window.
 
 Generated data defaults to the checkout's Git-ignored `.buildkit/` directory, separate
 from private configuration: avatar/VFX libraries, Director shots, UI documents, saved
-animations, telemetry, exports, and captures. Generators and existing asset/library
+animations, Photobooth scenes/images, telemetry, exports, and captures. Generators and existing asset/library
 folders remain inside the checkout. `BUILDKIT_DATA_DIR` explicitly overrides the data
 root; `BUILDKIT_UI_DIR` can relocate the UI workspace. On first startup, known legacy
 stores are copied from the private config directory without overwriting existing data;
@@ -842,6 +891,7 @@ exact paths. The skills do not require a personal checkout path.
 | `buildkit-mirror` | Fresh Studio spatial previews, object locations, scoped coverage, and fidelity limits. |
 | `buildkit-tooling` | Portable setup, file/Studio source of truth, script sync, and React-Lua integration. |
 | `buildkit-character-animation` | Avatar outfits, joint/camera tracks, project export, and sequence insertion. |
+| `buildkit-animation-craft` | Fluid motion, rig-aware bending, pose advisories, props, and attached/world VFX. |
 | `buildkit-director` | Cast, poses, props, shot composition, and image capture. |
 | `buildkit-vfx` | Emitter/Beam/Trail presets, curves, export, and integration. |
 | `buildkit-react` | Workspace/HUD stories, linked library entries, and preview limits. |

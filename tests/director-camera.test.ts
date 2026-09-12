@@ -17,7 +17,7 @@ const harness = `
   const controller = setupDirectorCamera({ camera, controls, element, onChange: change => changes.push({ mode: change.mode }) });
   const defaultFree = controls.enabled === false;
   controller.setMode("free");
-  window.__cameraTest = { camera, controls, changes, controller, defaultFree };
+  window.__cameraTest = { camera, controls, changes, controller, defaultFree, setupDirectorCamera };
 `;
 
 let browser: Browser;
@@ -100,6 +100,34 @@ describe("director free camera", () => {
       await new Promise(resolve => setTimeout(resolve, 120));
       await page.keyboard.up("w");
       expect(await page.evaluate(() => (window as any).__cameraTest.camera.position.toArray())).toEqual(stoppedAt);
+      // Fixed frame steps isolate modifier behavior from CI timing jitter.
+      await page.evaluate(async () => {
+        const test = (window as any).__cameraTest;
+        test.controller.dispose();
+        const { setupDirectorCamera } = test;
+        let tick: (time: number) => void, time = 0;
+        test.controller = setupDirectorCamera({ camera: test.camera, controls: test.controls, element: document.getElementById('camera'), onFrame: (next: typeof tick) => { tick = next; } });
+        test.step = () => { const before = test.camera.position.clone(); tick(time += 100); return before.distanceTo(test.camera.position); };
+        tick!(0);
+        document.body.append(Object.assign(document.createElement('input'), { id: 'draft', value: 'untouched' }));
+      });
+      const step = () => page.evaluate(() => (window as any).__cameraTest.step());
+      await page.focus('#camera'); await page.keyboard.down('w');
+      const normal = await step();
+      await page.keyboard.down('Control'); expect(await step()).toBeCloseTo(normal);
+      await page.keyboard.up('Control');
+      for (const key of ['ShiftLeft', 'ShiftRight'] as const) {
+        await page.keyboard.down(key); expect(await step()).toBeCloseTo(normal * 4);
+        await page.keyboard.up(key); expect(await step()).toBeCloseTo(normal);
+      }
+      await page.keyboard.up('w');
+      await page.focus('#draft'); await page.keyboard.down('ShiftLeft');
+      await page.keyboard.down('ArrowLeft'); expect(await step()).toBe(0); await page.keyboard.up('ArrowLeft');
+      // Shift was pressed before the viewport received focus.
+      await page.focus('#camera'); await page.keyboard.down('w'); expect(await step()).toBeCloseTo(normal * 4);
+      await page.focus('#draft'); expect(await step()).toBe(0);
+      await page.keyboard.up('w'); await page.keyboard.up('ShiftLeft');
+      expect(await page.$eval('#draft', input => (input as HTMLInputElement).value)).toBe('untouched');
       expect(errors).toEqual([]);
     } finally { await page.close(); }
   }, 30_000);

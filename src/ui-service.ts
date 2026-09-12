@@ -634,6 +634,8 @@ export class UiService {
       }
       case "listImages":
         return this.queue(async () => ({ images: await this.library.listImages() }));
+      case "deleteImage":
+        return this.queue(async () => { await this.library.removeImage(args.id); return {ok:true}; });
       case "libraryImage": {
         const id = validateUiLibraryImageId(args.id);
         return this.queue(async () => ({ image: await this.library.loadImage(id, includeImageData) }));
@@ -821,6 +823,12 @@ export class UiService {
             return { result: stripImageData(result), item: loaded.item, snapshot: this.snapshot(includeImageData) };
           });
         }
+      case "deleteLibrary":
+        return this.queue(async () => {
+          this.checkRevision(args.expectedRevision);
+          await this.library.remove(args.id, args.bucket);
+          return { deleted: { id: args.id, bucket: args.bucket } };
+        });
       case "createCategory":
         {
           const name = validateUiLibraryCategory(args.name);
@@ -846,7 +854,7 @@ export class UiService {
       case "publish":
         return this.queue(() => this.publishLocked(args));
       default:
-        throw new Error("UI action must be state, document, interact, setDocument, setState, reset, undo, redo, restoreHistory, save, load, list, listImages, libraryImage, reuseImage, createCategory, setCategory, export, importPositioning, publish, upload, importImage, or render");
+        throw new Error("UI action must be state, document, interact, setDocument, setState, reset, undo, redo, restoreHistory, save, load, deleteLibrary, list, listImages, libraryImage, reuseImage, createCategory, setCategory, export, importPositioning, publish, upload, importImage, or render");
     }
   }
 }

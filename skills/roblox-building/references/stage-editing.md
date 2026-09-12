@@ -3,9 +3,9 @@
 ## Sessions and callable discovery
 
 For isolated work, open `rbx_stage_session` with a unique `session` and
-`initialization:"empty"`; optional `generators` enables only named files. Later
-files remain disabled across refresh/restart. `initialization:"inherit"` keeps
-legacy generator inheritance. Reopening never resets a session. Use `action:"status"`
+`initialization:"empty"`; optional `generators` copies the named files' current
+output once as editable snapshots. `initialization:"inherit"` copies initially
+visible sources once. Later file changes never change placed objects. Reopening never resets a session. Use `action:"status"`
 for a lookup without creation. Dirty headless drafts are not automatically evicted;
 save wanted output before explicitly closing an owned session with `discard:true`.
 
@@ -38,10 +38,9 @@ to `rbx_stage_inspect`. Check added/removed/changed and QA new/resolved deltas.
 Optional focused render needs an explicit opIndex or a changed operation. A render
 marked stale must be repeated before relying on it. Stage IDs are not Studio paths.
 
-Generator-owned changes can promote output into manual Stage state and disable the
-generator. Decide whether the file or manual stage should remain the source of truth
-before editing. A generator save can rebuild output; don't alternate both owners
-without checking the resulting enabled state. Detach intentionally, not incidentally.
+Placed objects are independent snapshots. Edit or delete them directly, with Undo;
+there is no Detach prerequisite. Generator files update library source previews,
+not existing scene copies. Add a source again to place its newer output.
 
 ## Connections, libraries, and surface conformance
 
@@ -52,7 +51,11 @@ in for those IDs. Verify orientation and joins from useful angles after alignmen
 
 Reuse `rbx_library_list` before authoring another prop. `rbx_library_save` saves
 validated staged operations and `rbx_library_category_create` organizes them. This
-3D library is separate from the HUD/React UI library, Avatar outfits, and VFX presets.
+save rejects filename collisions. To deliberately update a saved My Library item,
+read its exact `file` using `rbx_library_list`, then pass `overwriteFile:file` and
+the replacement `ops` to `rbx_library_save`. Name/category are preserved and other
+scene copies remain untouched. Never overwrite without the user's intent to update.
+This 3D library is separate from the HUD/React UI library, Avatar outfits, and VFX presets.
 Saved `.bkstage`/library operations contain geometry intent, not a Studio publication.
 
 For map/surface workflows, discover `rbx_map_status`, `rbx_map_apply`,

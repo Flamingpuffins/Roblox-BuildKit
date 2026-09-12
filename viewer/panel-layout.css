@@ -41,4 +41,14 @@ body > .panel, body > .workbench-panel { z-index: 9; }
 .panel[data-resizing-edge="n"] { box-shadow: inset 0 2px 0 var(--select, #83a8ff); }
 .panel[data-resizing-edge="s"] { box-shadow: inset 0 -2px 0 var(--select, #83a8ff); }
 .panel[data-resizing-edge="se"] { box-shadow: inset -2px 0 0 var(--select, #83a8ff), inset 0 -2px 0 var(--select, #83a8ff); }
-@media (max-width: 700px) { .dock-stack { max-width: 42vw; } }
+@media (max-width: 700px) { .dock-stack[data-slot="left"], .dock-stack[data-slot="right"] { max-width: 42vw; } }
+
+/* Native disclosures keep drafts and keyboard focus behavior intact. */
+.panel, .workbench-panel { outline: 1px solid var(--seam, #2a3440); outline-offset: -1px; }
+details.panel-section { min-width: 0; flex: 0 0 auto; border: 1px solid var(--seam, #2a3440); border-radius: var(--r-sm, 3px); }
+.panel-section > summary { padding: 7px 8px; color: var(--ink-2, #b3bed0); font-size: 11px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.panel-section > summary:hover { color: var(--ink, #f7f9fd); background: var(--control-hi, #1b2635); }
+.panel-section > summary:focus-visible { outline: 2px solid var(--select, #83a8ff); outline-offset: -2px; }
+.panel-section-body { display: flex; flex-direction: column; gap: var(--s2, 8px); min-width: 0; padding: 2px 8px 8px; }
+.panel-section-body > *, .panel-section-body fieldset, .panel-section-body .row > * { min-width: 0; max-width: 100%; }
+.panel-section-body input:not([type=checkbox]):not([type=radio]), .panel-section-body select, .panel-section-body textarea { min-width: 0; max-width: 100%; box-sizing: border-box; }

@@ -27,8 +27,8 @@ if (!capture) {
 }
 if (!capture) setupPanelLayout({
  panels: [...document.querySelectorAll('.workbench-panel[data-panel]')], toolbar: $('toolbar'), menu: $('panel-menu-list'),
- storageKey: 'buildkit.react.panels.v2', defaultDock: { 'story-source': 'left', 'hud-authoring': 'left', 'story-library': 'left', 'story-controls': 'right', 'story-diagnostics': 'right' },
- dockSizes: { left: 238, right: 286 }, onViewportChange: () => requestAnimationFrame(fitPreview),
+ storageKey: innerWidth <= 700 ? 'buildkit.react.panels.v2.compact' : 'buildkit.react.panels.v2', defaultDock: innerWidth <= 700 ? { 'story-source': 'top', 'hud-authoring': 'top', 'story-library': 'top', 'story-controls': 'bottom', 'story-diagnostics': 'bottom' } : { 'story-source': 'left', 'hud-authoring': 'left', 'story-library': 'left', 'story-controls': 'right', 'story-diagnostics': 'right' },
+ dockSizes: { left: 238, right: 286, top:220, bottom:180 }, onViewportChange: () => requestAnimationFrame(fitPreview),
 });
 function fitPreview() {
  if (capture) return;
@@ -64,8 +64,8 @@ async function openLibrary(item,preview=false) {
 }
 if(!capture) {
  mountUiLibrary($('shared-ui-library'));
- sharedLibrary=createUiLibrary($('shared-ui-library'),{loadLibraryItem:item=>openLibrary(item),previewHud:item=>openLibrary(item,true),renderReusableImages:()=>void libraryWork(async()=>{
-  const {images}=await uiAction('listImages');$('reusable-image-list').replaceChildren(...images.map(image=>{const row=document.createElement('p');row.textContent=image.name;return row;}));
+ sharedLibrary=createUiLibrary($('shared-ui-library'),{loadLibraryItem:item=>openLibrary(item),deleteLibraryItem:item=>libraryWork(async()=>{await uiAction('deleteLibrary',{id:item.id,bucket:item.bucket});await refreshLibrary();}),previewHud:item=>openLibrary(item,true),renderReusableImages:()=>void libraryWork(async()=>{
+  const {images}=await uiAction('listImages');$('reusable-image-list').replaceChildren(...images.map(image=>{const row=document.createElement('p');row.textContent=image.name;const remove=document.createElement('button');remove.textContent='Delete';remove.onclick=()=>void libraryWork(async()=>{if(!confirm(`Delete "${image.name}" from reusable images? Saved-document references are protected; Roblox assets are unchanged.`))return;await uiAction('deleteImage',{id:image.id});row.remove();});row.append(remove);return row;}));
  })});
  $('image-file').closest('label').hidden=true;
  $('image-guidance').textContent='Reusable HUD images are shared. Add or apply images in the HUD builder.';

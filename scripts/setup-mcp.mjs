@@ -1,34 +1,39 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installSkills, validateSkills } from "./skill-package.mjs";
+import { checkPluginArtifact } from "./gen-rbxmx.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NAME = "roblox-buildkit";
 
 export function parseOptions(argv) {
-  const result = { client: "claude", print: false, skills: undefined, skillsDir: undefined, noSkills: false };
+  const result = { client: "generic", print: false, skills: undefined, skillsDir: undefined, noSkills: false, noPlugin: false, pluginDir: undefined };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--print" || arg === "--dry-run") result.print = true;
     else if (arg === "--no-skills") result.noSkills = true;
-    else if (["--client", "--skills", "--skills-dir"].includes(arg)) {
+    else if (arg === "--no-plugin") result.noPlugin = true;
+    else if (["--client", "--skills", "--skills-dir", "--plugin-dir"].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) throw new Error(`Missing value for ${arg}`);
       if (arg === "--client") result.client = value;
       else if (arg === "--skills") result.skills = value.split(",").filter(Boolean);
+      else if (arg === "--plugin-dir") result.pluginDir = path.resolve(value);
       else result.skillsDir = path.resolve(value);
     } else throw new Error(`Unknown setup option: ${arg}`);
   }
-  if (!["claude", "codex"].includes(result.client)) throw new Error("--client must be claude or codex");
+  if (!["generic", "claude", "codex"].includes(result.client)) throw new Error("--client must be generic, claude or codex");
   if (result.skills?.length === 0 || (result.noSkills && (result.skills || result.skillsDir))) throw new Error("Choose --no-skills or a skill selection, not both");
+  if (result.noPlugin && result.pluginDir) throw new Error("Choose --no-plugin or --plugin-dir, not both");
   return result;
 }
 
 export function defaultSkillsDirectory(client, home = os.homedir(), env = process.env) {
   if (client === "claude") return path.join(home, ".claude", "skills");
+  if (client === "generic") return path.join(home, ".agents", "skills");
   const candidates = [...new Set([path.join(home, ".agents", "skills"), path.join(env.CODEX_HOME || path.join(home, ".codex"), "skills")])];
   const existing = candidates.filter(directory => existsSync(directory) && readdirSync(directory).some(name =>
     (name === "buildkit" || name.startsWith("buildkit-") || ["roblox-building", "roblox-gui", "roblox-build-subagents", "roblox-extreme-quality"].includes(name)) && existsSync(path.join(directory, name, "SKILL.md"))));
@@ -155,29 +160,54 @@ export function registerServer({ client, entry, home = os.homedir(), env = proce
   log(`Registered ${NAME} at ${entry}`);
 }
 
-export function setup(argv, { root = ROOT, home = os.homedir(), env = process.env, run = spawnSync, log = console.log } = {}) {
+export function setup(argv, { root = ROOT, home = os.homedir(), env = process.env, platform = process.platform, run = spawnSync, log = console.log } = {}) {
   const options = parseOptions(argv);
   const entry = path.join(root, "dist", "index.js");
   if (!existsSync(entry)) throw new Error("dist/index.js is missing. Run `npm run build` first.");
   const source = path.join(root, "skills");
   const { names } = validateSkills(source, options.skills);
   const destination = options.noSkills ? null : (options.skillsDir ?? defaultSkillsDirectory(options.client, home, env));
+  const pluginDir = options.noPlugin ? null : (options.pluginDir ?? (platform === "win32" ? path.join(env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Roblox", "Plugins") : platform === "darwin" ? path.join(home, "Documents", "Roblox", "Plugins") : null));
+  const config = { mcpServers: { [NAME]: { command: process.execPath, args: [entry] } } };
+  if (options.client === "generic") {
+    log("Add this local stdio server to your MCP client's configuration (adapt the enclosing key if required):");
+    log(JSON.stringify(config, null, 2));
+    log("Generic setup does not modify an agent's MCP configuration. Use --client codex or --client claude for CLI registration.");
+  }
   if (options.print) {
     const quote = value => process.platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
-    log(`${options.client} mcp add ${options.client === "claude" ? "--scope user " : ""}${NAME} -- ${quote(process.execPath)} ${quote(entry)}`);
+    if (options.client !== "generic") log(`${options.client} mcp add ${options.client === "claude" ? "--scope user " : ""}${NAME} -- ${quote(process.execPath)} ${quote(entry)}`);
     log("Setup reuses a matching registration and preserves Codex settings when updating a moved checkout.");
     if (destination) log(`Install/update ${names.join(", ")} in ${destination}; previous changed copies are backed up.`);
-    log("Print only: no configuration or skills were changed.");
-    return { names, destination };
+    if (pluginDir) log(`Install/update BuildKitPlugin.rbxmx in ${pluginDir}; retain a backup if replacing a different plugin.`);
+    else if (!options.noPlugin) log("No default Studio plugin directory on this OS. Use --plugin-dir with Studio's Plugins Folder.");
+    log("Print only: no configuration, skills or plugin were changed.");
+    return { names, destination, pluginDir, config };
   }
-  registerServer({ client: options.client, entry, home, env, run, log });
+  const plugin = pluginDir ? readFileSync(checkPluginArtifact(root).out) : null;
+  const pluginTarget = pluginDir && path.join(pluginDir, "BuildKitPlugin.rbxmx");
+  if (pluginDir && [pluginDir, pluginTarget].some(file => existsSync(file) && lstatSync(file).isSymbolicLink())) throw new Error("Plugin installation must not replace symbolic links");
+  if (options.client !== "generic") registerServer({ client: options.client, entry, home, env, run, log });
   if (destination) {
     const result = installSkills(source, destination, names);
     log(result.installed.length ? `Installed/updated ${result.installed.length} skills in ${destination}` : `All ${names.length} installed skills match source`);
     if (result.backup) log(`Previous skill copies: ${result.backup}`);
   }
-  log("Reconnect BuildKit MCP and reload the agent's skills after updating. Setup does not start Studio or install the official Studio MCP.");
-  return { names, destination };
+  if (pluginTarget) {
+    mkdirSync(pluginDir, { recursive: true });
+    const previous = existsSync(pluginTarget) ? readFileSync(pluginTarget) : null;
+    if (!previous?.equals(plugin)) {
+      const staging = mkdtempSync(path.join(path.dirname(pluginDir), ".buildkit-plugin-backup-"));
+      if (previous) writeFileSync(path.join(staging, "BuildKitPlugin.rbxmx"), previous, { flag: "wx" });
+      const next = path.join(staging, "next.rbxmx");
+      writeFileSync(next, plugin, { flag: "wx" });
+      renameSync(next, pluginTarget);
+      if (!previous) rmdirSync(staging);
+      log(`Installed ${pluginTarget}${previous ? `; previous plugin: ${staging}` : ""}`);
+    } else log(`Installed plugin already matches ${pluginTarget}`);
+  } else if (!options.noPlugin) log("Plugin not installed on this OS; use --plugin-dir with Studio's Plugins Folder.");
+  log("Reconnect BuildKit MCP, reload the agent's skills, and restart Studio to load the installed plugin. Setup does not start Studio or install the separate official Studio MCP.");
+  return { names, destination, pluginDir, config };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

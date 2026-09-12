@@ -5,10 +5,14 @@ description: Set up or maintain a portable BuildKit checkout and Roblox file wor
 
 # BuildKit tooling
 
-For installation and updates, use the checkout's `npm run setup:codex` or
-`npm run setup:claude`; `-- --print` previews the registration and skill plan.
-Codex setup installs the chosen skills and their declared companions, reuses an
-existing BuildKit installation, and preserves unrelated configuration. Run
+For installation and updates, build the checkout, then use `npm run setup`.
+The default installs skills/companions and the checked Studio plugin and prints a
+standard local-stdio MCP configuration for any client; it does not auto-register
+unknown clients. `-- --client codex` or `-- --client claude` opts into CLI registration.
+`-- --print` previews without writes. Use `--skills-dir` for the agent's actual
+installation, `--plugin-dir` for a nonstandard Studio Plugins folder, and
+`--no-skills`/`--no-plugin` to skip either installation. Prior changed copies are
+backed up; matching files are reused and unrelated installations preserved. Run
 `npm run skills:check` for source packaging; use its installed-directory option
 to compare actual installed files with the source. See the checkout README or
 read `skills/README.md` through `rbx_guidance` for supported flags.
@@ -62,11 +66,18 @@ include the source project in a handoff that needs portability. HUD JSON export 
 the portable document route. Keep generated React companion modules beside their
 component and distinguish generated files from handwritten source before regeneration.
 
-Avatar, VFX, Animation, Director, UI libraries, and test telemetry are user-local
+Avatar, VFX, Animator, Director, Photobooth, UI libraries, and test telemetry are local
 BuildKit state, not repository source. Use their model save/export operations and
 returned artifact paths; don't edit private JSON stores as a shortcut. Exporting
 source or images does not install or publish them. Preserve unsaved browser drafts
 when reloading to pick up model saves.
+
+Runtime data defaults to the checkout's `.buildkit/`; 3D presets default to its
+`library/`. Worktrees do not automatically share them. Inspect `BUILDKIT_DATA_DIR`,
+`BUILDKIT_LIBRARY_DIR`, and `BUILDKIT_UI_DIR` before diagnosing missing saved assets.
+An installed plugin file is not loaded Studio code: restart/reload Studio only
+when authorized, then verify its reported revision. The Photobooth toolbar opens
+a read-only selection-copy workflow; it does not transfer ownership of live instances.
 
 For portability changes, scan tracked files and intended new files for personal
 absolute paths, launch-directory assumptions, and leaked artifacts. Test from a

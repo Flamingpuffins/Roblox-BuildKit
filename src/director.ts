@@ -7,6 +7,8 @@ import { writeAtomicFile } from "./atomic-file.js";
 import { validateStageOps } from "./stage-share.js";
 // @ts-ignore shared browser contract
 import { validateTerrain } from "../viewer/terrain-data.js";
+// @ts-ignore shared browser contract
+import { validateDirectorVfx } from "../viewer/director-vfx-model.js";
 
 const vec3 = z.array(z.number().finite().min(-100000).max(100000)).length(3);
 const light = z.object({ colour: z.string().regex(/^[0-9a-f]{6}$/i), intensity: z.number().finite().min(0).max(10), azimuth: z.number().finite().min(-360).max(360), elevation: z.number().finite().min(-90).max(90) });
@@ -68,7 +70,11 @@ export const terrainRegionSchema = z.object({ min: vec3, max: vec3 }).strict().s
   const dimensions = value.max.map((n, axis) => Math.ceil(n / 4) - Math.floor(value.min[axis] / 4));
   if (value.max.some((n, axis) => n <= value.min[axis]) || dimensions.some(n => n > 256) || dimensions.reduce((a, b) => a * b, 1) > 1048576) ctx.addIssue({ code: 'custom', message: 'Terrain region must be positive and at most 1048576 grid-aligned voxels (256 per axis)' });
 });
-export const directorSceneSchema = z.object({ camera, lighting, cast: z.array(cast).max(4), props: z.array(prop).max(64), terrain: terrainSchema.optional(), environment:environmentSchema.optional() }).strict();
+const directorVfxSchema = z.unknown().transform((value, ctx) => {
+  try { return validateDirectorVfx(value); }
+  catch (error) { ctx.addIssue({ code: 'custom', message: String(error) }); return z.NEVER; }
+});
+export const directorSceneSchema = z.object({ camera, lighting, cast: z.array(cast).max(4), props: z.array(prop).max(64), vfx: directorVfxSchema.optional(), terrain: terrainSchema.optional(), environment:environmentSchema.optional() }).strict();
 export type DirectorScene = z.infer<typeof directorSceneSchema>;
 
 const shotSchema = z.object({ id: z.string().regex(/^[a-z0-9-]{8,80}$/), name: z.string().min(1).max(80), capturedAt: z.string().max(40), image: z.string().regex(/^shots\/[a-z0-9-]{8,80}\.png$/), width: z.number().int().positive(), height: z.number().int().positive(), scene: directorSceneSchema });

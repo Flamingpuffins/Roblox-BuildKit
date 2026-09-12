@@ -86,6 +86,12 @@ generation-history entries. Undo/redo/restoreHistory operate the current authori
 history and still need current revisions. Don't confuse an undo entry with a saved
 portable copy or a Studio checkpoint.
 
+Recent listing is limited to generations from the current server lifetime and resets
+on restart; older durable files may remain on disk. `deleteLibrary` needs the exact
+bucket and ID and moves the bundle to local trash without changing the open document
+or shared images. `deleteImage` is separate. Do not conflate history immutability with
+an inability to explicitly delete a saved entry.
+
 Images use `image:<id>` references and retained PNG/JPEG sources. `importImage` accepts
 an explicitly selected absolute local file; use `listImages`, `libraryImage`, and
 `reuseImage` for actual reusable image IDs. Returned document summaries omit bytes.

@@ -75,6 +75,7 @@ async function open(responseSnapshot = detachedSnapshot, mirror = false) {
       return;
     }
     if (url.hostname !== "stage.test") { await request.abort(); return; }
+    if (url.pathname === "/library-card.js") return request.respond({ status: 200, contentType: "text/javascript", body: readFileSync(new URL("library-card.js", viewer), "utf8") });
     const path = url.pathname;
     if (path === "/stage.html") {
       const body = stage.replace("</script>\n</body>", `${hooks}</script>\n</body>`).replace("</script>\r\n</body>", `${hooks}</script>\r\n</body>`);

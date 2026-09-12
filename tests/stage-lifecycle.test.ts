@@ -13,6 +13,20 @@ const refresh = (stage: ReturnType<typeof runtime>, generations: Parameters<type
 };
 
 describe("Stage lifecycle", () => {
+  it("keeps copied geometry editable and unchanged when its library source changes or disappears", () => {
+    const stage = runtime();
+    const source = { name: "snapshot.js", enabled: false, ops: [op(3)] };
+    stage.state.appendManual(structuredClone(source.ops));
+    refresh(stage, [source]);
+    const before = structuredClone(stage.state.getOps());
+    source.ops[0].args.center = [20, 0, 0];
+    expect(refresh(stage, [source])).toBe(false);
+    expect(refresh(stage, [{ ...source, ops: [], error: "broken" }])).toBe(false);
+    expect(refresh(stage, [])).toBe(false);
+    expect(stage.state.getOps()).toEqual(before);
+    expect(stage.state.snapshot().generations.some(source => source.enabled)).toBe(false);
+    expect(stage.revision).toBe(0);
+  });
   it("refreshes disabled/new generator metadata without dirtying or revising an empty artifact", () => {
     const stage = runtime();
     expect(refresh(stage, [{ name: "other.js", enabled: false, ops: [op()] }])).toBe(false);

@@ -10,7 +10,9 @@ it("React uses the shared movable panels and all workbench menus stay usable at 
   const server = createServer(async (req, res) => {
     try {
       const pathname = new URL(req.url!, "http://localhost").pathname;
+      if (pathname === "/empty.html") { res.setHeader("content-type", "text/html"); res.end('<!doctype html><body></body>'); return; }
       if (pathname === "/react/state") { res.setHeader("content-type", "application/json"); res.end('{"revision":"empty"}'); return; }
+      if (pathname === "/vfx/presets") { res.setHeader("content-type", "application/json"); res.end('{"ok":true,"presets":[]}'); return; }
       const target = path.resolve(root, "." + pathname);
       if (!target.startsWith(root)) throw Error("invalid path");
       res.setHeader("content-type", target.endsWith(".js") ? "text/javascript" : target.endsWith(".css") ? "text/css" : "text/html");
@@ -19,10 +21,20 @@ it("React uses the shared movable panels and all workbench menus stay usable at 
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as { port: number };
-  const browser = await puppeteer.launch({ headless: true });
+  const browser = await puppeteer.launch({ headless: true, args: ['--enable-unsafe-swiftshader'] });
   try {
     const page = await browser.newPage();
     const errors: string[] = []; page.on("pageerror", error => errors.push(String(error)));
+    const modules = new Map<string, Promise<string>>();
+    await page.setRequestInterception(true);
+    page.on('request', request => { void (async () => {
+      if (new URL(request.url()).hostname !== 'unpkg.com') return request.continue();
+      if (!modules.has(request.url())) modules.set(request.url(), fetch(request.url()).then(async response => {
+        if (!response.ok) throw new Error(`Module fetch ${response.status}: ${request.url()}`);
+        return response.text();
+      }));
+      await request.respond({ status: 200, contentType: 'text/javascript', headers: { 'access-control-allow-origin': '*' }, body: await modules.get(request.url()) });
+    })().catch(async error => { errors.push(String(error)); await request.abort(); }); });
     await page.goto(`http://127.0.0.1:${address.port}/react.html`);
     await page.waitForSelector("#story-controls .panel-close");
     expect(await page.$eval("#story-source", el => el.getAttribute("data-dock-slot"))).toBe("left");
@@ -82,7 +94,8 @@ it("React uses the shared movable panels and all workbench menus stay usable at 
     await page.reload();await page.waitForSelector('#story-controls .panel-close');
     expect(await page.$eval('#story-controls', el=>el.getAttribute('data-dock-slot'))).toBe('bottom');
     expect(errors).toEqual([]);
-    for (const [file, key, label] of [['stage', 'stage', 'Stage'], ['stage', 'mirror', 'Mirror'], ['avatar', 'avatar', 'Avatar'], ['director', 'director', 'Director'], ['vfx', 'vfx', 'VFX'], ['animation', 'animation', 'Animation'], ['ui', 'positioning', 'UI'], ['ui', 'connections', 'Connections'], ['react', 'react', 'React'], ['analytics', 'analytics', 'Analytics']]) {
+    await page.goto(`http://127.0.0.1:${address.port}/empty.html`);
+    for (const [file, key, label] of [['stage', 'stage', 'Stage'], ['stage', 'mirror', 'Mirror'], ['avatar', 'avatar', 'Avatar'], ['director', 'director', 'Director'], ['vfx', 'vfx', 'VFX'], ['animation', 'animation', 'Animator'], ['photobooth', 'photobooth', 'Photobooth'], ['ui', 'positioning', 'UI'], ['ui', 'connections', 'Connections'], ['react', 'react', 'React'], ['analytics', 'analytics', 'Analytics']]) {
       const html = (await readFile(path.join(root, `${file}.html`), 'utf8')).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
       await page.setContent(html, { waitUntil: 'load' });
       await page.evaluate(`import('/workbench-nav.js').then(({applyWorkbenchNavigation}) => applyWorkbenchNavigation(document, {page:${JSON.stringify(key)}, mirrorMode:${key==='mirror'}}))`);
@@ -98,11 +111,47 @@ it("React uses the shared movable panels and all workbench menus stay usable at 
           await page.click(`#${id} > summary`);
         }
       }
+      // Exercise native keyboard disclosure behavior with the real page styles.
+      const sections = await page.$$('details.panel-section');
+      for (const section of sections) {
+        await section.evaluate(el => {
+          document.body.append(el); el.removeAttribute('hidden'); el.open = true;
+          Object.assign(el.style, { position:'fixed', inset:'8px auto auto 8px', width:'280px', maxHeight:'780px', overflow:'auto', zIndex:'1000' });
+        });
+        const before = await section.$$eval('input,select,textarea', els => els.map(el => (el as HTMLInputElement).value));
+        const summary = await section.$(':scope > summary');
+        expect(summary, `${file}: disclosure needs a summary`).not.toBeNull();
+        await summary!.focus(); await page.keyboard.press('Enter');
+        expect(await section.evaluate(el => el.open)).toBe(false);
+        expect(await section.$$eval('input,select,textarea', els => els.every(el => !el.checkVisibility()))).toBe(true);
+        await page.keyboard.press('Space');
+        expect(await section.evaluate(el => el.open)).toBe(true);
+        expect(await section.$$eval('input,select,textarea', els => els.map(el => (el as HTMLInputElement).value))).toEqual(before);
+        expect(await section.evaluate(el => {
+          const bounds=el.getBoundingClientRect();
+          return [...el.querySelectorAll('input,select,textarea')].filter(input=>input.checkVisibility()).every(input=>{const r=input.getBoundingClientRect();return r.left>=bounds.left-1&&r.right<=bounds.right+1;});
+        }), `${file}: expanded controls fit a narrow panel`).toBe(true);
+        await section.evaluate(el => el.remove());
+      }
     }
+    await page.setViewport({ width:1280, height:900 });
+    await page.goto(`http://127.0.0.1:${address.port}/vfx.html`);
+    await page.waitForFunction(() => (window as any).__buildkitVfx?.ready);
+    const placement = '#inspector details.panel-section:first-of-type';
+    expect(await page.$eval(placement, el => (el as HTMLDetailsElement).open)).toBe(false);
+    await page.click(`${placement} > summary`);
+    await page.$eval('#a0', el => { (el as HTMLInputElement).value='1, 2, 3'; el.dispatchEvent(new Event('change')); });
+    await page.click(`${placement} > summary`); await page.click(`${placement} > summary`);
+    expect(await page.$eval('#a0', el => (el as HTMLInputElement).value)).toBe('1, 2, 3');
+    await page.select('#kind', 'emitter');
+    expect(await page.$eval(placement, el => (el as HTMLDetailsElement).open)).toBe(true);
+    expect(await page.$eval('#a0', el => (el as HTMLInputElement).value)).toBe('1, 2, 3');
+    expect(await page.$$eval('#inspector details > summary', els => els.map(el=>el.textContent))).toContain('Movement');
+    expect(errors).toEqual([]);
     for (const file of ["stage.html", "avatar.html", "ui.html", "react.html"]) {
       const html = await readFile(path.join(root, file), "utf8");
       expect(html).toMatch(/<header id="toolbar"/);
       expect(html).not.toContain('class="topbar"');
     }
   } finally { await browser.close(); await new Promise<void>(resolve => server.close(() => resolve())); }
-}, 30_000);
+}, 90_000);

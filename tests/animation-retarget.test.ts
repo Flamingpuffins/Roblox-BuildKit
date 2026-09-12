@@ -1,0 +1,23 @@
+import { it, expect } from 'vitest';
+import { retargetAnimation } from '../viewer/animation-retarget.js';
+import { toAnimationProject, createActor, sampleActor } from '../viewer/animation-project.js';
+it('maps both rigs without mutating the source or other actors, retaining notes and motion', () => {
+  const source = toAnimationProject(); source.actors.push(createActor('R6','other'));
+  source.actors[0].tracks.RightUpperArm[1].comment = 'Wave';
+  const before = structuredClone(source), id = source.actors[0].id;
+  const r6 = retargetAnimation(source,id,'R6');
+  expect(source).toEqual(before);
+  expect(r6.actors[1]).toEqual(source.actors[1]);
+  expect(r6.actors[0].tracks['Right Arm'][1].comment).toContain('Wave');
+  expect(sampleActor(r6.actors[0],.8)['Right Arm'].rotation[2]).toBeCloseTo(-.9);
+  const r15 = retargetAnimation(r6,id,'R15');
+  expect(r15.actors[0].tracks.RightUpperArm).toEqual(r6.actors[0].tracks['Right Arm']);
+  expect(r15.actors[0].tracks.RightLowerArm).toEqual([]);
+  expect(r15.camera).toEqual(source.camera);
+  const bend = createActor('R15');
+  bend.tracks.RightUpperArm = [{time:0,position:[0,0,0],rotation:[0,0,.2]}];
+  bend.tracks.RightLowerArm = [{time:0,position:[0,0,0],rotation:[0,0,.3],comment:'Elbow'}];
+  const collapsed = retargetAnimation({...source,actors:[bend]},bend.id,'R6');
+  expect(collapsed.actors[0].tracks['Right Arm'][0].rotation[2]).toBeCloseTo(.5);
+  expect(collapsed.actors[0].tracks['Right Arm'][0].comment).toContain('Elbow');
+});

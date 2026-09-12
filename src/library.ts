@@ -188,8 +188,10 @@ export function decodeLibraryPreset(serializedOrData: unknown): LibraryPreset {
 export class LibraryStore {
   readonly directory: string;
   private entries = new Map<string, LibraryEntry>();
+  private sessionRecent = new Set<string>();
   private categories: LibraryCategory[] = [];
   private categoryTail: Promise<void> = Promise.resolve();
+  private saveTail: Promise<void> = Promise.resolve();
 
   constructor(directory: string) {
     this.directory = path.resolve(directory);
@@ -223,7 +225,8 @@ export class LibraryStore {
   }
 
   list(): LibraryEntry[] {
-    return [...this.entries.values()].sort((a, b) => a.name.localeCompare(b.name) || a.file.localeCompare(b.file));
+    return [...this.entries.values()].filter((entry) => entry.kind !== "recent" || this.sessionRecent.has(entry.file))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.file.localeCompare(b.file));
   }
 
   listCategories(): LibraryCategory[] {
@@ -232,6 +235,7 @@ export class LibraryStore {
 
   async drain(): Promise<void> {
     await this.categoryTail.catch(() => {});
+    await this.saveTail;
   }
 
   async createCategory(name: string, createdBy: LibraryOrigin): Promise<LibraryCategory> {
@@ -271,17 +275,31 @@ export class LibraryStore {
   async save(input: {
     name: string; ops: unknown; preview?: unknown; filename?: string; created?: string;
     sockets?: unknown; origin?: LibraryOrigin; kind?: LibraryKind; category?: string | null;
+    mode?: "create" | "overwrite";
   }): Promise<LibraryEntry> {
+    // Resolve new categories before the save queue: category moves also save entries.
+    if (input.mode !== "overwrite" && input.category != null) {
+      const clean = validateCategory(input.category)!;
+      const known = this.categories.find(item => item.id === clean || item.name.toLowerCase() === clean.toLowerCase());
+      input = { ...input, category: known?.id ?? (await this.createCategory(clean, input.origin ?? "user")).id };
+    }
+    const task = this.saveTail.then(async () => {
     const filename = sanitizeLibraryFilename(input.filename ?? input.name);
     if (filename === CATEGORIES_FILE) throw new Error("reserved library filename");
-    const existing = this.entries.get(filename);
-    const now = new Date().toISOString();
-    let category: string | null = input.category !== undefined ? input.category : existing?.category ?? null;
-    if (category !== null) {
-      const clean = validateCategory(category)!;
-      const known = this.categories.find((item) => item.id === clean || item.name.toLowerCase() === clean.toLowerCase());
-      category = known?.id ?? (await this.createCategory(clean, input.origin ?? existing?.origin ?? "user")).id;
+    let existing = this.entries.get(filename);
+    if (input.mode) {
+      try { existing = { ...decodeLibraryPreset(await readFile(path.join(this.directory, filename), "utf8")), file: filename }; }
+      catch (error: any) { if (error?.code !== "ENOENT") throw error; existing = undefined; }
     }
+    if (input.mode === "create" && existing) throw new Error("A library item already uses this filename. Choose a new name or explicitly Overwrite it.");
+    if (input.mode === "overwrite") {
+      if (!input.filename || input.filename !== filename || !existing) throw new Error("Overwrite requires the exact filename of an existing library item");
+      if (existing.origin !== "user" || existing.kind !== "saved") throw new Error("Only saved My Library items can be overwritten");
+      input = { ...input, name: existing.name, created: existing.created, origin: existing.origin, kind: existing.kind, category: existing.category };
+    }
+    const now = new Date().toISOString();
+    const category = input.category !== undefined ? input.category : existing?.category ?? null;
+    if (category !== null && !this.categories.some(item => item.id === category)) throw new Error("library category not found");
     const encoded = encodeLibraryPreset({
       name: input.name, ops: input.ops, preview: input.preview,
       created: input.created ?? existing?.created ?? now, updated: now,
@@ -293,8 +311,14 @@ export class LibraryStore {
     await writeAtomicFile(path.join(this.directory, filename), `${encoded}\n`);
     const entry = { ...validateLibraryPreset(JSON.parse(encoded)), file: filename };
     this.entries.set(filename, entry);
-    if (entry.kind === "recent") await this.evictRecent();
+    if (entry.kind === "recent") {
+      this.sessionRecent.add(filename);
+      await this.evictRecent();
+    }
     return entry;
+    });
+    this.saveTail = task.then(() => {}, () => {});
+    return task;
   }
 
   async import(input: {
@@ -327,7 +351,17 @@ export class LibraryStore {
       throw error;
     }
     this.entries.delete(filename);
+    this.sessionRecent.delete(filename);
     return true;
+  }
+  async setCategory(filename: string, category: string | null): Promise<LibraryEntry> {
+    return this.queueCategory(async () => {
+      await this.discover();
+      const entry = this.entries.get(filename);
+      if (!entry) throw new Error('library preset not found');
+      if (category !== null && !this.categories.some(item => item.id === category)) throw new Error('library category not found');
+      return this.save({...entry, filename:entry.file, category});
+    });
   }
 
   private async writeCategories(categories = this.categories): Promise<void> {

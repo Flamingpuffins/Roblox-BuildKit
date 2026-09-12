@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+import {hasHiddenDefaultFace} from './avatar-face.js';
+import {defaultHeadShell} from './avatar-face-geometry.js';
 
 // Clothing composites are GPU render targets, not images GLTFExporter can encode.
 // Read their actual pixels without changing the Avatar renderer's texture or GL state.
@@ -58,24 +60,27 @@ export function bakeAvatarGeometry(node, geometry = node.geometry.clone()) {
   const vertex = new THREE.Vector3(), direction = new THREE.Vector3(), base = new THREE.Vector3(), origin = new THREE.Vector3(), morph = new THREE.Vector3();
   const positions = geometry.attributes.position;
   for (let index = 0; index < positions.count; index++) {
-    node.getVertexPosition(index, vertex);
+    const sourceIndex=geometry.userData.faceSourceIndices?.[index] ?? index;
+    node.getVertexPosition(sourceIndex, vertex);
     positions.setXYZ(index, vertex.x, vertex.y, vertex.z);
     for (const name of ["normal", "tangent"]) {
       const attribute = geometry.attributes[name];
       if (!attribute) continue;
-      base.fromBufferAttribute(node.geometry.attributes[name], index); direction.copy(base);
+      if(name==='normal'&&geometry.userData.faceNormals)base.fromArray(geometry.userData.faceNormals,index*3);
+      else base.fromBufferAttribute(node.geometry.attributes[name], sourceIndex);
+      direction.copy(base);
       for (let target = 0; target < (node.morphTargetInfluences?.length || 0); target++) {
         const source = node.geometry.morphAttributes[name]?.[target], weight = node.morphTargetInfluences[target];
         if (!source || !weight) continue;
-        morph.fromBufferAttribute(source, index);
+        morph.fromBufferAttribute(source, sourceIndex);
         if (!node.geometry.morphTargetsRelative) morph.sub(base);
         direction.addScaledVector(morph, weight);
       }
       if (node.isSkinnedMesh) {
         // Skin directions with w=0: subtract the transformed origin so bone
         // translations cannot tilt normals. Preserve smoothing across UV seams.
-        node.applyBoneTransform(index, direction);
-        node.applyBoneTransform(index, origin.set(0, 0, 0));
+        node.applyBoneTransform(sourceIndex, direction);
+        node.applyBoneTransform(sourceIndex, origin.set(0, 0, 0));
         direction.sub(origin);
       }
       direction.normalize();
@@ -102,7 +107,7 @@ export function avatarMeshSources({ RBXRenderer, renderer }) {
       if (materials.every(material => !material.visible || material.opacity === 0)) return;
       let part = instance;
       while (part && !part.HasProperty?.("CFrame")) part = part.parent;
-      sources.push({ node, partName: part ? String(part.PropOrDefault("Name", "")) : "" });
+      sources.push({ node, partName: part ? String(part.PropOrDefault("Name", "")) : "", cleanFace: part?.PropOrDefault('Name','') === 'Head' && hasHiddenDefaultFace(part) });
     });
   }
   return sources;
@@ -119,6 +124,11 @@ export function bindLiveAvatarModel(object, sources) {
     if (!source) throw new Error("Avatar live geometry does not match its exported model");
     const meshes = [];
     target.traverse(node => { if (node.isMesh) meshes.push(node); });
+    if(sources[index].cleanFace){
+      const shell=defaultHeadShell(source.geometry);
+      for(const mesh of meshes){mesh.geometry.userData.faceSourceIndices=shell.userData.faceSourceIndices;mesh.geometry.userData.faceNormals=shell.userData.faceNormals;}
+      shell.dispose();
+    }
     bindings.push({ target, source, meshes });
   });
   if (bindings.length !== sources.length) throw new Error("Avatar live model is missing mesh bindings");
@@ -162,9 +172,9 @@ export async function exportAvatarStageModel({ RBXRenderer, renderer }) {
     return material;
   };
   try {
-    for (const [index, { node, partName }] of avatarMeshSources({ RBXRenderer, renderer }).entries()) {
+    for (const [index, { node, partName, cleanFace }] of avatarMeshSources({ RBXRenderer, renderer }).entries()) {
         const sourceMaterials = Array.isArray(node.material) ? node.material : [node.material];
-        const geometry = bakeAvatarGeometry(node);
+        const geometry = bakeAvatarGeometry(node, cleanFace ? defaultHeadShell(node.geometry) : undefined);
         const material = sourceMaterials.map(materialFor);
         const mesh = new THREE.Mesh(geometry, Array.isArray(node.material) ? material : material[0]);
         mesh.name = node.name;

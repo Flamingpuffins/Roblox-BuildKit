@@ -66,9 +66,12 @@ import { createTelemetryRouter, TelemetryStore, summarizeTelemetry } from "./tel
 import { handleGenerateDataStore, handleGenerateMonetization, handleSimulateEconomy } from "./game-scaffolds.js";
 import { loadPreviewImage, readRobloxContent } from "./react-assets.js";
 import { DATA_DIR } from "./data-paths.js";
+import { PhotoboothLibrary, photoboothScene } from './photobooth.js';
+import { deleteAnimationLibrary } from './animation-store.js';
+import { readUiSettings, uploadUiImage, pollUiImage } from './ui-images.js';
 import { migrateLegacyData } from "./data-migration.js";
 import { saveGeneratedFiles } from "./generated-files.js";
-import { loadAnimation, saveAnimation, saveAnimationExport } from "./animation-store.js";
+import { loadAnimation, saveAnimation, saveAnimationExport, listAnimationLibrary, saveAnimationLibrary } from "./animation-store.js";
 import { validateAnimation } from "./animation-project.js";
 import { UI_WORKBENCH_DIRECTORY } from "./ui-workbench.js";
 import { diffMapRules, MapWatcher, type MapFileState, type MapPlacementRule } from "./map-workflow.js";
@@ -264,10 +267,13 @@ const stageInvocations = new Map<string, (args: any) => Promise<any>>();
 const sharedUiTools = new Map<string, { schema: z.ZodType; run: (args: any) => Promise<any> }>();
 const nativeRegisterTool = server.registerTool.bind(server);
 const registerTool = ((name: string, config: any, callback: any) => {
+  // The SDK accepts both raw field maps and complete Zod objects. Preserve
+  // object-level refinements rather than wrapping an existing schema as fields.
+  const schema = config.inputSchema instanceof z.ZodType ? config.inputSchema : z.object(config.inputSchema);
   const shared = ["rbx_stage_session", "rbx_stage_build", "rbx_stage_clear", "rbx_stage_commit", "rbx_stage_status", "rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_qa", "rbx_stage_render", "rbx_stage_verify", "rbx_stage_connect", "rbx_socket_align"].includes(name);
   const sharedUi = name === "rbx_ui" || name === "rbx_avatar_library" || name === "rbx_react_preview" || name === "rbx_mirror_render" || name === "rbx_render_video" || /^rbx_(animation|vfx|director|script_|system_inspect|onboarding_docs|telemetry)/.test(name);
-  if (shared) sharedStageTools.set(name, { schema: z.object(config.inputSchema), run: callback });
-  if (sharedUi) sharedUiTools.set(name, { schema: z.object(config.inputSchema), run: callback });
+  if (shared) sharedStageTools.set(name, { schema, run: callback });
+  if (sharedUi) sharedUiTools.set(name, { schema, run: callback });
   const invoke = async (...args: any[]) => {
     if (shutdownStarted) return errResult(new Error("BuildKit shutdown requested"));
     if ((!shared && !sharedUi) || !sharedViewer) return callback(...args);
@@ -284,7 +290,7 @@ const registerTool = ((name: string, config: any, callback: any) => {
   if (shared) stageInvocations.set(name, invoke);
   const handle = nativeRegisterTool(name, config, invoke);
   if (handle) {
-    toolCatalog.set(name, { handle, title: config.title, description: config.description, schema: z.object(config.inputSchema) });
+    toolCatalog.set(name, { handle, title: config.title, description: config.description, schema });
   }
   return handle;
 }) as McpServer["registerTool"];
@@ -332,7 +338,7 @@ registerTool("rbx_animation", { title: "Author Roblox animations", description: 
       const result = await insertAnimation(args);
       return textResult(args.details ? result : { ...result, summary, saved: { directory: result.saved.directory, paths: result.saved.paths } });
     }
-    return textResult(args.details ? animationToolHandler(args) : { ok: true, summary });
+    return textResult(args.details ? animationToolHandler(args) : { ok: true, summary, quality:animationToolHandler({action:'validate', document}).quality });
   } catch (error) { return errResult(error); }
 });
 registerTool("rbx_vfx", { title: "Author Roblox effects", description: "List/save reusable VFX presets, export or insert ParticleEmitter, Beam and Trail effects.", inputSchema: { action: z.enum(["list", "save", "export", "insert"]), effect: z.unknown().optional(), name: z.string().max(80).optional(), id: z.string().optional(), parent: z.string().max(512).optional() } }, async args => {
@@ -566,7 +572,7 @@ registerTool(
       "publish uses the compiled UI runtime and document.initialState by default, not the current preview state; set includePreviewState=true only when that override is intentional. UI documents may declare connections:[{id,fromPanelId,toPanelId,triggerNodeId,hideStartingPanel}] for runtime panel transitions and positioning:{panelIds:string[]} for the shared positioning view. Positioning automatically derives layers from all connection chains; positioningLayers reports depths, with the deepest UI determining the total. importLibrary appends a saved HUD with collision-safe IDs and requires expectedRevision. Legacy importPositioning remains supported but is not needed in the viewer. MCP setDocument automatically records durable AI and Recent UI generation history; browser edits are not recorded. list exposes HUD and linked React items across My Library, AI Library, and Recent; use rbx_react_preview libraryLoad for React entries; Studio Play-mode publication is refused by the plugin. " +
       "exportReact generates React Lua source (a visual component plus a standalone React.useReducer demo wrapper, and by default a mount/unmount example) for the current supported document schema; it saves local source files without changing the document or uploading assets, and the output is a plain-text artifact that is never run on this server -- use it alongside export/publish, not instead of them. exportSettings/updateExportSettings hold only the browser/MCP's preselected default export format (json or react); this preference never mutates the document, runs a conversion, or affects publish, and is unrelated to the openCloud/creator upload settings.",
     inputSchema: {
-      action: z.enum(["state", "document", "hudLayout", "positioningLayers", "interact", "setDocument", "setState", "reset", "undo", "redo", "restoreHistory", "save", "load", "importLibrary", "list", "listImages", "libraryImage", "reuseImage", "createCategory", "setCategory", "export", "exportReact", "exportSettings", "updateExportSettings", "importPositioning", "publish", "upload", "importImage", "render"]),
+      action: z.enum(["state", "document", "hudLayout", "positioningLayers", "interact", "setDocument", "setState", "reset", "undo", "redo", "restoreHistory", "save", "load", "deleteLibrary", "deleteImage", "importLibrary", "list", "listImages", "libraryImage", "reuseImage", "createCategory", "setCategory", "export", "exportReact", "exportSettings", "updateExportSettings", "importPositioning", "publish", "upload", "importImage", "render"]),
       details: z.boolean().optional().describe("Include full snapshots and inline export source. Default false; document always returns editable JSON, and saved exports are complete."),
       device: hudLayoutSchema.shape.device.optional().describe("hudLayout/state/document: target HUD device; default pc."),
       avoidDefaultHud: z.boolean().optional().describe("Default true. Set false only if the user explicitly says to ignore/replace Roblox HUD. ignoreInset does not opt out."),
@@ -580,8 +586,8 @@ registerTool(
       value: z.union([z.string(), z.number(), z.boolean()]).optional().describe("interact: input value for an input action; document actions are set/increment/toggle and '$input' uses this value."),
       state: z.object({}).passthrough().optional().describe("setState: complete scalar preview state from the latest snapshot.state (including compiled panel visibility keys)."),
       name: z.string().optional().describe("save/createCategory or importImage: document/category/image name; createCategory requires a non-empty name."),
-      id: z.string().optional().describe("load/setCategory: saved UI library item id; libraryImage/reuseImage: 64-character image SHA256 id."),
-      bucket: z.enum(["my", "ai", "recent"]).optional().describe("list filter, save destination, or load/setCategory disambiguator; save accepts my or ai, while recent is immutable."),
+      id: z.string().optional().describe("load/setCategory/deleteLibrary: saved UI library item id; libraryImage/reuseImage: 64-character image SHA256 id."),
+      bucket: z.enum(["my", "ai", "recent"]).optional().describe("list filter, save destination, or load/setCategory disambiguator. Required with deleteLibrary: moves the saved bundle to local trash without changing the open document or shared images. save accepts my or ai."),
       category: z.string().optional().describe("list/save/setCategory category; empty string is Uncategorized."),
       imageId: z.string().optional().describe("upload: portable image id."),
       path: z.string().optional().describe("importImage: absolute local PNG/JPEG path chosen by the user or agent."),
@@ -932,7 +938,11 @@ function stageRuntime(value?: unknown, initialization?: { mode: "empty" | "inher
     clients: new Set(),
     ledger: new ChangeLedger(50),
   };
-  runtime.state.setGenerations(stageVisibility.apply(id, latestGenerations));
+  // Generator files are library sources, never live owners of placed geometry.
+  // Inherit (including legacy visibility) takes a one-time editable snapshot.
+  const sources = stageVisibility.apply(id, latestGenerations);
+  setManualStage(runtime, sources.filter(source => source.enabled).flatMap(source => source.ops));
+  runtime.state.setGenerations(sources.map(source => ({ ...source, enabled: false })));
   runtime.ledger.record(runtime.revision, runtime.instance, runtime.state.getOps());
   stageRuntimes.set(id, runtime);
   return runtime;
@@ -1391,7 +1401,7 @@ const generatorWatcher = new GeneratorWatcher(GENERATORS_DIR, {
       return { ...generation, ops: carryStageIds(generation.ops, previous?.ops) };
     });
     for (const stage of stageRuntimes.values()) {
-      const artifactChanged = refreshStageGenerations(stage.state, stageVisibility.apply(stage.id, latestGenerations));
+      const artifactChanged = refreshStageGenerations(stage.state, latestGenerations.map(source => ({ ...source, enabled: false })));
       broadcastStage(stage, artifactChanged);
     }
   },
@@ -1756,9 +1766,10 @@ registerTool(
   "rbx_library_save",
   {
     title: "Save staged prop ops to the AI library",
-    description: "Persist validated prop build ops without touching Studio. Returns compact file/count metadata by default, not the submitted geometry again. detail:true includes full ops and preview.",
+    description: "Save an independent prop snapshot without touching Studio or placed copies. New saves never replace an existing file. To explicitly update a saved My Library item, pass its exact overwriteFile from rbx_library_list; its name/category are preserved. detail:true includes full ops and preview.",
     inputSchema: {
       name: z.string().min(1),
+      overwriteFile: z.string().min(1).max(256).optional().describe("Explicitly replace this existing My Library snapshot with ops; does not change placed objects or generator code."),
       ops: z.array(z.object({ action: z.enum(["build", "edit"]), args: z.object({}).passthrough() })),
       sockets: z.array(z.object({
         name: z.string().min(1).max(64),
@@ -1773,7 +1784,7 @@ registerTool(
     try {
       const ops = parseStageOps(args.ops);
       const preview = libraryPreview(ops);
-      const entry = await libraryStore.save({ name: args.name, ops, sockets: args.sockets, preview: preview ? JSON.stringify(preview) : undefined, origin: "ai", kind: "saved", category: args.category ?? null });
+      const entry = await libraryStore.save({ name: args.name, ops, sockets: args.sockets, preview: preview ? JSON.stringify(preview) : undefined, origin: "ai", kind: "saved", category: args.category ?? null, filename: args.overwriteFile, mode: args.overwriteFile ? "overwrite" : "create" });
       return textResult(args.detail ? entry : libraryEntrySummary(entry));
     } catch (error) {
       return errResult(error);
@@ -1896,7 +1907,7 @@ registerTool(
 
 registerTool("rbx_stage_session", {
   title: "Open or inspect an isolated Stage session",
-  description: "Open a session with explicit empty or inherited generator initialization. Empty sessions enable only requested generators, including after new files or restart. Reopening never resets a session. status looks up an existing session without creating one; dirty drafts cannot be evicted.",
+  description: "Open a session with empty or inherited snapshot initialization. Requested generators are copied once as editable objects, never linked to files. Later generator changes do not affect the scene. Reopening never resets a session. status looks up without creating; dirty drafts cannot be evicted.",
   inputSchema: {
     session: z.string().min(1).max(64),
     action: z.enum(["open", "status", "close"]).optional(),
@@ -1935,7 +1946,7 @@ registerTool(
   {
       title: "Stage build ops in the live three.js preview (no Studio round-trip)",
       description:
-      "Validates ops (same rules as rbx_batch) and appends them after the enabled generator files, broadcast live to any open " +
+      "Validates ops (same rules as rbx_batch) and appends independent editable snapshots, broadcast live to any open " +
       "viewer/stage.html tab. Does NOT touch Studio — free, instant iteration. Only kind:'prop' (raw parts) renders " +
       "with real geometry in the preview; other kinds show as a labeled bbox placeholder (their fine detail only " +
       "exists in the Studio-side builders). Call rbx_stage_commit when the layout looks right.",
@@ -2308,6 +2319,16 @@ async function writeMirror(dump: unknown, notify: boolean) {
 function currentMirrorSnapshot(): Record<string, unknown> | null {
   return mirrorDump ? structuredClone(mirrorDump) as Record<string, unknown> : null;
 }
+
+const photoboothLibrary = new PhotoboothLibrary(path.join(DATA_DIR, 'photobooth-library.json'));
+let photoboothCapture: { id: string; place: string; scene: z.infer<typeof photoboothScene> } | null = null;
+bridge.setPhotoboothHandler(async (place, dump) => {
+  const activePlace = bridge.getActivePlace();
+  if (activePlace && !place.toLowerCase().includes(activePlace.toLowerCase())) return false;
+  const scene = z.object({ models: photoboothScene.shape.models }).parse(dump);
+  photoboothCapture = { id: crypto.randomUUID(), place, scene };
+  return true;
+});
 
 bridge.setMirrorHandler(async (place, dump) => {
   const activePlace = bridge.getActivePlace();
@@ -4086,6 +4107,29 @@ function startViewerServer(): Promise<void> {
     const url = req.url || "/";
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
+    if (eventPath === '/photobooth/upload') {
+      if (req.method === 'GET') {
+        const { openCloudKeySet, creatorId, creatorType } = readUiSettings(bridge);
+        viewerJson(res, 200, { openCloudKeySet, creatorId, creatorType }); return;
+      }
+      if (req.method !== 'POST' || !isJsonRequest(req)) { viewerJson(res, 405, { error: 'Expected GET or JSON POST' }); return; }
+      const body = await readViewerJson(req, 28 * 1024 * 1024);
+      if (body.operationPath !== undefined) {
+        const operation = z.object({ operationPath: z.string().regex(/^operations\/[A-Za-z0-9_-]+$/) }).strict().parse(body);
+        viewerJson(res, 200, { result: await pollUiImage(bridge, operation.operationPath) }); return;
+      }
+      const image = z.object({ name: z.string().trim().min(1).max(80), dataBase64: z.string().min(1).max(28 * 1024 * 1024) }).strict().parse(body);
+      viewerJson(res, 200, { result: await uploadUiImage(bridge, { ...image, id: randomUUID(), mimeType: 'image/png' }) }); return;
+    }
+    if (eventPath === '/photobooth/library') {
+      if (req.method === 'GET') { viewerJson(res, 200, { entries: await photoboothLibrary.list() }); return; }
+      if (req.method === 'DELETE') { const removed = await photoboothLibrary.remove(requestUrl.searchParams.get('id') || ''); viewerJson(res, removed ? 200 : 404, {ok:removed}); return; }
+      if (req.method === 'POST' && isJsonRequest(req)) { viewerJson(res, 200, { entry: await photoboothLibrary.save(await readViewerJson(req, 32 * 1024 * 1024)) }); return; }
+      viewerJson(res, 405, { error: 'Expected GET or JSON POST' }); return;
+    }
+    if (eventPath === '/photobooth/selection' && req.method === 'GET') {
+      viewerJson(res, 200, { capture: photoboothCapture }); return;
+    }
     if (eventPath === "/runtime/status" && req.method === "GET") {
       if (!guardUiRequest(req, res)) return;
       viewerJson(res, 200, { server: RUNTIME_IDENTITY });
@@ -4127,6 +4171,12 @@ function startViewerServer(): Promise<void> {
         else viewerJson(res, 200, result);
       } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
       return;
+    }
+    if (eventPath === '/animation/library') {
+      if (req.method === 'DELETE') { const removed = await deleteAnimationLibrary(requestUrl.searchParams.get('id') || ''); viewerJson(res, removed ? 200 : 404, {ok:removed}); return; }
+      if (req.method === 'GET') { viewerJson(res, 200, { ok:true, entries:await listAnimationLibrary() }); return; }
+      if (req.method === 'POST' && isJsonRequest(req)) { viewerJson(res, 200, { ok:true, entry:await saveAnimationLibrary(await readViewerJson(req, 8 * 1024 * 1024)) }); return; }
+      viewerJson(res, 405, {ok:false, error:'Expected GET or JSON POST'}); return;
     }
     if (eventPath === "/animation/saved" && (req.method === "GET" || req.method === "POST")) {
       if (!guardUiRequest(req, res)) return;
@@ -4554,7 +4604,10 @@ function startViewerServer(): Promise<void> {
     }
     if (req.method === "GET" && eventPath === "/library") {
       try {
-        const stage = requestedSession();
+        // Listing assets must not instantiate a scene or inherit every generator.
+        const session = stageSessionId(requestUrl.searchParams.get("session") ?? undefined);
+        const generations = stageRuntimes.get(session)?.state.snapshot().generations
+          ?? latestGenerations.map(generation => ({ ...generation, enabled: false }));
         let presets = await libraryStore.discover();
         const origin = requestUrl.searchParams.get("origin");
         const kind = requestUrl.searchParams.get("kind");
@@ -4564,7 +4617,7 @@ function startViewerServer(): Promise<void> {
         if (origin !== null) presets = presets.filter((entry) => entry.origin === origin);
         if (kind !== null) presets = presets.filter((entry) => entry.kind === kind);
         if (category !== null) presets = presets.filter((entry) => entry.category === (category || null));
-        const sources = stage.state.snapshot().generations.map((generation) => ({
+        const sources = generations.map((generation) => ({
           source: "generator" as const,
           name: generation.name,
           enabled: generation.enabled,
@@ -4621,6 +4674,10 @@ function startViewerServer(): Promise<void> {
           viewerJson(res, 200, { ok: true, category, categories: libraryStore.listCategories() });
           return;
         }
+        if (data?.action === 'category-set') {
+          const input = z.object({action:z.literal('category-set'),filename:z.string().min(1).max(256),category:z.string().min(1).max(100).nullable()}).strict().parse(data);
+          viewerJson(res, 200, {ok:true,preset:await libraryStore.setCategory(input.filename,input.category)}); return;
+        }
         if (data?.action === "category-delete") {
           const deleted = await libraryStore.deleteCategory(data.id);
           if (!deleted) {
@@ -4630,9 +4687,9 @@ function startViewerServer(): Promise<void> {
           viewerJson(res, 200, { ok: true, deleted: data.id, categories: libraryStore.listCategories() });
           return;
         }
-        if (data?.action === "save") {
+        if (data?.action === "save" || data?.action === "overwrite") {
           if (typeof data.name !== "string" || data.name.trim() === "") throw new Error("library name must be non-empty");
-           const entry = await libraryStore.save({ name: data.name, ops: data.ops, sockets: data.sockets, preview: data.preview, filename: data.filename, origin: "user", kind: "saved", category: data.category ?? null });
+           const entry = await libraryStore.save({ name: data.name, ops: data.ops, sockets: data.sockets, preview: data.preview, filename: data.filename, origin: "user", kind: "saved", category: data.category ?? null, mode: data.action === "overwrite" ? "overwrite" : "create" });
           viewerJson(res, 200, { ok: true, preset: entry });
           return;
         }
@@ -4649,6 +4706,7 @@ function startViewerServer(): Promise<void> {
             origin: "user",
             kind: "saved",
             category: data.category !== undefined ? data.category : preset.category,
+            mode: "create",
           });
           viewerJson(res, 200, { ok: true, preset: entry });
           return;
@@ -4775,11 +4833,8 @@ function startViewerServer(): Promise<void> {
           viewerJson(res, 200, { ok: true, appended: ops.length, snapshot: stageSnapshot(stage) });
           return;
         }
-        // Ops produced by a generator FILE are not patchable — the file is the source of
-        // truth and would regenerate them on the next save. Detach copies that file's ops
-        // into the manual stage and disables the file, so they become freely editable and
-        // deletable. This is the escape hatch that makes the stage a real playground
-        // without breaking the file-is-truth invariant.
+        // Compatibility for legacy enabled-source scenes. New library additions are
+        // already independent manual snapshots and never require this operation.
         if (route === "detach") {
           const data = await readViewerJson(req);
           const rawNames = data?.names !== undefined ? data.names : [data?.name];
@@ -4958,9 +5013,12 @@ function startViewerServer(): Promise<void> {
           viewerJson(res, 404, { ok: false, error: "generation not found" });
           return;
         }
+        if (!data.enabled) throw new Error("Placed objects are independent snapshots. Delete them in Stage; Undo restores them.");
+        const source = latestGenerations.find(generation => generation.name === data.name)!;
+        if (source.error) throw new Error(source.error);
         const changed = mutateStage(stage,
-          () => stage.state.setGenerationEnabled(data.name, data.enabled),
-          `${data.enabled ? "Enable" : "Disable"} ${data.name}`,
+          () => setManualStage(stage, appendManualStageOps(stage, parseStageOps(source.ops))),
+          `Add snapshot ${data.name}`,
         );
         if (changed) broadcastStage(stage);
         viewerJson(res, 200, { ok: true, name: data.name, enabled: data.enabled, changed, snapshot: stageSnapshot(stage) });

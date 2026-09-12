@@ -2,38 +2,62 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BuildKit Animation Authoring</title>
+  <title>BuildKit Animator</title>
   <link rel="icon" href="data:">
   <link rel="stylesheet" href="./panel-layout.css"><link rel="stylesheet" href="./toolbar.css"><link rel="stylesheet" href="./animation.css">
   <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/","three-bvh-csg":"https://unpkg.com/three-bvh-csg@0.0.17/build/index.module.js","three-mesh-bvh":"https://unpkg.com/three-mesh-bvh@0.9.1/build/index.module.js"}}</script>
 </head>
 <body>
-  <header id="toolbar" aria-label="Animation authoring toolbar">
+  <header id="toolbar" aria-label="Animator toolbar">
     <div class="brand-lockup"><span class="eyebrow">BUILDKIT / BUILDER</span><strong class="toolbar-title">Animation</strong></div>
     <nav class="mode-actions" aria-label="Workbench navigation"><details id="builder-menu" class="toolbar-menu"><summary class="mode-button">Builder</summary><div class="toolbar-menu-popover"><a class="mode-button" data-mode-link href="./stage.html">Stage</a><a class="mode-button" data-mode-link href="./stage.html?mirror=1">Mirror</a><a class="mode-button" data-mode-link href="./avatar.html">Avatar</a><a class="mode-button active" data-mode-link aria-current="page" href="./animation.html">Animation</a></div></details><details id="hud-menu" class="toolbar-menu"><summary class="mode-button">HUD</summary><div class="toolbar-menu-popover"><a class="mode-button" href="./ui.html?mode=connections">Connections</a><a class="mode-button" href="./ui.html">Positioning</a></div></details><details id="panels-menu" class="toolbar-menu panels-menu"><summary class="mode-button">Panels</summary><div class="toolbar-menu-popover"><div id="panel-menu-list"></div></div></details></nav>
     <span id="status" role="status">Wave loaded</span><div class="playback"><button id="play">Play</button><button id="stop">Stop</button><output id="timer" aria-label="Timeline time">00:00:00</output><button id="undo">Undo</button><button id="redo">Redo</button></div><button id="export">Export Roblox assets</button><button id="insert" title="Send each avatar's KeyframeSequence to connected Studio">Insert into Studio</button>
   </header>
   <main id="viewport" aria-label="Animation viewport, 16:9 camera framing"></main>
+  <aside id="explorer" class="panel" aria-label="Explorer">
+    <div class="panel-title">Explorer</div><div class="panel-body">
+      <div id="animation-explorer" aria-label="Actors and body parts"></div>
+      <small id="selected-joint" role="status"></small>
+      <small>Select a body part, then use F to move or R to rotate its renderer handles. Add/update its keyframe to save the pose.</small>
+    </div>
+  </aside>
+  <aside id="animation-library" class="panel" aria-label="Animator library"><div class="panel-title">Library</div><div class="panel-body">
+    <details class="panel-section" open><summary>Animations</summary><div class="panel-section-body"><input id="animation-library-name" aria-label="Saved animation name" maxlength="80" placeholder="Animation name"><button id="animation-library-save">Save animation to library</button><button id="animation-library-refresh">Refresh animations</button><div id="animation-library-list"></div></div></details>
+    <details class="panel-section" open><summary>Avatar Library</summary><div class="panel-section-body">
+      <label>Avatar to replace<select id="avatar-replace-target"><option value="">Choose an avatar…</option></select></label>
+      <input id="avatar-library-search" type="search" aria-label="Search avatar library" placeholder="Search avatars…">
+      <button id="reload-avatar">Refresh avatars</button>
+      <div id="animation-avatar-library-cards" aria-label="Avatar presets"></div>
+      <small id="avatar-replace-selection" aria-live="polite">Select an avatar and a preset.</small>
+      <button id="avatar-replace" disabled>Replace selected avatar</button>
+      <small>Keeps the target rig, placement and every animation keyframe.</small>
+    </div></details>
+    <details class="panel-section"><summary>Stage / Mirror presets</summary><div class="panel-section-body"><select id="animation-prop-preset" aria-label="Built scene preset"></select><button id="animation-prop-refresh">Refresh presets</button><button id="animation-prop-add">Add scene prop</button><small>Copied into this project, not linked to Stage. Scene props are saved with the project; inserting animation sequences does not insert these props into Studio.</small><div id="animation-props"></div></div></details>
+    <details class="panel-section"><summary>VFX library and cues</summary><div class="panel-section-body"><fieldset id="animation-vfx"></fieldset></div></details>
+  </div></aside>
   <aside id="authoring" class="panel" aria-label="Authoring">
     <div class="panel-title">Authoring</div><div class="panel-body">
       <div class="row"><label>Actor <select id="actor"></select></label><button id="add-actor">Add avatar</button><button id="remove-actor">Remove avatar</button></div>
+      <details class="panel-section"><summary>Actor setup and clip settings</summary><div class="panel-section-body">
       <input id="actor-name" aria-label="Avatar name" maxlength="80">
-      <div class="row"><label>Avatar <select id="avatar-outfit"><option value="current">Current Avatar</option><option value="base">Base character</option></select></label><button id="reload-avatar" title="Reload the current or saved outfit without changing animation keyframes">Reload Avatar</button></div>
       <small id="avatar-status" role="status">Loading character…</small>
       <div class="row"><label>Rig <select id="rig"><option>R15</option><option>R6</option></select></label><label>Duration <input id="duration" type="number" min="0.1" step="0.1" value="1.6"></label></div>
       <div class="row"><label>FPS <input id="fps" type="number" min="1" max="60" value="30"></label><label>Loop <input id="looping" type="checkbox" checked></label><label>Priority <select id="priority"><option>Core</option><option>Idle</option><option>Movement</option><option selected>Action</option><option>Action2</option><option>Action3</option><option>Action4</option></select></label></div>
       <fieldset><legend>Avatar placement (studs / degrees)</legend><div class="row"><label>X<input id="actor-x" type="number" step="0.1"></label><label>Y<input id="actor-y" type="number" step="0.1"></label><label>Z<input id="actor-z" type="number" step="0.1"></label><label>Heading<input id="actor-heading" type="number" step="1"></label></div></fieldset>
+      </div></details>
       <div class="row"><input id="name" value="Wave" aria-label="Animation name"><button id="save">Save</button><button id="import">Import</button><input id="file" type="file" accept="application/json" hidden></div>
-      <fieldset id="animation-vfx"></fieldset>
-      <p class="note">Each body part has its own track. Select a diamond to edit its easing, time or comment. Adjust a pose, then add/update its key.</p><div id="joint-list" class="joint-list"></div>
-      <fieldset><legend>Selected joint</legend><strong id="selected-joint">RightUpperArm</strong><label>Pitch <input id="pitch" type="range" min="-180" max="180" value="0"><output id="pitch-value">0°</output></label><label>Yaw <input id="yaw" type="range" min="-180" max="180" value="0"><output id="yaw-value">0°</output></label><label>Roll <input id="roll" type="range" min="-180" max="180" value="-52"><output id="roll-value">-52°</output></label><button id="add-keyframe">Add/update joint keyframe</button><button id="remove-keyframe">Remove keyframe</button></fieldset>
-      <div class="row"><label>Joint X<input id="pose-x" type="number" step="0.1" value="0"></label><label>Y<input id="pose-y" type="number" step="0.1" value="0"></label><label>Z<input id="pose-z" type="number" step="0.1" value="0"></label></div>
+      <details class="panel-section" open><summary>Keyframe timing and easing</summary><div class="panel-section-body">
+      <div class="row"><button id="add-keyframe">Add/update keyframe</button><button id="remove-keyframe">Remove keyframe</button></div>
       <fieldset><legend>Selected keyframe</legend><div class="row"><label>Time (s)<input id="key-time" type="number" min="0" step="0.033333"></label><button id="move-key">Move key</button></div><div class="row"><label>Easing<select id="easing-style"><option>Linear</option><option>Cubic</option><option>Sine</option><option>Back</option></select></label><label>Direction<select id="easing-direction"><option>In</option><option>Out</option><option>InOut</option></select></label></div><label class="comment-label">Comment<textarea id="key-comment" maxlength="2000" rows="3" placeholder="Timing, acting or camera note"></textarea></label><button id="update-key">Apply easing / comment</button></fieldset>
-      <fieldset><legend>Camera track</legend><div class="row"><label>Navigation<select id="camera-mode"><option value="orbit">Orbit</option><option value="free">Free fly</option></select></label><label>FOV<input id="fov" type="range" min="10" max="120" value="60"><output id="fov-value">60°</output></label></div><label><input id="camera-preview" type="checkbox"> Preview camera track</label><button id="capture-camera">Key current camera view</button><small>Navigate to the shoulder or any angle, then capture. Free fly: right-drag + WASD/QE. Capture saves position, orientation and FOV.</small></fieldset>
+      </div></details>
+      <details class="panel-section"><summary>Camera track</summary><div class="panel-section-body">
+<fieldset><legend>Camera navigation</legend><div class="row"><label>Navigation<select id="camera-mode"><option value="orbit">Orbit</option><option value="free">Free fly</option></select></label><label>FOV<input id="fov" type="range" min="10" max="120" value="60"><output id="fov-value">60°</output></label></div><label><input id="camera-preview" type="checkbox"> Preview camera track</label><button id="capture-camera">Key current camera view</button><small>Navigate to the shoulder or any angle, then capture. Free fly: right-drag + WASD/QE; hold Shift to move faster. Capture saves position, orientation and FOV.</small></fieldset>
       <label><input id="camera-cut" type="checkbox"> Hard cut to selected camera key (Apply easing / comment to save)</label>
       <small>Shot frame: 16:9. Play always follows keyed cameras; Preview camera track also applies them while scrubbing.</small>
+      </div></details>
     </div>
   </aside>
+  <aside id="animation-history" class="panel" aria-label="Animator history"><div class="panel-title">History</div><div class="panel-body"><details class="panel-section"><summary>Pose advisories</summary><div id="animation-quality-report"></div></details><small id="animation-history-position"></small><div id="animation-history-list"></div></div></aside>
   <aside id="timeline" class="panel" aria-label="Timeline" tabindex="0"><div class="panel-title">Timeline · avatar / body-part / camera tracks</div><div class="panel-body">
     <div class="row"><button id="timeline-play" aria-label="Play animation" aria-pressed="false">Play</button><input id="playhead" aria-label="Playhead" type="range" min="0" max="1.6" step="0.033333" value="0"><label class="timeline-duration">Duration (s)<input id="timeline-duration" aria-label="Animation duration in seconds" type="number" min="0.1" max="600" step="any" value="1.6"></label></div>
     <div class="timeline-tools"><label for="timeline-zoom">Zoom</label><input id="timeline-zoom" type="range" min="0" max="100" step="5" value="0"><output id="timeline-zoom-value" for="timeline-zoom">Fit</output><span id="timeline-help" class="note">← / → step · focus a key to move it · Ctrl + wheel to zoom</span></div>

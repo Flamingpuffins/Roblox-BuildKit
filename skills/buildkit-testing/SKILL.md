@@ -84,6 +84,12 @@ or proof of a causal bottleneck. Compare the same scenario, duration, graphics,
 player count, and device; measure memory after repeated creation/cleanup. Sampling
 can miss spikes. Use actual profiler tools when attribution needs finer evidence.
 
+The timeline displays available frame, memory and network send/receive samples,
+memory categories, explicitly instrumented timing regions, and nearby events.
+Per-script heap memory is not collected. Temporal proximity is correlation, not
+causal script attribution. Copy sample evidence for investigation. Session checkboxes
+support confirmed bulk deletion in the browser; the MCP telemetry actions do not delete.
+
 Use collector field names when testing Analytics: `FrameTime` is seconds and
 `totalMemoryMb` feeds the memory card. Other numeric stat keys may be accepted but
 not displayed there. Label generated fixtures in their session IDs and keep them

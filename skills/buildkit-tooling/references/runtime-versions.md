@@ -30,8 +30,9 @@ is absent or invalid. These states report unknown commit/build information inste
 of substituting the current checkout HEAD. Source archives can have valid artifact
 revisions and build timestamps with unknown Git metadata.
 
-For a local build that must not install the plugin, use the checkout's documented
-noninstall build command, or run compilation, `node scripts/gen-rbxmx.mjs --no-install`,
-`node scripts/check-plugin.mjs`, and `node scripts/postbuild.mjs` in order. Tests and
+`npm run build` does not install the plugin; `npm run setup` installs the checked
+artifact with a backup of a changed prior copy. For individual build steps, run
+compilation, `node scripts/gen-rbxmx.mjs --no-install`, `node scripts/check-plugin.mjs`,
+and `node scripts/postbuild.mjs` in order. Tests and
 file builds do not imply that the user's running server or loaded Studio plugin
 were refreshed.

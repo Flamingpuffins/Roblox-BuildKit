@@ -20,6 +20,35 @@
 #toolbar :is(#builder-menu, #hud-menu, #insights-menu) > summary { color: var(--select, #83a8ff); background: var(--select-dim, rgba(131,168,255,.1)); border-color: var(--select-edge, rgba(131,168,255,.3)); }
 #toolbar :is(#builder-menu, #hud-menu, #insights-menu) > summary:hover, #toolbar :is(#builder-menu, #hud-menu, #insights-menu)[open] > summary { color: var(--ink, #f7f9fd); background: var(--select-dim, rgba(131,168,255,.2)); border-color: var(--select, #83a8ff); }
 #toolbar > button, #toolbar > a, #toolbar input, #toolbar select { min-height: 30px; }
+/* One Workbench palette, including aliases used by the older UI chrome.
+   Authored HUD/story styles remain owned by their documents. */
+:root {
+  --baseplate:hsl(232 15% 8%); --chrome:hsl(232 13% 12%); --chrome-hi:hsl(232 12% 16%);
+  --control:hsl(232 16% 9.5%); --control-hi:hsl(232 14% 14%);
+  --seam:rgba(158,172,214,.13); --seam-soft:rgba(158,172,214,.07); --seam-strong:rgba(158,172,214,.24);
+  --ink:hsl(228 22% 93%); --ink-2:hsl(228 13% 73%); --ink-3:hsl(228 11% 54%); --ink-4:hsl(228 11% 39%);
+  --select:hsl(207 100% 63%); --select-dim:rgba(66,170,255,.14); --select-edge:rgba(66,170,255,.42);
+  --bg:var(--baseplate); --panel:var(--chrome); --panel-strong:var(--chrome-hi); --panel-soft:var(--control);
+  --line:var(--seam-strong); --line-soft:var(--seam-soft); --text:var(--ink); --muted:var(--ink-3); --accent:var(--select); --accent-strong:var(--select);
+  --chrome-raised:var(--chrome-hi);
+}
+.renderer-popover { background:var(--chrome); border-color:var(--seam-strong); border-radius:5px; }
+body .bk-library-card { display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%;padding:10px;margin:0 0 8px;background:var(--control);border:1px solid var(--seam-strong);border-radius:5px;overflow-wrap:anywhere; }
+body .bk-library-card > .bk-library-title { display:block;color:var(--ink);font:600 12px/1.4 var(--ui,system-ui);white-space:normal;grid-area:auto; }
+body .bk-library-card > .bk-library-meta { display:block;color:var(--ink-3);font:11px/1.4 var(--ui,system-ui);white-space:normal;grid-area:auto; }
+body .bk-library-card > :is(img,canvas) { display:block;width:100%;height:auto;max-height:160px;object-fit:contain;border-radius:3px; }
+body .bk-library-card .bk-library-actions { display:flex;flex-wrap:wrap;gap:6px;min-width:0;margin:0;padding:0; }
+body .bk-library-card .bk-library-actions > :is(button,a), #shared-ui-library .bk-library-card .bk-library-actions > button { display:block;flex:1 1 90px;min-width:0;width:auto;min-height:28px;margin:0;padding:5px 8px;color:var(--ink-2);background:var(--chrome);border:1px solid var(--seam-strong);border-radius:3px;font:12px/1.4 var(--ui,system-ui);text-align:center;white-space:normal;cursor:pointer; }
+body .bk-library-card .bk-library-actions > :is(button,a):hover { color:var(--select);background:var(--control-hi); }
+#animation-history-list { display:grid;gap:5px; }#animation-history-list button { text-align:left; }#animation-history-list [aria-current=step] { color:var(--select);border-color:var(--select); }
+#animation-props label { display:flex;flex-direction:column;align-items:stretch; }#animation-props input { width:100%;min-width:0; }
+.avatar-library-thumbnail { min-height:100px;object-fit:contain; }
+#animation-avatar-library-cards { display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:6px;max-height:340px;overflow:auto; }
+body .avatar-preset-card { width:100%;margin:0;cursor:pointer;align-items:stretch;text-align:center; }
+body .avatar-preset-card[aria-pressed=true] { border-color:var(--select);box-shadow:inset 0 0 0 1px var(--select); }
+body .avatar-preset-card[aria-pressed=true] .bk-library-title::before { content:'✓ '; }
+body .avatar-preset-card:focus-visible { outline:2px solid var(--select);outline-offset:-3px; }
+#avatar-replace-target,#avatar-library-search { width:100%;min-width:0; }
 @media (max-width: 620px) {
   #toolbar { gap: 4px; padding: 6px 7px; }
   #toolbar .brand-lockup .eyebrow { display: inline; }

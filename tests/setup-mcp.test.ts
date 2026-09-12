@@ -15,10 +15,12 @@ function fixture() {
 }
 const success = (value = "") => ({ status: 0, stdout: value, stderr: "" });
 
-it("keeps Claude compatibility and rejects typo/conflicting setup options", () => {
-  expect(parseOptions([]).client).toBe("claude");
+it("defaults to a client-neutral install and rejects typo/conflicting setup options", () => {
+  const scripts = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).scripts;
+  expect(scripts.build).toContain('gen-rbxmx.mjs --no-install'); // setup must back up before replacing an installed plugin.
+  expect(parseOptions([]).client).toBe("generic");
   expect(parseOptions(["--client", "codex", "--dry-run"]).print).toBe(true);
-  for (const args of [["--client", "other"], ["--skills"], ["--skills", ""], ["--no-skills", "--skills", "building"], ["--bogus"]]) {
+  for (const args of [["--client", "other"], ["--skills"], ["--skills", ""], ["--no-skills", "--skills", "building"], ["--no-plugin", "--plugin-dir", "somewhere"], ["--bogus"]]) {
     expect(() => parseOptions(args)).toThrow();
   }
 });
@@ -98,8 +100,35 @@ it("updates skills even when MCP registration is already current", () => {
   mkdirSync(path.dirname(entry)); writeFileSync(entry, "");
   cpSync(fileURLToPath(new URL("../skills", import.meta.url)), path.join(context.root, "skills"), { recursive: true });
   const run = vi.fn(() => success(JSON.stringify({ transport: { type: "stdio", command: "node", args: [entry] } })));
-  const result = setup(["--client", "codex", "--skills", "roblox-building"], { ...context, run });
+  const result = setup(["--client", "codex", "--skills", "roblox-building", "--no-plugin"], { ...context, run });
   expect(run).toHaveBeenCalledTimes(1);
   expect(existsSync(path.join(result.destination, "buildkit-mirror", "SKILL.md"))).toBe(true);
   expect(readFileSync(path.join(result.destination, "roblox-building", "SKILL.md"))).toEqual(readFileSync(path.join(context.root, "skills", "roblox-building", "SKILL.md")));
+});
+
+it("installs skills and the checked Studio plugin for any client without calling an agent CLI", () => {
+  const context = fixture(), repo = fileURLToPath(new URL('..', import.meta.url));
+  mkdirSync(path.join(context.root, 'dist')); writeFileSync(path.join(context.root, 'dist', 'index.js'), '');
+  for (const folder of ['skills', 'plugin']) cpSync(path.join(repo, folder), path.join(context.root, folder), { recursive: true });
+  mkdirSync(path.join(context.root, 'viewer'));
+  cpSync(path.join(repo, 'viewer', 'vfx-runtime.luau'), path.join(context.root, 'viewer', 'vfx-runtime.luau'));
+  const pluginDir = path.join(context.home, 'studio-plugins'); mkdirSync(pluginDir);
+  writeFileSync(path.join(pluginDir, 'BuildKitPlugin.rbxmx'), 'previous plugin');
+  writeFileSync(path.join(pluginDir, 'OtherPlugin.rbxmx'), 'unrelated');
+  const run = vi.fn(() => { throw new Error('generic setup must not invoke an agent CLI'); });
+  const args = ['--plugin-dir', pluginDir, '--skills', 'roblox-building'];
+  const preview = setup([...args, '--print'], { ...context, run });
+  expect(readFileSync(path.join(pluginDir, 'BuildKitPlugin.rbxmx'), 'utf8')).toBe('previous plugin');
+  expect(existsSync(preview.destination)).toBe(false);
+  const result = setup(args, { ...context, run });
+  expect(run).not.toHaveBeenCalled();
+  expect(result.config.mcpServers['roblox-buildkit'].args).toEqual([path.join(context.root, 'dist', 'index.js')]);
+  expect(readFileSync(path.join(pluginDir, 'BuildKitPlugin.rbxmx'))).toEqual(readFileSync(path.join(repo, 'plugin', 'BuildKitPlugin.rbxmx')));
+  expect(readFileSync(path.join(pluginDir, 'OtherPlugin.rbxmx'), 'utf8')).toBe('unrelated');
+  expect(existsSync(path.join(result.destination, 'buildkit-mirror', 'SKILL.md'))).toBe(true);
+  const backups = readdirSync(context.home).filter(name => name.startsWith('.buildkit-plugin-backup-'));
+  expect(backups).toHaveLength(1);
+  expect(readFileSync(path.join(context.home, backups[0], 'BuildKitPlugin.rbxmx'), 'utf8')).toBe('previous plugin');
+  setup(args, { ...context, run });
+  expect(readdirSync(context.home).filter(name => name.startsWith('.buildkit-plugin-backup-'))).toEqual(backups);
 });

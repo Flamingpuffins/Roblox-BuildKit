@@ -57,7 +57,8 @@ describe("Stage/Mirror UI contracts", () => {
   it("removes duplicate topbar actions while preserving panel controls and shortcuts", () => {
     const toolbar = stage.match(/<header id="toolbar"[\s\S]*?<\/header>/)![0];
     for (const id of ["undo", "redo", "tool-translate", "tool-rotate", "tool-scale"]) expect(toolbar).not.toContain(`id="${id}"`);
-    for (const id of ["history-undo", "history-redo", "tool-translate", "tool-rotate", "tool-scale"]) expect(stage.match(new RegExp(`id="${id}"`, "g"))).toHaveLength(1);
+    for (const id of ["history-undo", "history-redo"]) expect(stage.match(new RegExp(`id="${id}"`, "g"))).toHaveLength(1);
+    for (const id of ["tool-translate", "tool-rotate", "tool-scale"]) expect(stage).not.toContain(`id="${id}"`);
     expect(stage).toContain('setTransformMode(mode, true)');
     expect(stage).toContain('event.shiftKey ? "/stage/redo" : "/stage/undo"');
   });
@@ -74,8 +75,16 @@ describe("Stage/Mirror UI contracts", () => {
     expect(stage).toMatch(/function setGenerationEnabled\(name, enabled/);
     expect(stage).toMatch(/postStage\("\/generations", \{ name, enabled \}/);
     expect(stage).toMatch(/applyStageResponseSnapshot\(data\)/);
-    expect(stage).toMatch(/Generator enabled/);
-    expect(stage).toMatch(/Generator disabled/);
+    const cards = stage.slice(stage.indexOf('function renderLibrary()'),stage.indexOf('function renderLibraryCategories()'));
+    expect(cards).not.toMatch(/Generator disabled|generatorToggle/);
+    expect(stage).toContain("save.textContent = 'Add to your library'");
+    expect(stage).toContain('addLibraryPreset(preset, displayName)');
+    expect(stage).toContain('downloadLibraryPreset(preset)');
+    expect(stage).toContain("filter.addEventListener('drop'");
+    expect(cards).toContain("card.classList.add('library-dragging')");
+    expect(cards).toContain('event.dataTransfer.setDragImage(card,');
+    expect(cards).toContain("card.classList.remove('library-dragging')");
+    expect(stage).toContain("action:'category-set'");
   });
 
   it("frames and describes the whole selection", () => {
@@ -170,7 +179,7 @@ describe("Stage/Mirror UI contracts", () => {
     expect(stage).toMatch(/drawFlatLibraryPreview\(canvas, preset\.preview, preset\.ops\)/);
     expect(stage).toMatch(/new IntersectionObserver/);
     expect(stage).toMatch(/const libraryPreviewCache = new Map\(\)/);
-    expect(stage).toMatch(/canvas\.toDataURL\("image\/jpeg", 0\.78\)/);
+    expect(stage).toContain('snapshot.getContext("2d").drawImage(canvas, 0, 0)');
     expect(stage).not.toMatch(/generationsList\.append\(card\);\s*drawLibraryPreview\(/);
   });
 });

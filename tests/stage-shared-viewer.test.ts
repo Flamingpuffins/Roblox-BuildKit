@@ -42,7 +42,7 @@ puppeteer.launch = options => launch({...options, args:[...(options?.args || [])
     return client;
   };
   const post=async(path:string,args:unknown)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(args)});
-  const snapshot=async()=>(await fetch(`${base}/stage/snapshot?session=${session}`).then(r=>r.json()) as any).snapshot;
+  const snapshot=async()=>{ const body=await fetch(`${base}/stage/snapshot?session=${session}`).then(r=>r.json()) as any; expect(body.snapshot, JSON.stringify(body)).toBeDefined(); return body.snapshot; };
   const call=async(client:Client,name:string,args:Record<string,unknown>={})=>{
     const r:any=await client.callTool({name,arguments:{session,...args}},undefined,{timeout:60_000});
     expect(r.isError,JSON.stringify(r.content)).not.toBe(true);return r;
@@ -51,6 +51,7 @@ puppeteer.launch = options => launch({...options, args:[...(options?.args || [])
     client.callTool({name,arguments:{session,...args}},undefined,{timeout:60_000}) as Promise<any>;
   try {
     const owner=await start(), agent=await start();
+    await owner.callTool({name:'rbx_stage_invoke',arguments:{name:'rbx_stage_session',args:{session,initialization:'empty'}}});
     const initialGenerations=(await snapshot()).generations;
     const generatorItemCount=(g:any)=>g.ops.reduce((total:number,op:any)=>total+1+(Array.isArray(op.args.parts)?op.args.parts.length:0),0);
     const stageRefs=(ops:any[])=>ops.flatMap((op:any)=>[
@@ -123,14 +124,15 @@ puppeteer.launch = options => launch({...options, args:[...(options?.args || [])
     const selectedRefs=bulkBefore.generations.filter((g:any)=>bulkGenerators.some((candidate:any)=>candidate.name===g.name)).flatMap((g:any)=>stageRefs(g.ops));
     expect(selectedRefs.length).toBeGreaterThan(0);
     const bulk=await post(`/stage/detach?session=${session}`,{names:[` ${bulkGenerators[0].name} `,bulkGenerators[1].name,bulkGenerators[0].name]});
-    expect(bulk.status).toBe(200);
-    const bulkBody=await bulk.json() as any;
-    expect(bulkBody).toMatchObject({ok:true,detached:bulkGenerators.map((g:any)=>g.name)});
-    const bulkAfter=bulkBody.snapshot;
+    // Add creates independent editable snapshots; their disabled sources cannot be detached.
+    expect(bulk.status).toBe(400);
+    const bulkAfter=await snapshot();expect(bulkAfter).toEqual(bulkBefore);
     expect(bulkAfter.generations.filter((g:any)=>bulkGenerators.some((candidate:any)=>candidate.name===g.name)).every((g:any)=>g.enabled===false)).toBe(true);
     expect(stageRefs(bulkAfter.ops)).toEqual(expect.arrayContaining(selectedRefs));
     const bulkStatusAfter=JSON.parse((await call(agent,'rbx_stage_status')).content[0].text);
-    expect(bulkStatusAfter.history.entries).toBe(bulkStatusBefore.history.entries+1);expect(bulkStatusAfter.history.index).toBe(bulkStatusBefore.history.index+1);
+    expect(bulkStatusAfter.history).toEqual(bulkStatusBefore.history);
+    await call(agent,'rbx_stage_patch',{instanceEpoch:bulkStatusAfter.instance,expectedRevision:bulkStatusAfter.revision,patches:[{id:bulkAfter.ops[0].args.id,remove:true}]});
+    expect((await snapshot()).ops).toHaveLength(bulkAfter.ops.length-1);
     const bulkUndo=await post(`/stage/undo?session=${session}`,{});expect(bulkUndo.status).toBe(200);
     const bulkRestored=(await bulkUndo.json() as any).snapshot;
     expect(bulkRestored.ops).toEqual(bulkBefore.ops);expect(bulkRestored.generations).toEqual(bulkBefore.generations);
@@ -139,7 +141,7 @@ puppeteer.launch = options => launch({...options, args:[...(options?.args || [])
     expect(invalidBulk.status).toBe(400);expect(await snapshot()).toEqual(invalidBulkBefore);
     const invalidBulkAfterStatus=JSON.parse((await call(agent,'rbx_stage_status')).content[0].text);
     expect(invalidBulkAfterStatus.revision).toBe(invalidBulkStatus.revision);expect(invalidBulkAfterStatus.history).toEqual(invalidBulkStatus.history);
-    expect(invalidBulkBefore.generations.filter((g:any)=>bulkGenerators.some((candidate:any)=>candidate.name===g.name)).every((g:any)=>g.enabled===true)).toBe(true);
+    expect(invalidBulkBefore.generations.every((g:any)=>g.enabled===false)).toBe(true);
     for(const g of bulkGenerators)await post(`/generations?session=${session}`,{name:g.name,enabled:false});
     await call(agent,'rbx_stage_clear');const cleared=await snapshot();expect(cleared.ops).toHaveLength(0);
     await page.waitForFunction(revision=>(window as any).__buildkitStageReady.revision===revision,{},cleared.revision);

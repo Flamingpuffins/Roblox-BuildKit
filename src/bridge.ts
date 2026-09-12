@@ -72,6 +72,7 @@ export class Bridge {
   private lifecycle = 0;
   private stopping = false;
   private mirrorHandler?: MirrorHandler;
+  private photoboothHandler?: MirrorHandler;
   private telemetryHandler?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>;
   // Settings from the website settings UI (Open Cloud key, Creator ID, ComfyUI URL,
   // Hunyuan endpoint, bridge token, flags). Seeded from the user-local config file at
@@ -356,6 +357,8 @@ export class Bridge {
     this.mirrorHandler = handler;
   }
 
+  setPhotoboothHandler(handler: MirrorHandler) { this.photoboothHandler = handler; }
+
   setTelemetryHandler(handler: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>) {
     this.telemetryHandler = handler;
   }
@@ -625,13 +628,19 @@ export class Bridge {
 
     // Plugin-side autosync: accept a scene snapshot without queuing a command back to
     // Studio. The owner process writes the mirror and broadcasts it to browser clients.
-    if (req.method === "POST" && (url === "/mirror" || url.startsWith("/mirror?"))) {
+    if (req.method === "POST" && (url === "/photobooth" || url === "/mirror" || url.startsWith("/mirror?"))) {
       if (this.rejectBrowser(req, res)) return;
       if (!this.requireToken(req, res)) return;
       if (!this.requireJson(req, res)) return;
-      let body = "";
-      req.on("data", (chunk) => (body += chunk));
+      const snapshotHandler = url === '/photobooth' ? this.photoboothHandler : this.mirrorHandler;
+      let body = "", bytes = 0;
+      req.on("data", (chunk) => {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes <= 16 * 1024 * 1024) body += chunk;
+        else if (!res.writableEnded) { res.writeHead(413); res.end('Snapshot exceeds 16 MiB'); }
+      });
       req.on("end", () => {
+        if (res.writableEnded) return;
         let d: any;
         try {
           d = JSON.parse(body || "{}");
@@ -645,13 +654,13 @@ export class Bridge {
           res.end(JSON.stringify({ ok: false, error: "mirror requires place and dump.parts" }));
           return;
         }
-        if (!this.mirrorHandler) {
+        if (!snapshotHandler) {
           res.writeHead(503, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: false, error: "mirror handler unavailable" }));
           return;
         }
         Promise.resolve()
-          .then(() => this.mirrorHandler!(d.place, d.dump))
+          .then(() => snapshotHandler(d.place, d.dump))
           .then((accepted) => {
             if (accepted === false) {
               res.writeHead(409, { "Content-Type": "application/json" });

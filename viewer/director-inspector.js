@@ -28,7 +28,7 @@ function button(text, label, onClick) {
   return value;
 }
 
-export function mountDirectorInspector({ THREE, sceneState, avatars, root, camera, controls, canvas, onChange, onSelectionChange, isTransforming = () => false } = {}) {
+export function mountDirectorInspector({ THREE, sceneState, avatars, root, camera, controls, canvas, onChange, onSelectionChange, getAvatarPresets = () => [], isTransforming = () => false } = {}) {
   if (!THREE || !sceneState || !avatars || !root || !camera || !controls || !canvas) throw new TypeError("Director inspector requires scene, groups, camera, controls, and canvas");
   const explorer = panelBody("explorer"), inspector = panelBody("inspector");
   if (!explorer || !inspector) throw new Error("Director inspector panels are unavailable");
@@ -203,6 +203,17 @@ export function mountDirectorInspector({ THREE, sceneState, avatars, root, camer
     inspector.append(name.wrapper);
     numericRow(inspector, "Position", vec3(entry.position), (axis, value) => { entry.position = vec3(entry.position); entry.position[axis] = value; emit({ geometry: false }); }, `${selected.kind}:${selected.index}:position`);
     if (selected.kind === "avatar") {
+      const replace = document.createElement('select'); replace.setAttribute('aria-label', 'Replace avatar from Avatar Library');
+      replace.append(new Option('Replace avatar…', ''), ...getAvatarPresets().map(preset => new Option(preset.name, preset.id)));
+      replace.disabled = getAvatarPresets().length === 0 || poseLoading(selected.index);
+      replace.onchange = () => {
+        const preset = getAvatarPresets().find(preset => preset.id === replace.value); if (!preset) return;
+        const rigType = entry.outfit?.rigType || avatarGroup(selected.index)?.userData.rigType || 'R15';
+        entry.outfit = { ...structuredClone(preset.outfit), rigType }; delete entry.outfitId;
+        for (const key of poseDrafts.keys()) if (key.startsWith(`avatar:${selected.index}:`)) poseDrafts.delete(key);
+        markPosePending(selected.index); emit({ geometry: true }); refresh();
+      };
+      inspector.append(replace, Object.assign(document.createElement('small'), { textContent: 'Replacement preserves this rig, pose, placement and scale.' }));
       const facingKey = `avatar:${selected.index}:facing`;
       const facing = labelledInput("Facing", "number", draft(facingKey, finite(entry.facing, 0)), { min: "-360", max: "360", step: "1" });
       facing.input.addEventListener("input", () => drafts.set(facingKey, facing.input.value));

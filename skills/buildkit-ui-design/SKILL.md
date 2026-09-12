@@ -39,6 +39,11 @@ Use its relevant pattern as a starting point, not a mandatory template.
   can create a playful simulator look when requested; they are not defaults
   for every Roblox UI. Preserve legibility of small captions and price labels.
 
+For video references, style comparisons, or Stage-built icon art, read
+[references/style-and-capture.md](references/style-and-capture.md). Match the
+requested visual language without turning one study's palette or menu into a
+universal template.
+
 ## Keep assets meaningful and independently editable
 
 - Reuse suitable existing assets. When generating inventory, character, currency,
@@ -47,9 +52,10 @@ Use its relevant pattern as a starting point, not a mandatory template.
   items into a strip or bake labels, prices, or buttons into an image. Use an
   atlas only when the task explicitly calls for it and independent regions are
   supported. Reusing the same icon in multiple locations is fine.
-- Use the available image-generation workflow for illustrative icons; do not
-  substitute crude primitive approximations for recognizable illustrated objects.
-  Native geometry is appropriate for simple controls, borders, and patterns.
+- Choose the asset workflow from the request: existing art, image generation, or
+  a real Stage model captured through Photobooth. When Stage/Photobooth is requested,
+  use that pipeline rather than substituting an AI-generated image. Whichever
+  route is chosen, unfinished primitive placeholders are not finished icon art.
 - Inspect each asset on the intended background and at its actual UI size.
   Check transparent edges, cropping, silhouette, and unintended whitespace.
   Keep image references separate from editable labels and interactive hit areas.
@@ -115,7 +121,9 @@ alone does not authorize replacing live UI or implementing commerce.
 
 For complex field tests, make selection change the relevant artwork, statistics,
 requirements, and description together; changing only a heading is a smoke test.
-Use multiple genuinely different compositions, not one card with renamed content.
+Use multiple genuinely different compositions when testing layout coverage. For
+a style-only comparison, keep content and layout consistent so visual treatment
+is the variable; don't claim those variants establish layout coverage.
 Placeholder slot symbols are useful for wiring but cannot pass an illustrated
 inventory quality gate. Record visual failures even when input QA and canonical
 state assertions pass. Use reserved-region warnings to revise placement, then

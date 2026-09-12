@@ -21,14 +21,22 @@
   </header>
   <section id="settings" class="panel" aria-label="Telemetry settings"><div class="panel-title">Play telemetry</div><div class="panel-body telemetry-settings">
     <label><input id="telemetry-enabled" type="checkbox"> Enable during Studio Play/Run</label>
+    <details class="panel-section"><summary>Sampling limits</summary><div class="panel-section-body">
     <label>Interval (seconds) <input id="telemetry-interval" type="number" min="0.25" max="60" step="0.25"></label>
     <label>Maximum samples <input id="telemetry-max-samples" type="number" min="1" max="100000" step="1"></label>
+    </div></details>
     <button id="telemetry-save" type="button">Save settings</button><span id="telemetry-status" class="note" role="status"></span>
   </div></section>
   <main class="analytics-grid">
-    <aside id="sessions" class="panel" aria-label="Test sessions"><div class="panel-title">Test sessions</div><div class="panel-body"><div id="session-list" class="session-list"></div><p id="empty" class="empty" hidden>No session yet. Start an explicitly enabled Studio test session to populate this page.</p></div></aside>
-    <section id="overview" class="panel" aria-label="Session overview"><div class="panel-title">Session overview</div><div class="panel-body"><p id="session-label" class="note">No session selected.</p><div id="cards" class="cards"></div><h2>Sampled performance</h2><svg id="perf-chart" class="chart" role="img" aria-label="Sampled frame time chart" viewBox="0 0 640 180"></svg><p class="note">Stats samples are not raw MicroProfiler dumps. Named custom timings are shown separately when the collector sends them.</p></div></section>
-    <section id="events" class="panel" aria-label="Events and economy"><div class="panel-title">Events, funnel, economy</div><div class="panel-body"><h2>Event funnel</h2><svg id="funnel-chart" class="chart" role="img" aria-label="Event funnel chart" viewBox="0 0 640 180"></svg><h2>Economy events</h2><svg id="economy-chart" class="chart" role="img" aria-label="Economy event chart" viewBox="0 0 640 180"></svg><div id="timings" class="timings"></div></div></section>
+    <aside id="sessions" class="panel" aria-label="Test sessions"><div class="panel-title">Test sessions</div><div class="panel-body"><label><input id="select-sessions" type="checkbox"> Select all sessions</label><button id="delete-selected" disabled>Delete selected (0)</button><div id="session-list" class="session-list"></div><p id="empty" class="empty" hidden>No session yet. Start an explicitly enabled Studio test session to populate this page.</p></div></aside>
+    <section id="overview" class="panel" aria-label="Telemetry timeline"><div class="panel-title">Telemetry timeline</div><div class="panel-body"><p id="session-label" class="note">No session selected.</p><div id="cards" class="cards"></div>
+    <label>Metric <select id="timeline-metric"><option value="FrameTime">Frame time</option><option value="totalMemoryMb">Memory</option><option value="DataReceiveKbps">Network receive</option><option value="DataSendKbps">Network send</option><option value="PhysicsReceiveKbps">Physics receive</option><option value="PhysicsSendKbps">Physics send</option></select></label>
+    <p id="timeline-scale"></p><svg id="perf-chart" class="chart" role="img" aria-label="Sampled frame time chart" viewBox="0 0 640 180"></svg>
+    <label>Sample <input id="timeline-cursor" type="range" min="0" max="0" step="1" value="0"></label><p id="timeline-sample"></p>
+    <p class="note">Aggregate memory and network usage cannot identify a responsible script. Custom timings identify instrumented regions; nearby events do not prove causality. Per-script heap analysis depends on Studio's Scene Analysis availability.</p>
+    <details class="panel-section" open><summary>Sample evidence for investigation</summary><div class="panel-section-body"><button id="timeline-copy">Copy evidence</button><pre id="timeline-evidence"></pre></div></details>
+    </div></section>
+    <section id="events" class="panel" aria-label="Events and economy"><div class="panel-title">Events, funnel, economy</div><div class="panel-body"><details class="panel-section" open><summary>Event funnel</summary><div class="panel-section-body"><svg id="funnel-chart" class="chart" role="img" aria-label="Event funnel chart" viewBox="0 0 640 180"></svg></div></details><details class="panel-section"><summary>Economy events</summary><div class="panel-section-body"><svg id="economy-chart" class="chart" role="img" aria-label="Economy event chart" viewBox="0 0 640 180"></svg></div></details><details class="panel-section"><summary>Custom timings</summary><div class="panel-section-body"><div id="timings" class="timings"></div></div></details></div></section>
   </main>
   <dialog id="delete-session-dialog" aria-labelledby="delete-session-title" aria-describedby="delete-session-description">
     <h2 id="delete-session-title">Delete test session?</h2>

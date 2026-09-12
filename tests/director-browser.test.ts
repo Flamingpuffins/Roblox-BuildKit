@@ -11,6 +11,7 @@ const { grid: _defaultGrid, ...legacyLighting } = DEFAULT_DIRECTOR_SCENE.lightin
 const fixture = { ...DEFAULT_DIRECTOR_SCENE, cast: [], lighting: { ...legacyLighting, ground: true } };
 let browser: Browser | null = null, server: Server, base: string, saved: any;
 const errors: string[] = [];
+const remoteModules = new Map<string, Promise<string>>();
 const terrainFixture = { version:1, resolution:4, origin:[0,0,0], dimensions:[1,1,1], palette:[{ name:'Grass', color:[40,120,30], opacity:1 }], cells:[[0,0,0,0,1]] };
 let holdDefaults = false;
 let releaseDefaults: (() => void) | null = null;
@@ -25,6 +26,7 @@ beforeAll(async () => {
       return json({ ok: true, scene: fixture });
     }
     if (url.pathname === "/avatar/library") return json({ outfits: [] });
+    if (url.pathname === '/vfx/presets') return json({ ok:true, presets:[{ id:'glow',name:'Test glow',effect:{kind:'shape',shape:'sphere',texture:'',dimensions:[1,1,1]} }] });
     if (url.pathname === '/director/studio-terrain') return json({ ok:true, terrain:terrainFixture });
     if (url.pathname === "/library") return json({ ok:true, presets: [
       { name:'User crate', file:'user.json', origin:'user', kind:'saved', ops:libraryOps },
@@ -58,6 +60,7 @@ afterEach(async () => {
   // Closing it can itself be slow under CI load, past vitest's default 10s hook timeout.
   await browser?.close().catch(() => {});
   browser = null;
+  saved = undefined;
 }, 30_000);
 
 async function open(capture = false) {
@@ -67,11 +70,94 @@ async function open(capture = false) {
   const page = await browser.newPage();
   await page.evaluateOnNewDocument(() => { try { localStorage.removeItem('buildkit.director.panels.v4'); } catch {} });
   page.on("pageerror", error => errors.push(String(error)));
+  const pending = new Set<string>();
+  page.on('request', request => pending.add(request.url()));
+  page.on('requestfinished', request => pending.delete(request.url()));
+  page.on('requestfailed', request => { pending.delete(request.url()); errors.push(`${request.failure()?.errorText}: ${request.url()}`); });
+  // Reuse the Workbench fixture's Node transport and cache pinned modules across browser restarts.
+  await page.setRequestInterception(true);
+  page.on('request', request => { void (async () => {
+    if (new URL(request.url()).hostname !== 'unpkg.com') return request.continue();
+    if (!remoteModules.has(request.url())) remoteModules.set(request.url(), fetch(request.url(), { signal: AbortSignal.timeout(30_000) }).then(async response => {
+      if (!response.ok) throw Error(`Module fetch ${response.status}: ${request.url()}`);
+      return response.text();
+    }));
+    await request.respond({ status:200, contentType:'text/javascript', headers:{'access-control-allow-origin':'*'}, body:await remoteModules.get(request.url()) });
+  })().catch(async error => { errors.push(String(error)); await request.abort(); }); });
   await page.setViewport({ width: 1280, height: 900 });
   await page.goto(`${base}/director.html${capture ? "?capture=1" : ""}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForFunction(() => Boolean((window as any).__buildkitDirectorReady), { timeout: 60_000 });
+  await page.waitForFunction(() => Boolean((window as any).__buildkitDirectorReady), { timeout: 60_000 }).catch(error => { throw Error(`${error.message}; pending: ${[...pending].join(', ')}; ${errors.join('; ')}`); });
   return page;
 }
+it('multisamples postprocessing at a capped budget and preserves capture resizing', async () => {
+  const page = await open(true);
+  const result = await page.evaluate(async () => {
+    const importBrowser = new Function('url','return import(url)');
+    const THREE = await importBrowser('three');
+    const {createViewport} = await importBrowser('/viewport.js');
+    const container=document.createElement('div');document.body.append(container);
+    const view=createViewport({container,animate:false,autoResize:false,orbit:false,alpha:true});
+    try {
+      const gl=view.renderer.getContext(),samples:number[]=[];
+      const allocate=gl.renderbufferStorageMultisample.bind(gl);
+      gl.renderbufferStorageMultisample=(...args:any[])=>{samples.push(args[1]);return allocate(...args);};
+      view.scene.background=new THREE.Color(0x000000);view.grid.visible=false;
+      view.camera.position.set(0,0,3);view.camera.lookAt(0,0,0);
+      const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute([-.9,-.8,0,.8,-.6,0,.1,.9,0],3));
+      const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:0xffffff}));view.scene.add(mesh);
+      view.resize({width:128,height:128});await view.setColorCorrection({contrast:0});
+      const first=view.capture(),large=view.capture({width:240,height:160});
+      const image=new Image();image.src=first.dataUrl;await image.decode();
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=128;
+      const context=canvas.getContext('2d')!;context.drawImage(image,0,0);
+      const pixels=context.getImageData(0,0,128,128).data;
+      let softened=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i]>0&&pixels[i]<255)softened++;
+      const size=view.renderer.getSize(new THREE.Vector2());
+      geometry.dispose();mesh.material.dispose();
+      return {samples,budget:Math.min(2,view.renderer.capabilities.maxSamples),softened,error:gl.getError(),large:[large.width,large.height],restored:[size.x,size.y]};
+    } finally {view.dispose();container.remove();}
+  });
+  expect(result.samples).toContain(result.budget);
+  if(result.budget>0)expect(result.softened).toBeGreaterThan(10);
+  expect(result.error).toBe(0);expect(result.large).toEqual([240,160]);expect(result.restored).toEqual([128,128]);expect(errors).toEqual([]);
+},120_000);
+
+it('imports, edits, captures and clears frozen Director VFX on legacy restore', async () => {
+  const page = await open();
+  await page.waitForSelector('[data-vfx-library] button');
+  await page.$eval('[data-vfx-library] button', (button:any) => button.click());
+  const read = () => page.evaluate(async () => { const api = (window as any).__buildkitDirectorReady; await api.vfx.ready(); return { entries:api.scene.vfx, stats:api.vfx.stats() }; });
+  expect((await read()).stats[0].layers).toBe(1);
+  await page.$eval('[data-vfx-field=time]', (input:any) => { input.value = '1.25'; input.dispatchEvent(new Event('change',{bubbles:true})); });
+  expect((await read()).entries[0].time).toBe(1.25);
+  await page.$eval('[data-vfx-field=position]', (input:any) => { input.value = '1, 3, 0'; input.dispatchEvent(new Event('change',{bubbles:true})); });
+  expect((await read()).entries[0].position).toEqual([1,3,0]);
+  const captures = await page.evaluate(async () => { const api = window as any; const first = await api.__buildkitDirectorCapture({width:640,height:360}); const second = await api.__buildkitDirectorCapture({width:640,height:360}); return [first.dataUrl,second.dataUrl]; });
+  expect(captures[0]).toBe(captures[1]);
+  await page.$eval('[data-vfx-field=enabled]', (input:any) => input.click());
+  const without = await page.evaluate(async () => (await (window as any).__buildkitDirectorCapture({width:640,height:360})).dataUrl);
+  expect(without).not.toBe(captures[0]);
+  expect((await read()).stats).toEqual([]);
+  await page.$eval('[data-vfx-field=enabled]', (input:any) => input.click());
+  await page.$eval('#capture', (button:any) => button.click());
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent?.includes('Shot saved'));
+  expect(saved.vfx[0].time).toBe(1.25);
+  await setScene(page);
+  expect((await read()).entries).toEqual([]);
+  expect((await read()).stats).toEqual([]);
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(async () => {
+    const { viewport: view } = (window as any).__buildkitDirectorReady;
+    await view.ready();
+    const frames = async (count: number) => { for(let i=0;i<count;i++) await new Promise(requestAnimationFrame); };
+    await frames(4);
+    let renders=0; const original=view.render;
+    view.render=(...args:any[])=>{renders++;return original(...args);};
+    try { await frames(12); const idle=renders; view.invalidate(); await frames(2); return {idle,updated:renders>idle}; }
+    finally { view.render=original; }
+  })).toEqual({idle:0,updated:true});
+}, 60_000);
+
 async function setScene(page: Page, scene = fixture) {
   await page.evaluate(async (nextScene) => { await (window as any).__buildkitDirectorSetScene(nextScene); }, scene);
 }
@@ -92,6 +178,7 @@ describe("Director browser integration", () => {
     try {
       await setScene(page);
       await selectDockTab(page, 'Library'); await page.click('#library-tab-props');
+      await page.click('#library-props > details.panel-section > summary');
       await page.click('#terrain-capture');
       await page.waitForFunction(() => (window as any).__buildkitDirectorReady.scene.terrain?.cells.length === 1);
       expect(await page.evaluate(() => {
@@ -113,17 +200,18 @@ describe("Director browser integration", () => {
       await selectDockTab(page, 'Library'); await page.click('#library-tab-props');
       await page.waitForSelector('#ai-presets button');
       expect(await page.$$('#studio-tools, #prop-library, #add-library-prop')).toHaveLength(0);
-      expect(await page.$$eval('#ai-presets button', nodes => nodes.map(node => node.textContent))).toEqual(['Generator crate','AI crate']);
-      expect(await page.$$eval('#user-presets button', nodes => nodes.map(node => node.textContent))).toEqual(['User crate']);
+      expect(await page.$$eval('#ai-presets .bk-library-title', nodes => nodes.map(node => node.textContent))).toEqual(['Generator crate','AI crate']);
+      expect(await page.$$eval('#user-presets .bk-library-title', nodes => nodes.map(node => node.textContent))).toEqual(['User crate']);
       await page.click('#ai-presets button[aria-label="Add AI crate"]');
       expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.props[0].presetId)).toBe('ai.json');
       await page.focus('#library-tab-ai'); await page.keyboard.press('ArrowRight');
       expect(await page.$eval('#library-tab-user', node => node.getAttribute('aria-selected'))).toBe('true');
       expect(await page.$eval('#library-ai', node => (node as HTMLElement).hidden)).toBe(true);
-      await page.click('#user-presets button');
+      await page.click('#user-presets button[aria-label="Add User crate"]');
       expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.props.map((prop: any) => prop.name))).toEqual(['AI crate','User crate']);
+      expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.root.children.every((group:any) => group.children.every((mesh:any) => mesh.receiveShadow)))).toBe(true);
       await page.click('#refresh-library');
-      await page.waitForFunction(() => document.querySelectorAll('#user-presets button').length === 1);
+      await page.waitForFunction(() => document.querySelectorAll('#user-presets button[aria-label="Add User crate"]').length === 1);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
   }, 150_000);

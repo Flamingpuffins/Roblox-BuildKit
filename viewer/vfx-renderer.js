@@ -75,6 +75,7 @@ export function createVfxRenderer(view, { parent = view.scene, onWarning = () =>
       loaded.colorSpace = THREE.SRGBColorSpace; loaded.wrapS = loaded.wrapT = THREE.RepeatWrapping; record.texture = loaded;
       if (record.object.material.uniforms) record.object.material.uniforms.map.value = loaded;
       else { record.object.material.map = loaded; record.object.material.needsUpdate = true; }
+      view.invalidate?.(false);
     } catch (error) { if (!disposed && ticket === generation) { record.error = `${record.layer.effect.name}: ${error.message}`; onWarning(`${record.error}; using approximate preview texture`); } }
   }
   function setProject(input) {

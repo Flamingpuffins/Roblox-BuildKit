@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
 function inside(root, target) {
@@ -91,6 +91,8 @@ export function compareInstalled(source, destination, names) {
     const origin = path.join(source, name), target = path.join(destination, name);
     if (!existsSync(target)) { errors.push(`Missing installed companion/skill: ${name}`); continue; }
     const expected = new Map(filesIn(origin).map(file => [path.relative(origin, file), readFileSync(file)]));
+    // A development link to this exact source is already current; never write through it.
+    if (lstatSync(target).isSymbolicLink() && realpathSync(target) === realpathSync(origin)) continue;
     const actual = new Map(filesIn(target).map(file => [path.relative(target, file), readFileSync(file)]));
     for (const [file, contents] of expected) {
       if (!actual.has(file)) errors.push(`Missing installed file: ${name}/${file}`);
@@ -113,8 +115,8 @@ export function installSkills(source, destination, names, { copy = cpSync, renam
   if (inside(source, destination) || inside(destination, source)) throw new Error("Skill source and installation must not overlap");
   names = validateSkills(source, names).names;
   assertNoSymlinkAncestors(destination);
-  for (const name of names) assertNoSymlinkAncestors(path.join(destination, name));
   const changed = names.filter(name => compareInstalled(source, destination, [name]).length > 0);
+  for (const name of changed) assertNoSymlinkAncestors(path.join(destination, name));
   if (!changed.length) return { installed: [], backup: null };
   mkdirSync(destination, { recursive: true });
   // Prepare on the destination volume, outside the skill discovery directory, so

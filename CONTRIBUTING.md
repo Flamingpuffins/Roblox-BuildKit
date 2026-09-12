@@ -8,14 +8,16 @@ must land with its counterpart.
 ## Getting set up
 
 ```powershell
-npm install
-npm run build   # tsc -> dist/, then regenerate + install the plugin .rbxmx
+npm ci
+npm run build   # compile server, regenerate/check plugin; no Studio installation
+npm run setup   # install skills + plugin, print MCP config; optional -- --client <client>
 npm test        # vitest: path mapping, GUI themes, bridge routing + failover
 ```
 
-The Luau plugin needs Studio and isn't covered by `npm test`. The only automated eye on it
-is the warn-only Selene lint in CI (`selene.toml`). Changes there get a live Studio pass:
-restart Studio, run the affected tool, watch Output for errors.
+Plugin artifact/contract tests and module-scope checks run without Studio. CI's Selene
+lint fails on errors while allowing its warning backlog. These checks do not replace
+native runtime verification: when authorized, reload Studio, run the affected workflow,
+and inspect Output for errors. Preserve unsaved work before restarting.
 
 ## Committing
 
