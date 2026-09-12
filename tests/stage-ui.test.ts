@@ -155,7 +155,7 @@ describe("Stage/Mirror UI contracts", () => {
       expect(stage).toContain(`data-library-tab="${id}">${label}`);
     }
     expect(stage).toMatch(/libraryTab === "recent" \? item\.kind === "recent" : item\.kind === "saved" && item\.origin === libraryTab/);
-    expect(stage).toMatch(/const visibleSources = libraryTab === "ai" \? sources : \[\]/);
+    expect(stage).toContain('libraryPresets.filter((item) => item.librarySource ? libraryTab === "ai" : (');
     expect(stage).toContain('libraryRecentActions.hidden = libraryTab !== "recent"');
     expect(stage).toMatch(/\[1, 2\]\.includes\(value\.version\)/);
     expect(stage).toMatch(/action: "category-create"/);

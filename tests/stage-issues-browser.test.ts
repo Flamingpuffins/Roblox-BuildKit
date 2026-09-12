@@ -54,7 +54,7 @@ const pageErrors: string[] = [];
 beforeAll(async () => { browser = await puppeteer.launch({ headless: true, args: ["--enable-unsafe-swiftshader"] }); }, 30_000);
 afterAll(async () => { await browser?.close(); });
 
-async function open(mirror = false, mockAvatars = false, terrainRead?: (input:any)=>unknown) {
+async function open(mirror = false, mockAvatars = false, terrainRead?: (input:any)=>unknown, library?: Record<string, unknown>) {
   const page = await browser.newPage();
   await page.setViewport({ width: 1200, height: 800 });
   const writes: { path: string; body: any }[] = [];
@@ -101,9 +101,11 @@ async function open(mirror = false, mockAvatars = false, terrainRead?: (input:an
         export function disposeStageAvatar(object){object.geometry.dispose();object.material.dispose();}
       `}); return;
     }
-    if (path === "/stage.html") {
+    if (path === "/library" && request.method() === "GET" && library) {
+      await request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, ...library }) });
+    } else if (path === "/stage.html") {
       await request.respond({ status: 200, contentType: "text/html", body: source.replace("</script>\n</body>", `${hooks}</script>\n</body>`).replace("</script>\r\n</body>", `${hooks}</script>\r\n</body>`) });
-    } else if (["viewport.js", "video-options.js", "terrain.js", "terrain-data.js", "terrain-stream.js", "terrain-stream-data.js", "material-assets.js", "material-textures.js", "roblox-environment.js", "avatar-model.js", "avatar-joint-edit.js", "transform-gizmo.js", "stage-avatar.js", "shared.js", "library-preview.js", "stage-delete.js", "stage-bulk-detach.js", "stage-lock.js", "seam-qa.js", "panel-layout.js", "workbench-nav.js", "color-wheel.js", "npc-behavior.js", "mesh-import.js", "script-tools.js"].some(name => path === `/${name}`)) {
+    } else if (["viewport.js", "video-options.js", "terrain.js", "terrain-data.js", "terrain-stream.js", "terrain-stream-data.js", "material-assets.js", "material-textures.js", "roblox-environment.js", "avatar-model.js", "avatar-joint-edit.js", "transform-gizmo.js", "stage-avatar.js", "shared.js", "library-preview.js", "stage-delete.js", "stage-bulk-detach.js", "stage-lock.js", "stage-commit.js", "seam-qa.js", "panel-layout.js", "workbench-nav.js", "color-wheel.js", "npc-behavior.js", "mesh-import.js", "script-tools.js"].some(name => path === `/${name}`)) {
       await request.respond({ status: 200, contentType: "text/javascript", body: readFileSync(new URL(path.slice(1), viewer), "utf8") });
     } else if (["panel-layout.css", "toolbar.css", "color-wheel.css", "npc-behavior.css", "script-tools.css"].some(name => path === `/${name}`)) {
       await request.respond({ status: 200, contentType: "text/css", body: readFileSync(new URL(path.slice(1), viewer), "utf8") });
@@ -128,6 +130,58 @@ const openIssues = (page: Page) => page.evaluate(() => {
 });
 
 describe("Stage issues and direct camera (real browser, mocked transport)", () => {
+  const libraryFixture = () => ({
+    categories: [{ id: "props", name: "Props" }, { id: "uncategorized", name: "Uncategorized" }],
+    sources: [{ name: "Generator", ops: fixture(), enabled: false }],
+    presets: [
+      { name: "Chair", category: "props" }, { name: "Loose", category: null },
+      { name: "Named category", category: "uncategorized" },
+    ].map(item => ({ format: "buildkit-library", version: 2, origin: "ai", kind: "saved", created: "2026-01-01", updated: "2026-01-01", ops: fixture(), ...item })),
+  });
+  it("filters library generators and separates Uncategorized from the named category", async () => {
+    const { page } = await open(false, false, undefined, libraryFixture());
+    try {
+      // Keep the floating History panel from covering the category buttons.
+      await page.locator('#history .panel-close').click();
+      await page.click('[data-library-tab="ai"]');
+      const names = () => page.$$eval('.library-card-name', nodes => nodes.map(node => node.textContent));
+      expect(await names()).toEqual(["Generator", "Chair", "Loose", "Named category"]);
+      await page.locator('#library-category-list .library-category-row:nth-child(3) > button').click();
+      expect(await names()).toEqual(["Chair"]);
+      await page.locator('#library-category-list .library-category-row:nth-child(2) > button').click();
+      expect(await names()).toEqual(["Generator", "Loose"]);
+      await page.locator('#library-category-list .library-category-row:nth-child(4) > button').click();
+      expect(await names()).toEqual(["Named category"]);
+      expect(await page.$$eval('#library-category-list button.active', nodes => nodes.length)).toBe(1);
+      await page.locator('#library-category-list .library-category-row:first-child > button').click();
+      expect(await page.$eval('#library-category-list button.active', node => node.textContent)).toBe('All categories');
+      await page.type('#library-search', 'no-match');
+      expect(await names()).toEqual([]);
+      await page.$eval('#library-search', node => { (node as HTMLInputElement).value = 'generator'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      expect(await names()).toEqual(["Generator"]);
+      await page.click('[data-library-tab="user"]');
+      expect(await names()).toEqual([]);
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it("imports library files into the explicitly selected Uncategorized bucket", async () => {
+    const { page, writes } = await open(false, false, undefined, libraryFixture());
+    try {
+      await page.select('#library-save-category', 'props');
+      await page.select('#library-save-category', '');
+      await page.evaluate(preset => {
+        const input = document.getElementById('library-file') as HTMLInputElement;
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([JSON.stringify(preset)], 'chair.json', { type: 'application/json' }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }, libraryFixture().presets[0]);
+      await page.waitForFunction(() => document.getElementById('status')?.textContent?.includes('imported library preset'));
+      expect(writes.find(write => write.path === '/library' && write.body.action === 'import')?.body.category).toBeNull();
+      expect(await page.$eval('#library-save-category', node => (node as HTMLSelectElement).value)).toBe('');
+    } finally { await page.close(); }
+  }, 60_000);
+
   it('fetches progressive Studio tiles, connects nearby loading, and applies explicit bounds without changing autosync',async()=>{
     const info={version:1,kind:'terrain-stream',session:'browser-terrain',revision:1,chunkCells:32,halo:2,estimatedCells:2304,autoBounds:false,region:{min:[0,0,0],max:[384,128,128]}};
     const {page,writes}=await open(true,false,args=>{

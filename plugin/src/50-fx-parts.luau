@@ -89,25 +89,34 @@ end
 -- handlers.build clears this at the start of each build and merges it into the qa warnings.
 local FxParts = {}
 FxParts.buildWarnings = {}
+-- BEGIN PRIMITIVE NORMALIZATION V1 (also embedded in 60-prop-regen; parity tested)
+local function normalizePrimitiveSize(shape, size, scale)
+	local raw = size or { 1, 1, 1 }
+	local factor = scale or 1
+	local sz = { (tonumber(raw[1]) or 1) * factor, (tonumber(raw[2]) or 1) * factor, (tonumber(raw[3]) or 1) * factor }
+	local clamped = false
+	for i = 1, 3 do
+		if sz[i] <= 0.001 then sz[i] = 0.05 clamped = true end
+	end
+	local uniformized = shape == "ball" and math.max(sz[1], sz[2], sz[3]) - math.min(sz[1], sz[2], sz[3]) > 0.05
+	if uniformized then
+		local mean = (sz[1] + sz[2] + sz[3]) / 3
+		sz = { mean, mean, mean }
+	end
+	return sz, clamped, uniformized
+end
+-- END PRIMITIVE NORMALIZATION V1
 local function makePart(parent, ps, ox, oy, oz)
 	local shape = tostring(ps.shape or "box"):lower()
-	local sz = ps.size or { 1, 1, 1 }
 	local pos = ps.pos or { 0, 0, 0 }
-	-- D: primitive guards. A non-positive axis collapses the part -> clamp + warn. A non-uniform
-	-- BALL can't be an ellipsoid (Roblox renders the MIN axis as a sphere) -> make it uniform (mean)
-	-- so the result matches the intended bulk, and warn rather than silently shrink to a tiny sphere.
-	sz = { tonumber(sz[1]) or 1, tonumber(sz[2]) or 1, tonumber(sz[3]) or 1 }
+	-- Apply the same post-scale normalization as the standalone Scale-change script.
+	local sz, clamped, uniformized = normalizePrimitiveSize(shape, ps.size)
 	local nm = ps.name or shape
-	for i = 1, 3 do
-		if sz[i] <= 0.001 then
-			FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("'%s' had a non-positive size axis -> clamped to 0.05", nm)
-			sz[i] = 0.05
-		end
+	if clamped then
+		FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("'%s' had a size axis <= 0.001 -> clamped to 0.05", nm)
 	end
-	if shape == "ball" and math.max(sz[1], sz[2], sz[3]) - math.min(sz[1], sz[2], sz[3]) > 0.05 then
-		local mean = (sz[1] + sz[2] + sz[3]) / 3
-		FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("ball '%s' non-uniform [%.2f,%.2f,%.2f] -> Roblox renders a min-axis sphere; made uniform %.2f (use a cylinder/CSG for an elongated round shape)", nm, sz[1], sz[2], sz[3], mean)
-		sz = { mean, mean, mean }
+	if uniformized then
+		FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("ball '%s' non-uniform axes -> made uniform %.4f by BuildKit normalization v1 (use a cylinder/CSG for an elongated round shape)", nm, sz[1])
 	end
 	local p
 	if shape == "wedge" then

@@ -67,7 +67,7 @@ export class StageState {
     return {
       ops: this.getOps(),
       generations,
-      errors: generations.filter((g) => g.error).map((g) => `${g.name}: ${g.error}`),
+      errors: generations.filter((g) => g.enabled && g.error).map((g) => `${g.name}: ${g.error}`),
     };
   }
 }

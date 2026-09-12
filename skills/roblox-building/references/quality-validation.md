@@ -1,5 +1,11 @@
 # Complex build quality and native translation
 
+Read the shared [verification contract](../../buildkit-mirror/references/verification.md)
+for scope, freshness, coverage, spatial measurements, and the distinction between
+appearance and runtime evidence. If the companion is absent, use `rbx_guidance`
+with `{"path":"skills/buildkit-mirror/references/verification.md"}`. The steps
+below apply only to artifacts and live changes within the authorized task.
+
 ## General map production process
 
 The small representative scene is a checkpoint, not the final deliverable unless a vignette was requested. Before props, define arrival, purposeful destinations, usable interiors, public circulation and alternate return loops; size the map for those activities and concurrent players/cameras. A shopping/social hub needs enterable shops with display/counter space and gathering pockets, not just decorative kiosks on an enlarged slab. Record playable footprint and route distances, with movement-speed assumptions for travel estimates. Verify fulfillment of this gameplay brief separately from geometric cleanliness; do not call a clean mini-map a finished gameplay level. Shop transactions, NPCs and economy logic remain separate from spatial readiness unless requested.
@@ -18,9 +24,12 @@ Use this for hero props and furnished environments, not quick blockouts.
 4. Review a proposed repair before applying it. Fin spacing, button separation, and gaps around independent fixtures may be intentional. Closing them can damage the design. Actual fin-to-frame, cabinet-to-countertop, pipe-endpoint, and unsupported-control gaps need assembly corrections.
 5. Read **every native commit warning**, not just the successful tool envelope. The current native builder normalizes substantially non-uniform `ball` sizes to their mean. A flattened round object needs a correctly oriented cylinder or another supported shape. The browser's ball preview is not reliable evidence of that normalization.
 6. Compare committed part names/counts, shapes, sizes, transforms, materials, and colors against authored operations in the exact managed root. Missing, duplicate, or resized parts fail translation. Allow only declared floating-point tolerance, not a generous visual guess.
-7. Verify committed map geometry using **Mirror mode only**, paired with current renderer/snapshot geometry and `rbx_map` readback. Measure gaps, oriented contacts, dimensions, placement, overlaps, and route clearances; use images to locate/explain findings, not as sole proof. Read [the Mirror skill](../../buildkit-mirror/SKILL.md) for `cameras` position/lookAt/FOV control and coverage checks. Inspect overview, player-height, and failed detail views. Stage remains construction-only. Do not judge in-game visual quality from Mirror lighting/materials/textures or retune correct scene properties to compensate for browser appearance. Unsupported geometry means an unverified check, not automatic fallback to native screenshots. Native appearance/runtime tests require a separate user request.
+7. Verify committed map geometry through the shared contract: fresh Mirror images plus scoped geometry/property readback. Read [the Mirror skill](../../buildkit-mirror/SKILL.md), or `skills/buildkit-mirror/SKILL.md` through `rbx_guidance`, for explicit cameras and coverage. Recheck changed assemblies and their joins; keep unresolved unsupported geometry visible in the report.
 8. Keep verification scoped and recoverable. Use an isolated Stage profile if opening a new shared session could evict drafts. After native tests, move only owned test roots out of Workspace into clearly named recovery storage; preserve the user's scene, lighting, and camera.
 
-Field evidence: the coolant turbine's 112 parts passed native readback. The apothecary's first native readback failed on two normalized balls; using cylinders repaired the authored intent and all 278 parts then matched. Both still required native lighting/contact review. These are observed test results, not universal quality scores.
-
-For maps, finish and verify each reusable prop, then one representative finished small scene, then expand in named areas. Test joined module copies before repetition: Olive Court exposed floating bench stretchers, canopy support gaps, overlapping colonnade overhangs, duplicate railing posts, and paving beneath stairs. Fix these at the canonical prop or shared boundary, not independently in every clone. Keep intentional clearance and join warnings explicitly classified. If full-scene QA is capped, cover modules and cross-module boundaries in smaller slices. Mirror plus numeric data is the spatial gate, not an in-game appearance certificate. Route clearance does not prove runtime walkability; report that distinction without requiring Play for map acceptance.
+For maps, finish and verify each reusable prop, then one representative finished
+small scene, then expand in named areas. Test joined module copies before
+repetition: inspect supports, canopy joins, duplicate posts, overhangs, and paving
+under stairs. Fix defects at the canonical prop or shared boundary. Classify
+intentional clearance and join warnings explicitly. If full-scene QA is capped,
+cover modules and cross-module boundaries in smaller slices under the contract.

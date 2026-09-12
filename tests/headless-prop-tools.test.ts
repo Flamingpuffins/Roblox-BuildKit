@@ -24,7 +24,7 @@ describe("headless prop MCP tool contracts", () => {
     const stageSchemas = {
       rbx_stage_build: ["session", "ops"],
       rbx_stage_clear: ["session"],
-      rbx_stage_commit: ["session", "mode", "buildId", "rootName", "detail"],
+      rbx_stage_commit: ["session", "mode", "buildId", "rootName", "action", "expectedExisting", "instanceEpoch", "expectedRevision", "reviewToken", "detail"],
       rbx_stage_status: ["session", "detail"],
       rbx_stage_render: ["session", "angles", "width", "height", "opIndex"],
       rbx_stage_inspect: ["session", "instanceEpoch", "sinceRevision", "offset", "limit", "details", "render"],
@@ -78,16 +78,24 @@ describe("headless prop MCP tool contracts", () => {
     expect(compact).toEqual(entry);
     expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(detailed).length);
     const command = vi.spyOn(Bridge.prototype,'sendCommand').mockResolvedValue({count:1,results:[{model:'AI Crate',parts:1,qa:{counts:{fitGaps:1},coverage:{status:'partial'},warnings:['check gap'],issues:[{gap:.25}]}}]});
+    const target = vi.spyOn(Bridge.prototype, 'resolveEditTarget').mockResolvedValue({ sessionId: 'test-studio', place: 'Test' });
     try {
       await registrations.get('rbx_stage_build')!.handler!({session:'compact-commit',ops:detailed.ops});
-      const committed=JSON.parse((await registrations.get('rbx_stage_commit')!.handler!({session:'compact-commit',mode:'append',buildId:'compact-commit'})).content[0].text);
-      expect(command).toHaveBeenCalledWith('stage_commit',expect.objectContaining({mode:'append',buildId:'compact-commit'}),120_000);
+      const status = JSON.parse((await registrations.get('rbx_stage_status')!.handler!({session:'compact-commit'})).content[0].text);
+      const commit = async (mode: string, detail = false) => {
+        const args = { session:'compact-commit', mode, buildId:'compact-commit', rootName:'Crate', expectedExisting: mode === 'update-existing', instanceEpoch: status.instance, expectedRevision: status.revision };
+        command.mockResolvedValueOnce({targetToken:'native-review',root:{name:'Crate'}});
+        const review = JSON.parse((await registrations.get('rbx_stage_commit')!.handler!({...args,action:'preview'})).content[0].text);
+        return JSON.parse((await registrations.get('rbx_stage_commit')!.handler!({...args,reviewToken:review.reviewToken,detail})).content[0].text);
+      };
+      const committed=await commit('append');
+      expect(command).toHaveBeenCalledWith('stage_commit',expect.objectContaining({mode:'append',buildId:'compact-commit'}),120_000,'edit','test-studio');
       expect(committed.recent).not.toHaveProperty('ops');
       expect(committed.result.results[0].qa).toEqual({counts:{fitGaps:1},coverage:{status:'partial'},warnings:['check gap']});
-      const full=JSON.parse((await registrations.get('rbx_stage_commit')!.handler!({session:'compact-commit',mode:'update-existing',buildId:'compact-commit',detail:true})).content[0].text);
+      const full=await commit('update-existing',true);
       expect(full.recent.ops).toHaveLength(1);
       expect(full.result.results[0].qa.issues).toEqual([{gap:.25}]);
-    } finally {command.mockRestore();}
+    } finally {command.mockRestore();target.mockRestore();}
     expect(list?.origin.safeParse("user").success).toBe(true);
     expect(list?.origin.safeParse("ai").success).toBe(true);
     expect(list?.origin.safeParse("other").success).toBe(false);

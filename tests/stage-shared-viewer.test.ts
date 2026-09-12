@@ -98,7 +98,8 @@ puppeteer.launch = options => launch({...options, args:[...(options?.args || [])
     const patchRestored=(await patchUndo.json() as any).snapshot;expect(patchRestored.ops).toEqual(patchBefore.ops);expect(patchRestored.generations).toEqual(patchBefore.generations);
     await page.waitForFunction(revision=>(window as any).__buildkitStageReady.revision===revision,{},patchRestored.revision);
     const qa=JSON.parse((await call(agent,'rbx_stage_qa')).content[0].text);expect(qa.coverage.parts).toBe(2);
-    const render=await call(agent,'rbx_stage_render',{width:480,height:320,opIndex:0});
+    const render:any=await agent.callTool({name:'rbx_stage_invoke',arguments:{name:'rbx_stage_render',args:{session,width:480,height:320,opIndex:0}}},undefined,{timeout:60_000});
+    expect(render.isError,JSON.stringify(render.content)).not.toBe(true);
     const png=Buffer.from(render.content.find((c:any)=>c.type==='image').data,'base64');
     expect(png.readUInt32BE(16)).toBe(480);expect(png.readUInt32BE(20)).toBe(320);
     const connectBefore=await snapshot(), connectStatus=JSON.parse((await call(agent,'rbx_stage_status')).content[0].text);

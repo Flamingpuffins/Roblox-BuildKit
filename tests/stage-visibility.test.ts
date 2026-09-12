@@ -17,6 +17,29 @@ afterEach(async () => {
 });
 
 describe("stage visibility persistence", () => {
+  it("keeps explicit empty sessions isolated across new generators, reopening and restart", async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "buildkit-stage-empty-"));
+    process.env.BUILDKIT_DATA_DIR = dir;
+    const mod = await loadVisibilityModule();
+    const store = new mod.StageVisibilityStore();
+    await store.load();
+    expect(store.initialize("a", "empty", ["requested.js"])).toBe(true);
+    expect(store.initialize("inherited", "inherit")).toBe(true);
+    const files = [{ name: "requested.js", enabled: true }, { name: "unrelated.js", enabled: true }];
+    expect(store.apply("a", files).map(g => g.enabled)).toEqual([true, false]);
+    expect(store.apply("default", files).map(g => g.enabled)).toEqual([true, true]);
+    expect(store.initialize("a", "empty", ["unrelated.js"])).toBe(false);
+    store.commit("a", { "requested.js": false, "unrelated.js": true });
+    const restarted = new mod.StageVisibilityStore();
+    await restarted.load();
+    expect(restarted.initialize("inherited", "empty")).toBe(false);
+    expect(restarted.apply("inherited", files).map(g => g.enabled)).toEqual([true, true]);
+    expect(restarted.initialization("a")).toBe("empty");
+    expect(restarted.apply("a", [...files, { name: "later.js", enabled: true }]).map(g => g.enabled)).toEqual([false, true, false]);
+    expect(restarted.apply("b", files).map(g => g.enabled)).toEqual([true, true]);
+    expect(restarted.initialize("b", "empty")).toBe(true);
+    expect(restarted.apply("b", files).every(g => !g.enabled)).toBe(true);
+  });
   it("restores disabled generators across restart, including undo/redo and missing files", async () => {
     dir = await mkdtemp(path.join(tmpdir(), "buildkit-stage-visibility-"));
     process.env.BUILDKIT_DATA_DIR = dir;

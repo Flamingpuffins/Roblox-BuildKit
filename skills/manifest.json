@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "skills": {
+    "buildkit": [],
+    "buildkit-character-animation": [],
+    "buildkit-director": [],
+    "buildkit-gameplay": [],
+    "buildkit-mirror": [],
+    "buildkit-react": [],
+    "buildkit-studio-mcp": ["buildkit-mirror"],
+    "buildkit-testing": ["buildkit-mirror"],
+    "buildkit-tooling": [],
+    "buildkit-ui-design": [],
+    "buildkit-vfx": [],
+    "roblox-build-subagents": ["roblox-building", "buildkit-mirror"],
+    "roblox-building": ["buildkit-mirror"],
+    "roblox-extreme-quality": ["roblox-building", "buildkit-mirror"],
+    "roblox-gui": []
+  }
+}

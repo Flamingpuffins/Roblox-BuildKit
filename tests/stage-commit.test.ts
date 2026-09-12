@@ -5,6 +5,8 @@ import {
   STAGE_COMMIT_MODES,
   validateStageCommitRequest,
   validateStageCommitOptions,
+  StageCommitReviews,
+  stageCommitDigest,
 } from "../src/stage-commit.js";
 
 const ops = [
@@ -15,6 +17,24 @@ const ops = [
 ];
 
 describe("stage commit contract", () => {
+  it("binds a single-use review to revision, instance, payload, generators and exact Studio session", () => {
+    const reviews = new StageCommitReviews();
+    const input = { session: "draft-a", instanceEpoch: "epoch", expectedRevision: 4, target: { sessionId: "studio-1", place: "Map" }, targetToken: "native-review", request: prepareStageCommit(ops, { mode: "append", buildId: "house_01", rootName: "House", expectedExisting: false }), generators: ["house.js"] };
+    const review = reviews.create(input);
+    expect(review.payloadDigest).toMatch(/^[a-f0-9]{64}$/);
+    for (const change of [
+      { session: "draft-b" }, { instanceEpoch: "restart" }, { expectedRevision: 5 },
+      { target: { sessionId: "other-studio", place: "Map" } },
+      { generators: ["house.js", "unrelated.js"] },
+      { request: { ...input.request, buildId: "typo" } },
+      { request: { ...input.request, ops: [{ ...ops[0], args: { ...ops[0].args, size: [40, 2, 4] } }] } },
+    ]) expect(() => reviews.consume(review.reviewToken, { ...input, ...change })).toThrow();
+    const accepted = reviews.consume(review.reviewToken, input);
+    expect(accepted.request).toEqual(input.request);
+    expect(() => reviews.consume(review.reviewToken, input)).toThrow(/reviewToken/);
+    expect(() => validateStageCommitOptions({ mode: "update-existing", buildId: "house", expectedExisting: false })).toThrow(/expectedExisting/);
+    expect(stageCommitDigest({ a: 1, b: 2 })).toEqual(stageCommitDigest({ b: 2, a: 1 }));
+  });
   it("rejects nonuniform imported-mesh scaling before stage_commit", () => {
     expect(() => prepareStageCommit([{
       action: "build",

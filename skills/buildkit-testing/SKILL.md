@@ -9,10 +9,22 @@ Discover the needed tools with `rbx_list_tools` and `rbx_enable_tools`. Choose t
 check that can actually observe the claim; no single green tool result proves a
 feature complete. Record the place, exact payload, scenario, and tested device.
 
+Use the shared [verification contract](../buildkit-mirror/references/verification.md)
+for Stage construction, committed spatial geometry, native appearance, and runtime
+claims. If that companion is not installed, call
+`rbx_guidance({path:"skills/buildkit-mirror/references/verification.md"})`.
+Choose checks using the existing task authorization; geometry-only work does not
+require an incidental Play session, and an authorized runtime fix needs no second
+request to run its relevant checks.
+
+For non-queryable boxes, connected assemblies across nested groups, or required
+attachment endpoints, read [native contact QA](references/native-contact-qa.md).
+It separates geometric contact from native query eligibility and unsupported surfaces.
+
 | Claim | Evidence |
 |---|---|
 | Stage shape/layout | `rbx_stage_inspect`, `rbx_stage_qa`, `rbx_stage_render` |
-| Committed geometry | Studio readback, `rbx_stage_verify`, scoped `rbx_qa`, navigation |
+| Committed geometry | Fresh Mirror images plus current native readback, scoped `rbx_qa` and `rbx_stage_verify`; check coverage |
 | UI layout/preview flow | `rbx_ui` render/interact plus real browser input |
 | Static input readiness | `rbx_input_qa` and its unresolved/skipped checks |
 | Runtime behavior | Selected Studio test session, assertions, runtime output |

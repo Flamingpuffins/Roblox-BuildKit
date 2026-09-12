@@ -1,6 +1,6 @@
 ---
 name: roblox-extreme-quality
-description: Reference-driven iterative building for when quality matters more than speed. Look at references ONCE, convert them to a written checkable spec, build, verify against the spec, and iterate with checkpoints — instead of one-shotting and hoping. Use when the user says "extreme quality", "make this really good", "high quality", "take your time on this", "make it look real/accurate", or asks for a hero asset. EXPENSIVE — warn the user and get confirmation before starting. Roblox-focused (uses rbx_* tooling) but the method generalises to any visual build.
+description: Reference-driven Roblox building for hero assets or explicit high-quality work. Convert references to a checkable spec, build, verify the requested artifact, and iterate within the user's scope and budget.
 ---
 
 # Extreme Quality
@@ -35,11 +35,11 @@ It is also far cheaper. **Images persist in context and are re-sent every turn**
 iterations × three images ≈ 22k tokens, paid again on every subsequent turn. A spec is ~200
 tokens, read once. Cheaper *and* more reliable is rare; take it.
 
-## Before starting: warn and confirm
+## Before starting: establish scope
 
-State plainly: this uses substantially more tokens than a normal build, give the estimated
-iteration count (default cap 4), and ask whether to proceed. Do not start the loop on an
-ambiguous "make it nice".
+Use the quality goal, authorization and budget already established by the task. State
+the expected iteration count (default cap 4); clarify only a material scope or cost
+ambiguity. Do not require a second confirmation when the user requested this workflow.
 
 ---
 
@@ -98,37 +98,31 @@ class, and they're easier to detect than judging quality in the abstract.
 Build normally (see `roblox-building` — generator file → stage → port). Nothing special
 here; the method is in what surrounds it.
 
-**Checkpoint first.** `rbx_checkpoint` before every iteration. That is what makes "undo if it
-got worse" possible — restoring a checkpoint is far more reliable than walking an undo stack.
+Preserve the best candidate using source history or Stage/library snapshots. Use a
+native checkpoint for authorized live changes where recovery matters. File-only or
+Stage work does not require an incidental Studio mutation.
 
 ## Phase 4 — Verify against the spec
 
-Cheapest checks first. Most defects are caught before spending a single image.
+Follow the [verification contract](../buildkit-mirror/references/verification.md), or
+read `skills/buildkit-mirror/references/verification.md` through `rbx_guidance` when
+the companion is absent. Use Stage evidence during construction, then fresh Mirror
+images plus native readback for existing/committed spatial geometry. Native appearance
+and runtime checks apply when those outcomes are part of the brief.
 
 | Check | How | Catches |
 |---|---|---|
 | Part inventory | `rbx_map` counts | missing/extra structure |
 | Proportions | `rbx_map` bounds arithmetic | wrong ratios — the most common real defect |
-| Silhouette | `rbx_view` `isolate` + `contrast` | lollipop, blob, bad massing |
-| All sides | `rbx_view` `angles:4` | "great from the front, broken from behind" |
+| Silhouette | Focused Stage or Mirror render | lollipop, blob, bad massing |
+| All sides | Relevant Stage or Mirror camera angles | missing backs, supports, or joins |
 | Anti-features | the silhouette render | the known failure modes |
 | Structural QA | `rbx_qa` (region-scoped) | real overlaps, z-fights, floating parts, unjoined assemblies |
 
-**Two things about the tools this phase leans on:**
-
-- **`rbx_qa` is rotation-AWARE (verified 2026-08-30)** — `worldAABB` projects each part's true
-  oriented box and gates against real geometry via `GetPartsInPart`. Its overlap/z-fight hits
-  are REAL. Older notes calling it "rotation-blind" are stale; acting on them means dismissing
-  genuine defects.
-- **`rbx_qa`'s `region` param was briefly regressed (a stale in-memory Studio plugin ignored
-  it) and is now fixed + live-verified 2026-08-31** — a radius-3 region and a whole-workspace
-  scan return genuinely different `parts` counts. Region-scope it after each map chunk:
-  `rbx_qa({fit:true, region:{center:[...],radius:...}})`. Use `abut:true` for straight
-  line/grid tiling and inspect the placement response's adjacent `gaps` before moving to the
-  next chunk.
-- **`rbx_map`'s `region` has a separate, different bug**: it's applied AFTER the 800-part cap,
-  not before, so a populated region past the 800th part comes back empty. Don't read a `rbx_map`
-  "0 parts" as "nothing there" — narrow `target` too, or cross-check with `rbx_view`.
+Check the actual snapshot/QA coverage and tolerances. Query flags, truncation, unsupported
+surfaces and an unparented candidate can make a query inconclusive. Empty results or
+overlapping bounding boxes do not certify physical contact. Narrow the exact target or
+region and use current measurements; historical tool bug notes are not live evidence.
 
 Write the result as a **pass/fail line per criterion**, not prose:
 

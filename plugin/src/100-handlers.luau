@@ -118,7 +118,8 @@ end
 local handlers = {}
 
 function handlers.ping()
-	return { pong = true, place = game.Name }
+	local Ctx = require(script.Parent.Ctx)
+	return { pong = true, place = game.Name, sessionId = Ctx.sessionId, build = Ctx.build }
 end
 
 -- Snapshot the user's camera so captures can leave it exactly as they found it.
@@ -429,6 +430,13 @@ end
 local function realOverlaps(parts)
 	local set, idx = {}, {}
 	local failures = 0
+	local queryEvidence = {
+		status = "usable", parts = #parts, canQueryFalse = 0, outsideWorkspace = 0,
+		collisionGroupFiltered = 0, collisionGroupUnknown = 0, failures = 0,
+		context = "Workspace:GetPartsInPart; Include filter; RespectCanCollide=false; Default query collision group",
+		claim = "Collision-query volumes only; an empty query is not proof of geometric separation",
+	}
+	local physics = game:GetService("PhysicsService")
 	for i, p in ipairs(parts) do idx[p] = i; set[p] = {} end
 	local op = OverlapParams.new()
 	op.FilterType = Enum.RaycastFilterType.Include
@@ -436,6 +444,11 @@ local function realOverlaps(parts)
 	op.MaxParts = 0
 	op.RespectCanCollide = false
 	for _, a in ipairs(parts) do
+		if not a.CanQuery then queryEvidence.canQueryFalse += 1 end
+		if not a:IsDescendantOf(workspace) then queryEvidence.outsideWorkspace += 1 end
+		local groupOk, collidable = pcall(function() return physics:CollisionGroupsAreCollidable("Default", a.CollisionGroup) end)
+		if not groupOk then queryEvidence.collisionGroupUnknown += 1
+		elseif not collidable then queryEvidence.collisionGroupFiltered += 1 end
 		local ok, hits = pcall(function() return workspace:GetPartsInPart(a, op) end)
 		if ok and hits then
 			for _, b in ipairs(hits) do
@@ -445,7 +458,11 @@ local function realOverlaps(parts)
 			failures += 1
 		end
 	end
-	return set, failures
+	queryEvidence.failures = failures
+	if failures > 0 or queryEvidence.canQueryFalse > 0 or queryEvidence.outsideWorkspace > 0 or queryEvidence.collisionGroupFiltered > 0 or queryEvidence.collisionGroupUnknown > 0 then
+		queryEvidence.status = "filtered-or-incomplete"
+	end
+	return set, failures, queryEvidence
 end
 
 -- Conservative local face test: only rectangular Parts with matching oriented axes.
@@ -638,6 +655,7 @@ local qaScan = function(inst, options)
 		leavesChecked = 0, leavesSkipped = 0, leafCap = 400, skippedLeafSample = {},
 		overlapQueryFailures = 0, assemblyScan = n <= CAP and "complete" or "skipped",
 		geometry = "collision-query overlaps; near/fit faces only for aligned oriented blocks; not exact mesh surfaces",
+		queryEvidence = { status = "not-run", reason = n > CAP and "part cap exceeded" or "pending" },
 	}
 	local function report(kind, sample, message, objects, confidence, face)
 		counts[kind] += 1
@@ -678,7 +696,7 @@ local qaScan = function(inst, options)
 		return nil
 	end
 	if n <= CAP then
-		ov, coverage.overlapQueryFailures = realOverlaps(parts)
+		ov, coverage.overlapQueryFailures, coverage.queryEvidence = realOverlaps(parts)
 		local AB = {}
 		for i = 1, n do
 			local c, h = worldAABB(parts[i])
@@ -754,7 +772,13 @@ local qaScan = function(inst, options)
 		end
 	end
 	-- disconnected pieces inside each built assembly (drawer front off its tray, handle off panel)
-	assemblyGaps(inst, nearGaps, ov, fix and coverage.overlapQueryFailures == 0 and seats or nil, allowed, coverage, report)
+	if args.contactGeometry == true then
+		-- Explicit server-side native contacts replace inferred leaf-model grouping.
+		-- They use this scan's precise readback, independently of world/query flags.
+		coverage.assemblyScan = "declared-native-contacts"
+	else
+		assemblyGaps(inst, nearGaps, ov, fix and coverage.queryEvidence.status == "usable" and seats or nil, allowed, coverage, report)
+	end
 	-- fix=true: nudge each z-fighting part 0.06 off the shared plane (one undo step). Capped: a model
 	-- with MANY coplanar pairs is densely detailed (leaf planks, greebles) where mass-nudging does more
 	-- harm than the flicker — report those instead of shoving 20+ parts around.
@@ -795,6 +819,11 @@ local qaScan = function(inst, options)
 	if coverage.overlapQueryFailures > 0 then
 		table.insert(warnings, string.format("partial QA: %d collision queries failed; connectivity is uncertain", coverage.overlapQueryFailures))
 		coverage.pairScan, coverage.assemblyScan = "partial", "partial"
+	end
+	if coverage.queryEvidence.status == "filtered-or-incomplete" then
+		table.insert(warnings, "partial query evidence: CanQuery, collision-group filters, Workspace membership or query failures exclude geometry; inspect coverage.queryEvidence")
+		coverage.status, coverage.pairScan = "partial", "partial"
+		if args.contactGeometry ~= true then coverage.assemblyScan = "partial" end
 	end
 	if n > CAP or coverage.leavesSkipped > 0 or coverage.overlapQueryFailures > 0 then
 		coverage.status = "partial"
@@ -845,6 +874,14 @@ local qaScan = function(inst, options)
 		warnings = warnings,
 	}
 	if region then result.region = args.region end
+	if args.contactGeometry == true then
+		-- Read after any requested fixes; query diagnostics above describe the pre-fix scan.
+		local includePart = region and function(part) return p4InRegion(part, region) end or nil
+		result.contactGeometry = sceneDump(inst, CAP, includePart, true)
+		result.contactGeometry.scope = { target = inst:GetFullName(), region = args.region }
+		result.contactGeometry.capturedAt = DateTime.now():ToIsoDate()
+		coverage.queryEvidence.phase = "before-fixes"
+	end
 	return result
 end
 
