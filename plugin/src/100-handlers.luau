@@ -46,7 +46,19 @@ local RUNTIME_SOURCE = require(script.Parent.Core).RUNTIME_SOURCE
 local HttpService = require(script.Parent.Core).HttpService
 local StageCommit = require(script.Parent.StageCommit)
 local FxParts = require(script.Parent.FxParts)
+local MeshImport = require(script.Parent.MeshImport)
+local Detail = require(script.Parent.Detail)
+local AvatarPreview = require(script.Parent.AvatarPreview)
+local UiEffects = require(script.Parent.UiEffects)
 --#endregion
+
+local insertAvatar
+local function optionalTarget(target, fallback)
+	if target == nil then return fallback end
+	local inst = findInst(target)
+	if not inst then error("target not found: " .. tostring(target)) end
+	return inst
+end
 
 local VIEW_DIRS = {
 	front = Vector3.new(0, 0.15, 1),
@@ -106,7 +118,8 @@ end
 local handlers = {}
 
 function handlers.ping()
-	return { pong = true, place = game.Name }
+	local Ctx = require(script.Parent.Ctx)
+	return { pong = true, place = game.Name, sessionId = Ctx.sessionId, build = Ctx.build }
 end
 
 -- Snapshot the user's camera so captures can leave it exactly as they found it.
@@ -417,6 +430,13 @@ end
 local function realOverlaps(parts)
 	local set, idx = {}, {}
 	local failures = 0
+	local queryEvidence = {
+		status = "usable", parts = #parts, canQueryFalse = 0, outsideWorkspace = 0,
+		collisionGroupFiltered = 0, collisionGroupUnknown = 0, failures = 0,
+		context = "Workspace:GetPartsInPart; Include filter; RespectCanCollide=false; Default query collision group",
+		claim = "Collision-query volumes only; an empty query is not proof of geometric separation",
+	}
+	local physics = game:GetService("PhysicsService")
 	for i, p in ipairs(parts) do idx[p] = i; set[p] = {} end
 	local op = OverlapParams.new()
 	op.FilterType = Enum.RaycastFilterType.Include
@@ -424,6 +444,11 @@ local function realOverlaps(parts)
 	op.MaxParts = 0
 	op.RespectCanCollide = false
 	for _, a in ipairs(parts) do
+		if not a.CanQuery then queryEvidence.canQueryFalse += 1 end
+		if not a:IsDescendantOf(workspace) then queryEvidence.outsideWorkspace += 1 end
+		local groupOk, collidable = pcall(function() return physics:CollisionGroupsAreCollidable("Default", a.CollisionGroup) end)
+		if not groupOk then queryEvidence.collisionGroupUnknown += 1
+		elseif not collidable then queryEvidence.collisionGroupFiltered += 1 end
 		local ok, hits = pcall(function() return workspace:GetPartsInPart(a, op) end)
 		if ok and hits then
 			for _, b in ipairs(hits) do
@@ -433,7 +458,11 @@ local function realOverlaps(parts)
 			failures += 1
 		end
 	end
-	return set, failures
+	queryEvidence.failures = failures
+	if failures > 0 or queryEvidence.canQueryFalse > 0 or queryEvidence.outsideWorkspace > 0 or queryEvidence.collisionGroupFiltered > 0 or queryEvidence.collisionGroupUnknown > 0 then
+		queryEvidence.status = "filtered-or-incomplete"
+	end
+	return set, failures, queryEvidence
 end
 
 -- Conservative local face test: only rectangular Parts with matching oriented axes.
@@ -626,6 +655,7 @@ local qaScan = function(inst, options)
 		leavesChecked = 0, leavesSkipped = 0, leafCap = 400, skippedLeafSample = {},
 		overlapQueryFailures = 0, assemblyScan = n <= CAP and "complete" or "skipped",
 		geometry = "collision-query overlaps; near/fit faces only for aligned oriented blocks; not exact mesh surfaces",
+		queryEvidence = { status = "not-run", reason = n > CAP and "part cap exceeded" or "pending" },
 	}
 	local function report(kind, sample, message, objects, confidence, face)
 		counts[kind] += 1
@@ -666,7 +696,7 @@ local qaScan = function(inst, options)
 		return nil
 	end
 	if n <= CAP then
-		ov, coverage.overlapQueryFailures = realOverlaps(parts)
+		ov, coverage.overlapQueryFailures, coverage.queryEvidence = realOverlaps(parts)
 		local AB = {}
 		for i = 1, n do
 			local c, h = worldAABB(parts[i])
@@ -742,7 +772,13 @@ local qaScan = function(inst, options)
 		end
 	end
 	-- disconnected pieces inside each built assembly (drawer front off its tray, handle off panel)
-	assemblyGaps(inst, nearGaps, ov, fix and coverage.overlapQueryFailures == 0 and seats or nil, allowed, coverage, report)
+	if args.contactGeometry == true then
+		-- Explicit server-side native contacts replace inferred leaf-model grouping.
+		-- They use this scan's precise readback, independently of world/query flags.
+		coverage.assemblyScan = "declared-native-contacts"
+	else
+		assemblyGaps(inst, nearGaps, ov, fix and coverage.queryEvidence.status == "usable" and seats or nil, allowed, coverage, report)
+	end
 	-- fix=true: nudge each z-fighting part 0.06 off the shared plane (one undo step). Capped: a model
 	-- with MANY coplanar pairs is densely detailed (leaf planks, greebles) where mass-nudging does more
 	-- harm than the flicker — report those instead of shoving 20+ parts around.
@@ -783,6 +819,11 @@ local qaScan = function(inst, options)
 	if coverage.overlapQueryFailures > 0 then
 		table.insert(warnings, string.format("partial QA: %d collision queries failed; connectivity is uncertain", coverage.overlapQueryFailures))
 		coverage.pairScan, coverage.assemblyScan = "partial", "partial"
+	end
+	if coverage.queryEvidence.status == "filtered-or-incomplete" then
+		table.insert(warnings, "partial query evidence: CanQuery, collision-group filters, Workspace membership or query failures exclude geometry; inspect coverage.queryEvidence")
+		coverage.status, coverage.pairScan = "partial", "partial"
+		if args.contactGeometry ~= true then coverage.assemblyScan = "partial" end
 	end
 	if n > CAP or coverage.leavesSkipped > 0 or coverage.overlapQueryFailures > 0 then
 		coverage.status = "partial"
@@ -833,6 +874,14 @@ local qaScan = function(inst, options)
 		warnings = warnings,
 	}
 	if region then result.region = args.region end
+	if args.contactGeometry == true then
+		-- Read after any requested fixes; query diagnostics above describe the pre-fix scan.
+		local includePart = region and function(part) return p4InRegion(part, region) end or nil
+		result.contactGeometry = sceneDump(inst, CAP, includePart, true)
+		result.contactGeometry.scope = { target = inst:GetFullName(), region = args.region }
+		result.contactGeometry.capturedAt = DateTime.now():ToIsoDate()
+		coverage.queryEvidence.phase = "before-fixes"
+	end
 	return result
 end
 
@@ -1358,7 +1407,7 @@ local function p4BulkTargets(args, label)
 			for _, inst in ipairs(root:GetDescendants()) do table.insert(candidates, inst) end
 		end
 		for _, inst in ipairs(candidates) do
-			local ok = (root == workspace or inst == root or inst:IsDescendantOf(root))
+			local ok = (inst == root or inst:IsDescendantOf(root))
 			if ok and nameQ then
 				local name = string.lower(inst.Name)
 				ok = sel.exact == true and name == nameQ or sel.exact ~= true and string.find(name, nameQ, 1, true) ~= nil
@@ -2176,8 +2225,7 @@ function handlers.sound(args)
 	local SoundService = game:GetService("SoundService")
 
 	if mode == "list" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		local out = {}
 		for _, d in ipairs(host:GetDescendants()) do
 			if d:IsA("Sound") then
@@ -2189,8 +2237,7 @@ function handlers.sound(args)
 	end
 
 	if mode == "remove" then
-		local host = args.target and findInst(args.target) or SoundService
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, SoundService)
 		return recorded("BuildKit sound remove", function()
 			local removed = 0
 			for _, d in ipairs(host:GetDescendants()) do
@@ -2205,12 +2252,7 @@ function handlers.sound(args)
 
 	if mode ~= "add" then error("sound mode must be add, remove, or list") end
 
-	local parent = SoundService
-	if args.target ~= nil then
-		local inst = findInst(args.target)
-		if not inst then error("target not found: " .. tostring(args.target)) end
-		parent = inst
-	end
+	local parent = optionalTarget(args.target, SoundService)
 	local soundId = soundAssetId(args.soundId, "sound add")
 	return recorded("BuildKit sound", function()
 		local s = Instance.new("Sound")
@@ -2239,8 +2281,7 @@ function handlers.constraint(args)
 	local mode = string.lower(tostring(args.mode or "add"))
 
 	if mode == "list" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		local out = {}
 		for _, d in ipairs(host:GetDescendants()) do
 			if d:IsA("Constraint") or d:IsA("WeldConstraint") or d:IsA("Motor6D") then
@@ -2252,8 +2293,7 @@ function handlers.constraint(args)
 	end
 
 	if mode == "remove" then
-		local host = args.target and findInst(args.target) or workspace
-		if not host then error("target not found: " .. tostring(args.target)) end
+		local host = optionalTarget(args.target, workspace)
 		return recorded("BuildKit constraint remove", function()
 			local removed = 0
 			for _, d in ipairs(host:GetDescendants()) do
@@ -2420,8 +2460,7 @@ end
 -- it didn't pre-name. Read-only.
 function handlers.find(args)
 	local CS = game:GetService("CollectionService")
-	local root = (args.root and findInst(args.root)) or workspace
-	if not root then error("find root not found: " .. tostring(args.root)) end
+	local root = optionalTarget(args.root, workspace)
 	local limit = math.clamp(tonumber(args.limit) or 50, 1, 500)
 	local nameQ = args.name and string.lower(tostring(args.name)) or nil
 	local exact = args.exact == true
@@ -2431,7 +2470,7 @@ function handlers.find(args)
 	local center, radius
 	if type(args.near) == "table" then
 		local n = args.near
-		if n.target then local ti = findInst(n.target); if ti then center = (bboxOf(ti)) end
+		if n.target then center = (bboxOf(optionalTarget(n.target, workspace)))
 		elseif type(n.point) == "table" and #n.point == 3 then center = Vector3.new(n.point[1], n.point[2], n.point[3]) end
 		radius = tonumber(n.radius) or 50
 	end
@@ -2439,7 +2478,7 @@ function handlers.find(args)
 	local out = {}
 	for _, inst in ipairs(candidates) do
 		local ok = true
-		if args.tag and root ~= workspace and inst ~= root and not inst:IsDescendantOf(root) then ok = false end
+		if args.tag and inst ~= root and not inst:IsDescendantOf(root) then ok = false end
 		if ok and nameQ then
 			local ln = string.lower(inst.Name)
 			ok = exact and (ln == nameQ) or (not exact and string.find(ln, nameQ, 1, true) ~= nil)
@@ -2517,9 +2556,25 @@ end
 function handlers.script(args)
 	local mode = args.mode or "read"
 	local function lineCount(src) return select(2, src:gsub("\n", "\n")) + 1 end
-	if mode == "list" then
-		local root = (args.target and findInst(args.target)) or game
-		if not root then error("script list root not found: " .. tostring(args.target)) end
+	if mode == "snapshot" then
+		local root = optionalTarget(args.target, game)
+		local editor = game:GetService("ScriptEditorService")
+		local out, bytes = {}, 0
+		local instances = root:GetDescendants()
+		if root:IsA("LuaSourceContainer") then table.insert(instances, 1, root) end
+		for _, inst in ipairs(instances) do
+			if inst:IsA("LuaSourceContainer") then
+				local source = editor:GetEditorSource(inst)
+				bytes += #source
+				if #out >= 1000 or bytes > 8 * 1024 * 1024 then error("Script snapshot exceeds 1000 scripts / 8 MiB; choose a narrower root") end
+				local dmPath, node = {}, inst
+				while node and node ~= game do table.insert(dmPath, 1, node.Name); node = node.Parent end
+				out[#out + 1] = { path = inst:GetFullName(), dmPath = dmPath, class = inst.ClassName, source = source }
+			end
+		end
+		return { mode = mode, scripts = out, count = #out, bytes = bytes }
+	elseif mode == "list" then
+		local root = optionalTarget(args.target, game)
 		local out = {}
 		for _, d in ipairs(root:GetDescendants()) do
 			if d:IsA("LuaSourceContainer") then
@@ -2530,8 +2585,7 @@ function handlers.script(args)
 	elseif mode == "find" then
 		local q = tostring(args.query or "")
 		if q == "" then error("script find needs query") end
-		local root = (args.target and findInst(args.target)) or game
-		if not root then error("script find root not found: " .. tostring(args.target)) end
+		local root = optionalTarget(args.target, game)
 		local limit = math.clamp(tonumber(args.limit) or 100, 1, 500)
 		local matches = {}
 		for _, d in ipairs(root:GetDescendants()) do
@@ -2666,7 +2720,7 @@ function handlers.group(args)
 	else
 		local m = findInst(args.target)
 		if not m then error("weld target not found: " .. tostring(args.target)) end
-		local anchor = m.PrimaryPart or (m:IsA("BasePart") and m) or m:FindFirstChildWhichIsA("BasePart", true)
+		local anchor = (m:IsA("Model") and m.PrimaryPart) or (m:IsA("BasePart") and m) or m:FindFirstChildWhichIsA("BasePart", true)
 		if not anchor then error("weld: no BasePart under " .. m:GetFullName()) end
 		local made = 0
 		recorded("BuildKit weld", function()
@@ -2721,13 +2775,16 @@ function handlers.checkpoint(args)
 			error("no checkpoint named " .. tostring(name))
 		end
 		return recorded("BuildKit restore " .. name, function()
-			local cur = cp.parent and cp.parent:FindFirstChild(cp.origName)
-			if cur then
-				cur.Parent = nil -- ponytail: Parent=nil not Destroy() so undo of a restore works
-			end
+			local cur = cp.instance
+			if cur.Parent ~= nil and cur.Parent ~= cp.parent then error("checkpoint target moved; save a new checkpoint") end
 			local fresh = cp.clone:Clone()
+			if not fresh then error("checkpoint is not archivable") end
 			fresh.Name = cp.origName
 			fresh.Parent = cp.parent or workspace
+			if cur.Parent ~= nil then
+				cur.Parent = nil -- ponytail: Parent=nil not Destroy() so undo of a restore works
+			end
+			cp.instance = fresh
 			return { mode = "restore", name = name, restored = fresh:GetFullName() }
 		end)
 	end
@@ -2735,12 +2792,16 @@ function handlers.checkpoint(args)
 	if not inst then
 		error("target not found: " .. tostring(args.target))
 	end
-	if checkpoints[name] and checkpoints[name].clone then
-		checkpoints[name].clone:Destroy()
+	if not checkpoints[name] then
+		local count = 0
+		for _ in pairs(checkpoints) do count += 1 end
+		if count >= 32 then error("checkpoint limit reached (32); reuse an existing checkpoint name") end
 	end
 	local clone = inst:Clone()
+	if not clone then error("checkpoint target is not archivable") end
 	clone.Parent = nil -- ponytail: parentless + held by `checkpoints` ref = undo-proof; never enters the datamodel
-	checkpoints[name] = { clone = clone, parent = inst.Parent, origName = inst.Name }
+	if checkpoints[name] then checkpoints[name].clone:Destroy() end
+	checkpoints[name] = { clone = clone, parent = inst.Parent, origName = inst.Name, instance = inst }
 	local c, sz = bboxOf(inst)
 	return { mode = "save", name = name, of = inst:GetFullName(), size = { r1(sz.X), r1(sz.Y), r1(sz.Z) } }
 end
@@ -2764,20 +2825,25 @@ function handlers.navcheck(args)
 		WaypointSpacing = args.waypointSpacing or 4,
 	})
 	local ok, err = pcall(function() path:ComputeAsync(from, to) end)
-	local old = workspace:FindFirstChild("BuildKitNavPath") -- clear any prior viz
-	if old then old:Destroy() end
 	local res = { from = { r1(from.X), r1(from.Y), r1(from.Z) }, to = { r1(to.X), r1(to.Y), r1(to.Z) } }
-	if not ok then res.status = "Error"; res.error = tostring(err); return res end
+	if not ok then path:Destroy(); res.status = "Error"; res.error = tostring(err); return res end
 	local wps = path:GetWaypoints()
 	res.status = path.Status.Name
 	res.reachable = (path.Status == Enum.PathStatus.Success)
+	path:Destroy()
 	res.waypointCount = #wps
 	local len, jumps = 0, 0
 	for i = 2, #wps do len = len + (wps[i].Position - wps[i - 1].Position).Magnitude end
 	for _, w in ipairs(wps) do if w.Action == Enum.PathWaypointAction.Jump then jumps = jumps + 1 end end
 	res.pathLength, res.jumps = r1(len), jumps
 	if args.visualize and #wps > 0 then
+		local old = workspace:FindFirstChild("BuildKitNavPath")
+		if old then
+			if old:GetAttribute("BuildKitNavPreview") ~= true then error("BuildKitNavPath already exists and is not an owned preview") end
+			old:Destroy()
+		end
 		local folder = Instance.new("Folder"); folder.Name = "BuildKitNavPath"; folder.Parent = workspace
+		folder:SetAttribute("BuildKitNavPreview", true)
 		for _, w in ipairs(wps) do
 			local m = Instance.new("Part")
 			m.Shape = Enum.PartType.Ball; m.Size = Vector3.new(0.6, 0.6, 0.6); m.Position = w.Position
@@ -2911,7 +2977,7 @@ end
 -- flags Precise-collision MeshParts, unanchored geometry, far-from-origin parts, big
 -- models, StreamingEnabled. fix=true lowers Precise->Box CollisionFidelity (one undo).
 function handlers.optimize(args)
-	local root = findInst(args.target) or workspace
+	local root = optionalTarget(args.target, workspace)
 	local parts, meshParts, unanchored, decals, far = 0, 0, 0, 0, 0
 	local precise, bigModels = {}, {}
 	for _, d in ipairs(root:GetDescendants()) do
@@ -2921,8 +2987,7 @@ function handlers.optimize(args)
 			if d.Position.Magnitude > 10000 then far = far + 1 end
 			if d:IsA("MeshPart") then
 				meshParts = meshParts + 1
-				-- selene: allow(incorrect_standard_library_use) -- CollisionFidelity.Precise exists in Roblox; selene 0.31's bundled std is stale
-				if d.CollisionFidelity == Enum.CollisionFidelity.Precise then precise[#precise + 1] = d end
+				if d.CollisionFidelity == Enum.CollisionFidelity.PreciseConvexDecomposition then precise[#precise + 1] = d end
 			end
 		elseif d:IsA("Decal") or d:IsA("Texture") then
 			decals = decals + 1
@@ -3215,6 +3280,33 @@ local SYNC_CLASSES = { Script = true, LocalScript = true, ModuleScript = true }
 function handlers.sync(args)
 	local items = args.items or {}
 	if #items == 0 then error("sync: no items") end
+	-- Targeted edits reuse sync, but compare against the editor buffer at the write boundary.
+	-- Keep guarded edits single-script so an editor retry cannot partially apply a batch.
+	if #items == 1 and items[1].expectedSource ~= nil then
+		local item = items[1]
+		if type(item.expectedSource) ~= "string" or type(item.source) ~= "string" or #item.source > 2 * 1024 * 1024 then error("sync: invalid guarded source") end
+		if type(item.dmPath) ~= "table" or #item.dmPath < 2 then error("sync: invalid guarded path") end
+		local inst = game:GetService(item.dmPath[1])
+		for i = 2, #item.dmPath do
+			local child, matches = nil, 0
+			for _, candidate in ipairs(inst:GetChildren()) do
+				if candidate.Name == item.dmPath[i] then child = candidate; matches += 1 end
+			end
+			if matches ~= 1 then error("sync: guarded path is missing or ambiguous") end
+			inst = child
+		end
+		if not inst:IsA("LuaSourceContainer") or inst.ClassName ~= item.className then error("sync: guarded target changed class") end
+		return recorded("BuildKit Script Edit", function()
+			local stale = false
+			game:GetService("ScriptEditorService"):UpdateSourceAsync(inst, function(current)
+				if current ~= item.expectedSource then stale = true; return nil end
+				return item.source
+			end)
+			if stale then error("sync: script changed after preview; refresh before applying") end
+			return { items = { { path = inst:GetFullName(), action = "updated" } }, updated = 1, created = 0, replaced = 0 }
+		end)
+	end
+	for _, item in ipairs(items) do if item.expectedSource ~= nil then error("sync: guarded edits require exactly one item") end end
 	return recorded("BuildKit Sync", function()
 		local Selection = game:GetService("Selection")
 		local synced, results = {}, {}
@@ -3305,12 +3397,22 @@ function handlers.build(spec, stageContext)
 	local ownsLock = stageContext == nil
 	local ok, result = pcall(function()
 		return recorded("BuildKit build " .. tostring(spec.kind), function()
-		prepSpec(spec) -- apply era preset + real-proportion default size before building
 		FxParts.buildWarnings = {} -- reset primitive-guard warnings for this build (shared upvalue with makePart)
 		local model
-		if spec.kind == "room" then
-			model = buildRoom(spec)
-		elseif spec.kind == "stairs" then
+		local isAvatarPreview = false
+		if spec.meshImport or spec.mesh then
+			model = MeshImport.build(spec, stageContext)
+		elseif spec.avatar then
+			local built = AvatarPreview.build(spec, function(args, private)
+				return insertAvatar(args, private)
+			end)
+			model = built.model
+			isAvatarPreview = true
+		else
+			prepSpec(spec) -- apply era preset + real-proportion default size before building
+			if spec.kind == "room" then
+				model = buildRoom(spec)
+			elseif spec.kind == "stairs" then
 			model = buildStairs(spec)
 		elseif spec.kind == "slab" then
 			model = buildSlab(spec)
@@ -3348,11 +3450,15 @@ function handlers.build(spec, stageContext)
 			model = buildProp(spec)
 		else
 			error("unknown build kind: " .. tostring(spec.kind))
+			end
 		end
-		-- opt-in quality pass (csg shell / weathering), then make it parametric
-		applyQuality(model, spec)
-		tagBuildKit(model, spec)
-		watchBuildKit(model)
+		-- Avatar previews are already assembled by Roblox and must never enter the
+		-- primitive quality/CSG or parametric regeneration paths.
+		if not isAvatarPreview then
+			applyQuality(model, spec)
+			tagBuildKit(model, spec)
+			watchBuildKit(model)
+		end
 		local parts = 0
 		for _, d in ipairs(model:GetDescendants()) do
 			if d:IsA("BasePart") then
@@ -3460,6 +3566,7 @@ local UI_FONT_NAMES = {
 }
 
 local UI_NODE_KEYS = {
+	shape=true,texture=true,rotation=true,opacity=true,clip=true,mask=true,locked=true,textStroke=true,dropShadow=true,highlight=true,animations=true,
 	id = true, type = true, name = true, text = true, title = true, variant = true, font = true, size = true,
 	anchor = true, position = true, offset = true, fill = true, align = true, padding = true, gradient = true, manualLayout = true,
 	gap = true, value = true, label = true, showValue = true, image = true, placeholder = true,
@@ -3501,6 +3608,8 @@ for _, item in ipairs(gui:GetDescendants()) do
 end
 
 local applying = false
+local effectsModule = gui:FindFirstChild("BuildKitUiEffects")
+local effects = nil
 local MAX_RUNTIME_STRING_LENGTH = 4096
 local function isFiniteNumber(value)
 	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -3524,7 +3633,7 @@ local function applyBinding(binding)
 	end
 	local value = state[binding.key]
 	if binding.property == "visible" and item:IsA("GuiObject") then
-		item.Visible = value == true
+		if effects then effects.setVisible(binding.nodeId,value == true) else item.Visible = value == true end
 	elseif binding.property == "text" and isTextNode(item) then
 		item.Text = displayValue(value)
 		local overlay = item:FindFirstChild("BuildKitUiButtonText")
@@ -3635,7 +3744,7 @@ local function isEffectivelyVisible(item)
 	end
 	local current = item
 	while current and current ~= gui do
-		if current:IsA("GuiObject") and not current.Visible then
+		if current:IsA("GuiObject") and (not current.Visible or current:GetAttribute("BuildKitUiClosing")) then
 			return false
 		end
 		current = current.Parent
@@ -3657,6 +3766,7 @@ local function dispatch(actions, input)
 	local okApply, applyError = pcall(function()
 		state = nextState
 		applyBindings(data.bindings)
+		if effects then effects.updateState(state) end
 	end)
 	applying = false
 	if not okApply then
@@ -3664,6 +3774,9 @@ local function dispatch(actions, input)
 	end
 end
 
+-- Mount motion before input listeners so click-triggered clips see the source's pre-dispatch visibility.
+applyBindings(data.bindings)
+if effectsModule and data.root and data.theme then effects = require(effectsModule).runtime(data.root,nodes,state,data.theme) end
 for _, interaction in ipairs(data.interactions or {}) do
 	local item = nodes[interaction.nodeId]
 	if item then
@@ -3693,6 +3806,7 @@ if not okInitial then
 end
 gui:SetAttribute("BuildKitUiRuntimeActive", true)
 gui:SetAttribute("BuildKitUiRuntimeMode", "simulation")
+gui.Destroying:Connect(function() if effects then effects.destroy() end end)
 ]==]
 
 local function uiError(message)
@@ -4010,6 +4124,7 @@ local function validateUiDocument(spec)
 	local visible = {}
 	local parents = {}
 	local nodeCount = validateUiNode(spec.root, 0, seen, nodeTypes, clickable, visible, parents, nil)
+	UiEffects.validateTree(spec.root,cleanState)
 	if nodeCount > UI_LIMITS.nodes then
 		uiError("document exceeds " .. tostring(UI_LIMITS.nodes) .. " nodes")
 	end
@@ -4154,6 +4269,8 @@ local function validateUiDocument(spec)
 		end
 	end
 	local runtimeData = {
+		root = spec.root,
+		theme = type(spec.theme) == "table" and gmerge(GUI_DEFAULT_THEME,spec.theme) or GUI_DEFAULT_THEME,
 		initialState = cleanState,
 		interactions = cleanInteractions,
 		bindings = cleanBindings,
@@ -4365,6 +4482,9 @@ local function installUiDocument(doc)
 		data.Parent = newGui
 
 		local runtime = Instance.new("LocalScript")
+		local effectsModule = script.Parent.UiEffects:Clone()
+		effectsModule.Name = "BuildKitUiEffects"
+		effectsModule.Parent = newGui
 		runtime.Name = "BuildKitUiRuntime"
 		runtime.Source = UI_RUNTIME_SOURCE
 		runtime.Parent = newGui
@@ -4445,7 +4565,7 @@ local function clearPreview(coreGui, name)
 	local n = 0
 	for _, ch in ipairs(coreGui:GetChildren()) do
 		local tag = ch:GetAttribute("BuildKitPreview")
-		if (name == nil and tag ~= nil) or tag == name then
+		if tag ~= nil and (name == nil or tag == name) then
 			ch:Destroy()
 			n += 1
 		end
@@ -4574,7 +4694,7 @@ end)
 -- (body parts, classic clothing and layered fitting) instead of the plugin faking it.
 local AVATAR_BODY_FIELDS = {
 	[17] = "Head", [79] = "Head", [18] = "Face",
-	[27] = "Torso", [28] = "RightArm", [29] = "LeftArm", [30] = "RightLeg", [31] = "LeftLeg",
+	[27] = "Torso", [28] = "RightArm", [29] = "LeftArm", [30] = "LeftLeg", [31] = "RightLeg",
 	[11] = "Shirt", [12] = "Pants", [2] = "GraphicTShirt",
 }
 local AVATAR_ACCESSORY_TYPES = {
@@ -4587,6 +4707,15 @@ local AVATAR_LAYERED_TYPES = {
 	[64] = true, [65] = true, [66] = true, [67] = true, [68] = true,
 	[69] = true, [70] = true, [71] = true, [72] = true,
 }
+-- Animation packs ride along with outfits: a dynamic head brings a MoodAnimation (78), and an
+-- animation bundle brings the walk/run/jump set. HumanoidDescription carries these as properties.
+local AVATAR_ANIMATION_FIELDS = {
+	[48] = "ClimbAnimation", [50] = "FallAnimation", [51] = "IdleAnimation", [52] = "JumpAnimation",
+	[53] = "RunAnimation", [54] = "SwimAnimation", [55] = "WalkAnimation", [78] = "MoodAnimation",
+}
+-- Death (49) and Pose (56) animations have no HumanoidDescription property, so they are reported
+-- as skipped rather than silently dropped or treated as an error.
+local AVATAR_EMOTE_TYPE = 61
 local AVATAR_COLOR_FIELDS = {
 	head = "HeadColor", torso = "TorsoColor", leftArm = "LeftArmColor",
 	rightArm = "RightArmColor", leftLeg = "LeftLegColor", rightLeg = "RightLegColor",
@@ -4595,38 +4724,336 @@ local AVATAR_SCALE_FIELDS = {
 	height = "HeightScale", width = "WidthScale", head = "HeadScale",
 	depth = "DepthScale", proportion = "ProportionScale", bodyType = "BodyTypeScale",
 }
+-- Invisible R15 cages welded inside the R6 blocks so layered clothing has the standard
+-- clothing cages to wrap onto. Mirrors the browser preview's R6_ADAPTER (offsets/sizes read
+-- out of Roblox's own content/avatar/unification/AdapterReference model).
+local AVATAR_R6_ADAPTER = {
+	{ "Torso", "UpperTorso", { 0, 0.225, 0 }, { 2, 1.68, 1 } },
+	{ "Torso", "LowerTorso", { 0, -0.825, 0 }, { 2, 0.4201, 1 } },
+	{ "Left Arm", "LeftHand", { 0, -0.9456, 0 }, { 1, 0.3151, 1 } },
+	{ "Left Arm", "LeftLowerArm", { 0, -0.2884, 0 }, { 1, 1.1045, 1 } },
+	{ "Left Arm", "LeftUpperArm", { 0, 0.334, 0 }, { 1, 1.2271, 1 } },
+	{ "Right Arm", "RightHand", { 0, -0.9456, 0 }, { 1, 0.3151, 1 } },
+	{ "Right Arm", "RightLowerArm", { 0, -0.2884, 0 }, { 1, 1.1045, 1 } },
+	{ "Right Arm", "RightUpperArm", { 0, 0.334, 0 }, { 1, 1.2271, 1 } },
+	{ "Left Leg", "LeftFoot", { 0, -0.8274, 0 }, { 1, 0.315, 1 } },
+	{ "Left Leg", "LeftLowerLeg", { 0, -0.1458, 0 }, { 1, 1.2528, 1 } },
+	{ "Left Leg", "LeftUpperLeg", { 0, 0.6733, 0 }, { 1, 1.2774, 0.9999 } },
+	{ "Right Leg", "RightFoot", { 0, -0.8274, 0 }, { 1, 0.315, 1 } },
+	{ "Right Leg", "RightLowerLeg", { 0, -0.1458, 0 }, { 1, 1.2528, 1 } },
+	{ "Right Leg", "RightUpperLeg", { 0, 0.6733, 0 }, { 1, 1.2774, 0.9999 } },
+}
 
-function handlers.avatar_insert(args)
+-- Shared seating helpers: every accessory fix-up goes through these, rigid or layered,
+-- so a handle is never left at an intermediate CFrame that only a reload would resolve.
+-- Adapter pieces live nested under the R6 blocks, so part/attachment lookups search the
+-- whole model and prefer parts parented to another part (the adapter) over top-level blocks.
+local function findSeatingAttachment(model, name)
+	local fallback = nil
+	for _, part in ipairs(model:GetDescendants()) do
+		if part:IsA("BasePart") then
+			local attachment = part:FindFirstChild(name)
+			if attachment and attachment:IsA("Attachment") then
+				if part.Parent and part.Parent:IsA("BasePart") then return attachment end
+				fallback = fallback or attachment
+			end
+		end
+	end
+	return fallback
+end
+
+-- Places a handle exactly on its attachment-derived target and rewrites the weld to match,
+-- covering both weld orientations. Edit mode never solves a fresh weld, so the explicit
+-- CFrame is what actually sticks; the weld rewrite keeps it consistent after reload.
+local function seatHandleOnTarget(handle, weld, bodyPart, target)
+	handle.CFrame = target
+	if weld and (weld:IsA("Weld") or weld:IsA("Motor6D")) then
+		if weld.Part0 == bodyPart and weld.Part1 == handle then
+			weld.C0 = bodyPart.CFrame:ToObjectSpace(target) * weld.C1
+		elseif weld.Part0 == handle and weld.Part1 == bodyPart then
+			weld.C1 = bodyPart.CFrame:ToObjectSpace(target) * weld.C0
+		end
+	end
+end
+
+-- Seats a handle from its own attachment pair against the model (adapter included).
+local function seatHandleFromAttachments(model, handle)
+	local handleAttachment = handle:FindFirstChildWhichIsA("Attachment")
+	if not handleAttachment then return false, "no handle attachment" end
+	local body = findSeatingAttachment(model, handleAttachment.Name)
+	if not body or not body.Parent or not body.Parent:IsA("BasePart") then
+		return false, "no body attachment for " .. handleAttachment.Name
+	end
+	local bodyPart = body.Parent
+	seatHandleOnTarget(handle, handle:FindFirstChild("AccessoryWeld"), bodyPart,
+		bodyPart.CFrame * body.CFrame * handleAttachment.CFrame:Inverse())
+	return true
+end
+
+-- Re-seat rigid accessories from the final attachment pair. This is intentionally after
+-- CreateHumanoidModelFromDescriptionAsync: R6 can create the weld before the handle has its
+-- usable world transform, and anchoring that intermediate transform leaves a floating handle.
+local function refreshRigidAccessories(model)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return false end
+	local refreshed = false
+	for _, accessory in ipairs(model:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or handle:FindFirstChildOfClass("WrapLayer") then continue end
+		local weld = handle:FindFirstChild("AccessoryWeld")
+		if weld then weld:Destroy() end
+		accessory.Parent = nil
+		humanoid:AddAccessory(accessory)
+		refreshed = true
+	end
+	return refreshed
+end
+
+local function repairRigidAccessories(model)
+	for _, accessory in ipairs(model:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or not handle:IsA("BasePart") then continue end
+		if handle:FindFirstChildOfClass("WrapLayer") then continue end
+		seatHandleFromAttachments(model, handle)
+	end
+end
+
+local function applyAvatarVisibility(model, hideHead, hideFace)
+	local head = model:FindFirstChild("Head")
+	if not head or not head:IsA("BasePart") then return end
+	local headHidden = hideHead == true
+	head.Transparency = headHidden and 1 or 0
+	local faceHidden = headHidden or hideFace == true
+	for _, child in ipairs(head:GetDescendants()) do
+		if child:IsA("Decal") or child:IsA("Texture") then
+			child.Transparency = faceHidden and 1 or 0
+		end
+	end
+end
+
+-- Weld invisible caged R15 parts inside the R6 blocks. The parts come from an R15 donor
+-- built from the same HumanoidDescription, so their WrapTarget cages are genuine and the
+-- engine's own layered-clothing deformation keeps working in Studio.
+local function mountR6Adapter(model, donor)
+	local mounted = 0
+	for _, entry in ipairs(AVATAR_R6_ADAPTER) do
+		local blockName, pieceName, offset = entry[1], entry[2], entry[3]
+		local block = model:FindFirstChild(blockName)
+		if not block or not block:IsA("BasePart") then continue end
+		if block:FindFirstChild(pieceName) then continue end
+		local template = donor:FindFirstChild(pieceName, true)
+		if not template or not template:IsA("BasePart") then continue end
+		local piece = template:Clone()
+		for _, child in ipairs(piece:GetChildren()) do
+			if child:IsA("JointInstance") or child:IsA("Constraint") then child:Destroy() end
+		end
+		piece.Name = pieceName
+		piece.Transparency = 1
+		piece.CanCollide = false
+		piece.CanQuery = false
+		piece.CanTouch = false
+		piece.Massless = true
+		pcall(function() piece.CastShadow = false end)
+		-- Keep the donor's own size: it was built from this same description, so its
+		-- scales already match the avatar. Overwriting it would discard body scales.
+		local at = CFrame.new(offset[1], offset[2], offset[3])
+		piece.CFrame = block.CFrame * at
+		local weld = Instance.new("Weld")
+		weld.Name = "BuildKitAdapterWeld"
+		weld.Part0 = block
+		weld.Part1 = piece
+		weld.C0 = at
+		weld.C1 = CFrame.new()
+		weld.Parent = piece
+		piece.Parent = block
+		mounted += 1
+	end
+	return mounted
+end
+
+-- Roblox may drop layered accessories when the target rig is R6. Port the fitted layered
+-- accessories from the R15 donor through the public Humanoid API so they survive insertion,
+-- then seat each one deterministically: Edit mode never solves the fresh weld, so a handle
+-- left at its donor-space CFrame floats until a reload recomputes it.
+local function portLayeredAccessories(model, donor)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return 0 end
+	local layeredNames = {}
+	for _, existing in ipairs(model:GetChildren()) do
+		if existing:IsA("Accessory") then
+			local existingHandle = existing:FindFirstChild("Handle")
+			if existingHandle and existingHandle:FindFirstChildOfClass("WrapLayer") then
+				layeredNames[existing.Name] = true
+			end
+		end
+	end
+	local ported = 0
+	for _, accessory in ipairs(donor:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or not handle:FindFirstChildOfClass("WrapLayer") then continue end
+		if layeredNames[accessory.Name] then continue end
+		local clone = accessory:Clone()
+		-- The clone's weld still points at the donor's body parts, which are destroyed
+		-- below. Drop it so AddAccessory builds a fresh weld against this model.
+		local cloneHandle = clone:FindFirstChild("Handle")
+		if cloneHandle then
+			for _, joint in ipairs(cloneHandle:GetChildren()) do
+				if joint:IsA("JointInstance") or joint:IsA("Constraint") then joint:Destroy() end
+			end
+		end
+		local ok = pcall(function() humanoid:AddAccessory(clone) end)
+		if not ok then
+			pcall(function() clone:Destroy() end)
+			continue
+		end
+		ported += 1
+		layeredNames[accessory.Name] = true
+	end
+	return ported
+end
+
+-- Re-triggers the engine fit for layered garments once the whole assembly is final.
+-- The engine fits garments on arrival and at place load, but not after later steps
+-- settle the rig — so a garment fitted mid-assembly stays wrong until a reload. Moving
+-- each layered accessory out and back in is the in-session equivalent of that reload.
+local function refitLayeredAccessories(model)
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return 0 end
+	local layered = {}
+	for _, accessory in ipairs(model:GetChildren()) do
+		if accessory:IsA("Accessory") then
+			local handle = accessory:FindFirstChild("Handle")
+			if handle and handle:FindFirstChildOfClass("WrapLayer") then
+				layered[#layered + 1] = accessory
+			end
+		end
+	end
+	if #layered == 0 then return 0 end
+	for _, accessory in ipairs(layered) do accessory.Parent = nil end
+	task.wait()
+	local refit = 0
+	for _, accessory in ipairs(layered) do
+		if pcall(function() humanoid:AddAccessory(accessory) end) then refit += 1 end
+	end
+	return refit
+end
+
+-- Final verification pass over every accessory handle, run after all other mutations
+-- and waits, immediately before anchoring. Rigid handles are seated explicitly (the
+-- engine leaves them at asset-local transforms in Edit mode). Layered handles are
+-- trusted to the engine's own fit — it converges once the adapter cages exist — and
+-- are only force-seated when far from their attachment-derived target, so a late
+-- engine refit is never fought and a wrong explicit write can't freeze a bad pose.
+local function seatAllAccessories(model)
+	local function cfPos(cf)
+		local p = cf.Position
+		return { r1(p.X), r1(p.Y), r1(p.Z) }
+	end
+	local seated, issues, debug = 0, {}, {}
+	for _, accessory in ipairs(model:GetChildren()) do
+		if not accessory:IsA("Accessory") then continue end
+		local handle = accessory:FindFirstChild("Handle")
+		if not handle or not handle:IsA("BasePart") then continue end
+		local done, why, via = false, nil, nil
+		if handle:FindFirstChildOfClass("WrapLayer") then
+			local entry = { accessory = accessory.Name }
+			local handleAttachment = handle:FindFirstChildWhichIsA("Attachment")
+			local body = handleAttachment and findSeatingAttachment(model, handleAttachment.Name) or nil
+			if body and body.Parent and body.Parent:IsA("BasePart") then
+				local bodyPart = body.Parent
+				local target = bodyPart.CFrame * body.CFrame * handleAttachment.CFrame:Inverse()
+				entry.anchor = bodyPart.Name
+				entry.targetPos = cfPos(target)
+				if (handle.Position - target.Position).Magnitude > 0.25 then
+					seatHandleOnTarget(handle, handle:FindFirstChild("AccessoryWeld"), bodyPart, target)
+					via = "forced"
+				else
+					via = "engine"
+				end
+				done = true
+			else
+				why = "no body attachment for " .. ((handleAttachment and handleAttachment.Name) or "?")
+			end
+			entry.via = via
+			entry.handlePos = cfPos(handle.CFrame)
+			if #debug < 8 then debug[#debug + 1] = entry end
+		else
+			done, why = seatHandleFromAttachments(model, handle)
+		end
+		if done then
+			seated += 1
+		elseif #issues < 8 then
+			issues[#issues + 1] = { accessory = accessory.Name, reason = tostring(why or "unknown") }
+		end
+	end
+	return seated, issues, debug
+end
+
+insertAvatar = function(args, returnModel)
 	if type(args.assets) ~= "table" then
 		error("avatar_insert needs an assets array")
 	end
-	local rigType = (string.upper(tostring(args.rigType or "R15")) == "R6")
+	local requestedRigType = (string.upper(tostring(args.rigType or "R15")) == "R6")
 		and Enum.HumanoidRigType.R6
 		or Enum.HumanoidRigType.R15
 	return recorded("BuildKit avatar", function()
+		local rigType = requestedRigType
 		local desc = Instance.new("HumanoidDescription")
 		local accessories = {}
+		local layeredOrder = 0
+		local emotes = {}
+		local skipped = {}
+		local hasDynamicHead = false
+		local hasLayered = false
 		for _, entry in ipairs(args.assets) do
 			local id, typeId = tonumber(entry.id), tonumber(entry.typeId)
 			if not id or not typeId then
 				error("avatar_insert: every asset needs a numeric id and typeId")
 			end
-			local field, accessoryType = AVATAR_BODY_FIELDS[typeId], AVATAR_ACCESSORY_TYPES[typeId]
+			local field = AVATAR_BODY_FIELDS[typeId]
+			local accessoryType = AVATAR_ACCESSORY_TYPES[typeId]
+			local animationField = AVATAR_ANIMATION_FIELDS[typeId]
 			if field then
 				desc[field] = id
+				if typeId == 79 then hasDynamicHead = true end
 			elseif accessoryType then
-				accessories[#accessories + 1] = {
+				local accessory = {
 					AssetId = id,
 					AccessoryType = Enum.AccessoryType[accessoryType],
-					IsLayered = AVATAR_LAYERED_TYPES[typeId] == true,
-					Order = tonumber(entry.order) or (#accessories + 1),
 				}
+				if AVATAR_LAYERED_TYPES[typeId] == true then
+					layeredOrder += 1
+					accessory.IsLayered = true
+					accessory.Order = tonumber(entry.order) or layeredOrder
+					hasLayered = true
+				end
+				accessories[#accessories + 1] = accessory
+			elseif animationField then
+				desc[animationField] = id
+			elseif typeId == AVATAR_EMOTE_TYPE then
+				local name = tostring(entry.name or ("Emote" .. id))
+				desc:AddEmote(name, id)
+				emotes[#emotes + 1] = name
 			else
-				error("avatar_insert: asset type " .. typeId .. " is not a wearable slot")
+				-- One odd asset must not cost the user the whole character.
+				skipped[#skipped + 1] = { id = id, typeId = typeId, name = entry.name }
 			end
+		end
+		local rigAdjusted = false
+		if rigType == Enum.HumanoidRigType.R6 and hasDynamicHead then
+			-- Roblox's R6 conversion centers asymmetric DynamicHead meshes and ignores their
+			-- NeckRigAttachment. Keep the requested asset and use the supported R15 assembly.
+			rigType = Enum.HumanoidRigType.R15
+			rigAdjusted = true
 		end
 		if #accessories > 0 then
 			desc:SetAccessories(accessories, true)
+		end
+		if #emotes > 0 then
+			pcall(function() desc:SetEquippedEmotes(emotes) end)
 		end
 		for key, field in pairs(AVATAR_COLOR_FIELDS) do
 			local hex = type(args.bodyColors) == "table" and args.bodyColors[key] or nil
@@ -4647,24 +5074,98 @@ function handlers.avatar_insert(args)
 			error("CreateHumanoidModelFromDescriptionAsync failed (Studio must be able to fetch these assets): " .. tostring(model))
 		end
 		model.Name = args.name or "BuildKitAvatar"
+		-- Parent before anything else: layered clothing handles are welded onto the body when the
+		-- character joins the world. Anchoring them first freezes each handle at its asset-local
+		-- CFrame, which scatters the garment across the place instead of dressing the character.
+		-- Equivalent to the legacy destination expression:
+		-- model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
+		Detail.adoptModel(model, args.parent)
 		local p = args.position
 		if type(p) == "table" and #p == 3 then
 			model:PivotTo(CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0))
 		end
+		-- R6 has no clothing cages of its own, so layered garments need the invisible R15
+		-- adapter the preview uses. Build an R15 donor from the same description, mount its
+		-- caged parts inside the R6 blocks, and port any layered accessories it fitted.
+		-- Only genuine cage meshes cross over; all seating reads live model data below.
+		local adapterParts, layeredPorted = 0, 0
+		if rigType == Enum.HumanoidRigType.R6 and hasLayered then
+			local donorOk, donor = pcall(function()
+				return game:GetService("Players"):CreateHumanoidModelFromDescriptionAsync(desc, Enum.HumanoidRigType.R15)
+			end)
+			if donorOk and donor then
+				adapterParts = mountR6Adapter(model, donor)
+				layeredPorted = portLayeredAccessories(model, donor)
+				pcall(function() donor:Destroy() end)
+			end
+		end
+		-- Parenting alone is not enough in Studio edit mode. Let the engine process the new
+		-- character ancestry, then rebuild rigid accessory welds through the public Humanoid API.
+		task.wait()
+		refreshRigidAccessories(model)
+		task.wait()
+		repairRigidAccessories(model)
+		task.wait()
+		applyAvatarVisibility(model, args.hideHead, args.hideFace)
+		-- Refit layered garments against the final assembly, let the fit land, then
+		-- verify every handle immediately before anchoring.
+		local refit = refitLayeredAccessories(model)
+		task.wait()
+		local seated, seatIssues, seatDebug = seatAllAccessories(model)
 		if args.anchored ~= false then
 			for _, d in ipairs(model:GetDescendants()) do
 				if d:IsA("BasePart") then d.Anchored = true end
 			end
 		end
-		model.Parent = (args.parent and workspace:FindFirstChild(args.parent)) or workspace
 		local _, size = model:GetBoundingBox()
-		return {
+		model:SetAttribute("BuildKitAvatarVersion", 1)
+		model:SetAttribute("BuildKitAvatarOutfit", HttpService:JSONEncode({
+			assets = args.assets, bodyColors = args.bodyColors, scales = args.scales,
+			rigType = rigType.Name, hideHead = args.hideHead == true, hideFace = args.hideFace == true,
+		}))
+		-- Reference points so a misplacement can be triangulated from the result alone:
+		-- where the R6 torso is, where the adapter cage for it is, and where each
+		-- garment handle ended up versus its attachment-derived target.
+		local torsoPos, adapterPos = nil, nil
+		do
+			local torso = model:FindFirstChild("Torso")
+			if torso and torso:IsA("BasePart") then
+				local p = torso.Position
+				torsoPos = { r1(p.X), r1(p.Y), r1(p.Z) }
+				for _, child in ipairs(torso:GetChildren()) do
+					if child:IsA("BasePart") and (child.Name == "UpperTorso" or child.Name == "LowerTorso") then
+						local c = child.Position
+						adapterPos = { r1(c.X), r1(c.Y), r1(c.Z) }
+						break
+					end
+				end
+			end
+		end
+		local metadata = {
 			model = model.Name,
 			rigType = rigType.Name,
+			requestedRigType = requestedRigType.Name,
+			rigAdjusted = rigAdjusted,
 			accessories = #accessories,
+			emotes = #emotes,
+			adapterParts = adapterParts,
+			layeredPorted = layeredPorted,
+			refit = refit,
+			seated = seated,
+			seatIssues = seatIssues,
+			seatDebug = seatDebug,
+			torsoPos = torsoPos,
+			adapterPos = adapterPos,
+			skipped = skipped,
 			size = { r1(size.X), r1(size.Y), r1(size.Z) },
 		}
+		if returnModel then return { model = model, metadata = metadata } end
+		return metadata
 	end)
+end
+
+function handlers.avatar_insert(args)
+	return insertAvatar(args, false)
 end
 
 --#region exports (generated — do not hand-edit)

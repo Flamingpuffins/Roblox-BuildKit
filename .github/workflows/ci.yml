@@ -5,12 +5,26 @@ on:
     branches: [master, main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
+  tests:
+    name: tests (${{ matrix.os }}, ${{ matrix.partition.name }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        partition:
+          - name: director-capture
+            args: tests/director-browser.test.ts --tagsFilter=director-capture
+          - name: director-interaction
+            args: tests/director-browser.test.ts --tagsFilter=!director-capture
+          - name: remaining-1
+            args: --exclude tests/director-browser.test.ts --shard=1/2
+          - name: remaining-2
+            args: --exclude tests/director-browser.test.ts --shard=2/2
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -19,38 +33,61 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Typecheck
-        run: npx tsc --noEmit
-      - run: npm test
+      - name: Validate skill packaging
+        run: npm run skills:check
+      # Provenance records retain their original build time and source commit.
+      # Check emitted source and its embedded revision without rewriting stamps.
+      - name: Check the committed plugin artifact matches its source
+        run: node scripts/gen-rbxmx.mjs --check
+      - name: Typecheck and build server for integration tests
+        run: npx tsc
+      - name: Stamp the built integration server
+        run: node scripts/postbuild.mjs
       # GitHub's Ubuntu image restricts unprivileged user namespaces via AppArmor, so Chromium
       # aborts with "No usable sandbox!". Re-allow them instead of launching with --no-sandbox,
       # which would drop the sandbox for the pages these suites render.
       - name: Allow Chromium's sandbox on Linux runners
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: React preview browser/server regressions (JSPI)
-        run: npm run test:react-browser
+      # Split the longest file by complementary tags, the rest by Vitest shards.
+      # Each test still runs once per OS, serially on an isolated machine.
+      - name: Run test partition
+        run: npm test -- ${{ matrix.partition.args }}
+      - name: React preview browser regressions (JSPI)
+        if: matrix.partition.name == 'remaining-1'
+        run: node scripts/test-react-browser.mjs
+        env:
+          BUILDKIT_REACT_RUNTIME: jspi
+      - name: React preview server regressions (JSPI)
+        if: matrix.partition.name == 'remaining-1'
+        run: node scripts/test-react-server.mjs
         env:
           BUILDKIT_REACT_RUNTIME: jspi
       - name: React preview fallback regressions (Asyncify worker)
+        if: matrix.partition.name == 'remaining-1'
         run: node scripts/test-react-browser.mjs
         env:
           BUILDKIT_REACT_RUNTIME: asyncify
       - name: Audit dependencies (must stay clean)
+        if: matrix.partition.name == 'remaining-1'
         run: npm audit --audit-level=moderate
-      # BuildKitPlugin.rbxmx is generated from the ModuleScripts in plugin/src/*.luau.
-      # It drifts if someone edits a module and commits without building.
-      # Regenerate the artifact and diff. Uses bash explicitly: the previous `\`-continuation was
-      # interpreted literally by PowerShell on the Windows leg (git saw the path as
-      # "\/BuildKitPlugin.rbxmx").
-      - name: Check the committed plugin artifacts match their source
-        shell: bash
-        run: |
-          node scripts/gen-rbxmx.mjs
-          git diff --exit-code -- plugin/BuildKitPlugin.rbxmx \
-            || { echo "::error::plugin artifacts are stale — run 'npm run build' and commit the result"; exit 1; }
       - name: Check plugin scope oracle
+        if: matrix.partition.name == 'remaining-1'
         run: node scripts/check-plugin.mjs
+
+  # Preserve the existing required-check names; no partition may fail or skip.
+  build-and-test:
+    needs: tests
+    if: always()
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every test suite to pass
+        env:
+          TEST_RESULT: ${{ needs.tests.result }}
+        run: test "$TEST_RESULT" = success
 
   # Luau lint for the plugin — the layer with no other automated checks. Selene is a
   # headless binary, so this runs fine without Studio. Fail on real errors (parse failures,

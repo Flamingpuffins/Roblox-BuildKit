@@ -16,9 +16,10 @@ coordinator may port to Studio.
 - Session IDs must be 1-64 letters, numbers, underscores, or hyphens.
 - The server allows six active Stage sessions total, including `default`. Reserve one for
   integration, so use at most five workers. `rbx_stage_clear` does not release a session;
-  if capacity is exhausted, close stale session tabs and let idle headless pages close
-  before retrying.
-- Workers may call only `rbx_stage_build`, `rbx_stage_status`, `rbx_stage_render`,
+  dirty drafts are retained when capacity is exhausted. Save wanted output, close owned
+  session tabs, let idle headless pages close, then explicitly close the owned session
+  with `rbx_stage_session(action:"close",discard:true)` if discarding its draft is intended.
+- Workers may call only `rbx_stage_session`, `rbx_stage_build`, `rbx_stage_status`, `rbx_stage_render`,
   `rbx_stage_clear`, `rbx_library_save`, and `rbx_library_list`.
 - Workers must not call `rbx_stage_commit`, Studio/bridge tools, Mirror tools, or edit the
   default Stage. They save candidates to the library and report back.
@@ -27,17 +28,42 @@ coordinator may port to Studio.
   visual QA there.
 - `rbx_stage_build` appends. Before replacing a candidate, call `rbx_stage_clear` and send
   the complete revised op list; otherwise old and new geometry stack together.
-- Clear removes manual ops but keeps enabled generator files. Generator toggles are also
-  session-specific: disabling one in `default` does not disable it for a worker. Prepare
-  each worker session by opening its returned `stage.html?session=...` URL and disabling
-  unrelated generators in that session's Library panel. Then require the worker's first
-  `rbx_stage_status(detail:true)` to show no enabled generator ops. If it does not, stop;
-  that render is contaminated and is not evidence for the worker's candidate.
+- Open each worker with `rbx_stage_session({session:"unique-worker",initialization:"empty"})`.
+  This persists an allowlist: later generator files stay disabled. A `generators` list
+  enables only the named files. `initialization:"inherit"` retains the existing default
+  behavior. Reopening does not reset a session; `action:"status"` looks it up without
+  creating it. Clear removes manual ops and retains generator choices. Check the first
+  detailed status for unexpected generators before using the render as evidence.
 
 ## Summon a headless renderer
 
 The first `rbx_stage_render` call lazily starts the shared headless browser and creates one
 page for that session. No visible browser or Studio window is required.
+
+### Renderer isolation and shared writes
+
+- Reuse the shared viewport and character-loading code. Each page owns its scene,
+  camera, controls, WebGL renderer, and render loop; do not create a worker-specific
+  renderer implementation or pass live meshes/GPU resources between workers.
+- The built-in headless service uses separate pages in one browser context, not a
+  private context per worker. Session IDs isolate Stage state, not cookies,
+  localStorage, saved outfits, libraries, or files. Workers must not change shared
+  browser settings or authentication. If separately authorized custom browser work
+  needs private storage, use a worker-owned browser context and explicit inputs;
+  context isolation still does not isolate backend writes.
+- Assign each worker a unique preset-name prefix and, when saving local artifacts,
+  a unique output directory. Do not overwrite another worker's or the user's saved
+  scenes, outfits, presets, or captures. Return exact artifact paths for integration.
+- Only the coordinator publishes combined/shared results and performs authorized
+  Studio writes. A separate renderer is not a lock on the library or Studio.
+- Keep one render request in flight per session. Bound simultaneous renders below
+  the service's page limit according to available GPU/CPU memory; worker count is
+  not a guarantee of render capacity. On resource pressure, reduce concurrency or
+  resolution rather than spawning more browsers. Wait for an active same-session
+  capture to finish before retrying; never clear or rebuild that session mid-capture.
+- Close only worker-owned custom pages/contexts when finished. Let the built-in
+  service manage its shared browser and idle pages; never shut down the shared
+  backend or the user's browser to clean up a worker.
 
 After the coordinator has prepared session `map-roads`, the worker loop is:
 
@@ -101,6 +127,9 @@ You own headless Stage session SESSION_ID and map region/asset BRIEF.
 Follow the supplied coordinate, boundary, palette, naming, and part-budget contract.
 Never omit SESSION_ID from an rbx_stage_* call. Never touch Studio, Mirror, the default
 Stage, generator files, or rbx_stage_commit.
+Use only your assigned preset prefix and output directory. Do not modify shared
+browser settings, authentication, saved outfits, or another worker's artifacts.
+Keep one capture in flight for SESSION_ID and respect the coordinator's render budget.
 
 Clear SESSION_ID, build the full candidate with kind:"prop" ops, check detailed status,
 and render it from the required angles. Inspect the actual images and iterate until every
@@ -131,9 +160,11 @@ The coordinator owns integration:
 7. Save a combined library preset or repeatable generator only after the integrated render
    passes. Call `rbx_stage_commit` only when the user has authorized porting to Studio.
 
-Headless success is not final Studio QA. After an authorized commit, the coordinator uses
-the normal Roblox building workflow to inspect navigation, collisions, anchoring,
-materials, lighting, and live geometry in Studio.
+After an authorized commit, the coordinator follows the shared
+[verification contract](../buildkit-mirror/references/verification.md): fresh Mirror
+images and native readback establish spatial evidence, with native appearance/runtime
+checks when the requested outcome includes them. Without the companion folder, read
+`skills/buildkit-mirror/references/verification.md` through `rbx_guidance`.
 
 ## Completion report
 

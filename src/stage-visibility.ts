@@ -2,14 +2,14 @@ import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { CONFIG_DIR } from "./config.js";
+import { DATA_DIR } from "./data-paths.js";
 
-export const STAGE_VISIBILITY_PATH = path.join(CONFIG_DIR, "stage-visibility.json");
+export const STAGE_VISIBILITY_PATH = path.join(DATA_DIR, "stage-visibility.json");
 
-export type StageVisibilityState = Record<string, string[]>;
+export type StageVisibilityState = Record<string, string[] | { mode: "empty"; enabled: string[] }>;
 type GeneratorStateLike = { name: string; enabled: boolean };
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 const SESSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 function validGeneratorName(value: unknown): value is string {
@@ -18,19 +18,23 @@ function validGeneratorName(value: unknown): value is string {
 
 function cloneState(state: StageVisibilityState): StageVisibilityState {
   const clone = Object.create(null) as StageVisibilityState;
-  for (const [session, names] of Object.entries(state)) clone[session] = [...names];
+  for (const [session, value] of Object.entries(state)) clone[session] = Array.isArray(value) ? [...value] : { mode: "empty", enabled: [...value.enabled] };
   return clone;
 }
 
 function normalizeState(value: unknown): StageVisibilityState {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const root = value as Record<string, unknown>;
-  if (root.version !== FORMAT_VERSION || !root.sessions || typeof root.sessions !== "object" || Array.isArray(root.sessions)) return {};
+  if (![1, FORMAT_VERSION].includes(root.version as number) || !root.sessions || typeof root.sessions !== "object" || Array.isArray(root.sessions)) return {};
   const state = Object.create(null) as StageVisibilityState;
   for (const [session, value] of Object.entries(root.sessions as Record<string, unknown>)) {
-    if (!SESSION_PATTERN.test(session) || !Array.isArray(value)) continue;
-    const names = [...new Set(value.filter(validGeneratorName))].sort();
-    if (names.length) state[session] = names;
+    if (!SESSION_PATTERN.test(session)) continue;
+    if (Array.isArray(value)) {
+      const names = [...new Set(value.filter(validGeneratorName))].sort();
+      state[session] = names;
+    } else if (value && typeof value === "object" && (value as any).mode === "empty" && Array.isArray((value as any).enabled)) {
+      state[session] = { mode: "empty", enabled: [...new Set<string>((value as any).enabled.filter(validGeneratorName))].sort() };
+    }
   }
   return state;
 }
@@ -44,7 +48,7 @@ export async function loadStageVisibility(): Promise<StageVisibilityState> {
 }
 
 export function saveStageVisibility(state: StageVisibilityState): void {
-  mkdirSync(CONFIG_DIR, { recursive: true });
+  mkdirSync(DATA_DIR, { recursive: true });
   const target = path.resolve(STAGE_VISIBILITY_PATH);
   const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`);
   const data = `${JSON.stringify({ version: FORMAT_VERSION, sessions: state }, null, 2)}\n`;
@@ -87,21 +91,55 @@ export class StageVisibilityStore {
   }
 
   apply<T extends GeneratorStateLike>(session: string, states: readonly T[]): T[] {
-    const disabled = new Set(Object.prototype.hasOwnProperty.call(this.state, session) ? this.state[session] : []);
+    const current = Object.prototype.hasOwnProperty.call(this.state, session) ? this.state[session] : [];
+    if (!Array.isArray(current)) {
+      const enabled = new Set(current.enabled);
+      return states.map(state => ({ ...state, enabled: enabled.has(state.name) }));
+    }
+    const disabled = new Set(current);
     return states.map((state) => disabled.has(state.name) ? { ...state, enabled: false } : { ...state });
+  }
+
+  initialize(session: string, mode: "empty" | "inherit", generators: string[] = []): boolean {
+    if (!SESSION_PATTERN.test(session)) throw new Error("invalid Stage session id");
+    if (mode !== "empty" && mode !== "inherit") throw new Error("initialization must be empty or inherit");
+    if (generators.some(name => !validGeneratorName(name))) throw new Error("invalid generator name");
+    if (mode === "inherit" && generators.length) throw new Error("generators requires empty initialization");
+    // Opening a persisted session never changes its initialization or enabled set.
+    if (Object.prototype.hasOwnProperty.call(this.state, session)) return false;
+    const next = cloneState(this.state);
+    next[session] = mode === "empty" ? { mode: "empty", enabled: [...new Set(generators)].sort() } : [];
+    this.save(next);
+    this.state = next;
+    return true;
+  }
+
+  initialization(session: string): "empty" | "inherit" {
+    return Object.prototype.hasOwnProperty.call(this.state, session) && !Array.isArray(this.state[session]) ? "empty" : "inherit";
   }
 
   commit(session: string, enabled: Record<string, boolean>): boolean {
     if (!SESSION_PATTERN.test(session)) throw new Error("invalid Stage session id");
     const known = new Set(Object.keys(enabled));
     const current = Object.prototype.hasOwnProperty.call(this.state, session) ? this.state[session] : [];
+    if (!Array.isArray(current)) {
+      const next = new Set(current.enabled.filter(name => !known.has(name)));
+      for (const [name, value] of Object.entries(enabled)) if (value) next.add(name);
+      const names = [...next].sort();
+      if (JSON.stringify(names) === JSON.stringify(current.enabled)) return false;
+      const nextState = cloneState(this.state);
+      nextState[session] = { mode: "empty", enabled: names };
+      this.save(nextState);
+      this.state = nextState;
+      return true;
+    }
     const next = new Set(current.filter((name) => !known.has(name)));
     for (const [name, value] of Object.entries(enabled)) if (value === false) next.add(name);
     const names = [...next].sort();
     const previous = current;
     if (JSON.stringify(previous) === JSON.stringify(names)) return false;
     const nextState = cloneState(this.state);
-    if (names.length) nextState[session] = names;
+    if (names.length || Object.prototype.hasOwnProperty.call(this.state, session)) nextState[session] = names;
     else delete nextState[session];
     this.save(nextState);
     this.state = nextState;

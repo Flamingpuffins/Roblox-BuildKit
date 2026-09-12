@@ -1,4 +1,52 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Buildkit · React stories</title><link rel="stylesheet" href="./toolbar.css"><link rel="stylesheet" href="./react.css"></head>
-<body><header class="topbar"><div><span class="eyebrow">BUILDKIT / REACT LUA</span><h1>Story preview</h1></div><nav class="mode-actions" aria-label="Workbench navigation"><details id="builder-menu" class="toolbar-menu"><summary class="mode-button">Builder</summary><div class="toolbar-menu-popover"><a id="mode-stage" class="mode-button" data-mode-link href="./stage.html">Stage</a><a id="mode-mirror" class="mode-button" data-mode-link href="./stage.html?mirror=1">Mirror</a><a id="mode-avatar" class="mode-button" data-mode-link href="./avatar.html">Avatar</a></div></details><details id="hud-menu" class="toolbar-menu"><summary class="mode-button">HUD</summary><div class="toolbar-menu-popover"><a id="mode-connections" class="mode-button" data-hud-mode-link href="./ui.html?mode=connections">Connections</a><a id="mode-ui" class="mode-button" data-hud-mode-link href="./ui.html">Positioning</a></div></details></nav><span class="badge">Browser approximation</span></header>
-<main><aside><form id="connect"><label for="root">Synced workspace</label><input id="root" placeholder="Absolute path to your Synced folder" required><button>Connect workspace</button></form><label for="stories">Story</label><select id="stories"><option value="">Connect a workspace first</option></select><div class="row"><button id="reload">Reload</button><label class="check"><input type="checkbox" id="auto" checked> Auto-refresh</label></div><label for="width">Preview size</label><div class="row"><input id="width" type="number" min="256" max="2000" value="1100" aria-label="Preview width"><span>×</span><input id="height" type="number" min="256" max="2000" value="720" aria-label="Preview height"></div><h2>Story controls</h2><div id="controls"></div><details><summary>Control overrides (JSON)</summary><textarea id="overrides" rows="5">{}</textarea><button id="apply">Apply preview values</button></details><p class="hint">Controls change this preview. Agents edit your original Luau files; synced source changes refresh here.</p><h2>Verification notes</h2><p class="hint">Uses a React-compatible preview subset. Effects, Roblox services, font metrics and 3D views need final verification in Studio.</p><ul id="diagnostics"></ul></aside><section class="preview-area"><div class="preview-bar"><span id="status" role="status">Choose a workspace to begin.</span><span id="nodes"></span></div><div class="canvas-scroll"><div id="canvas"><div class="empty">Preview your existing .story.luau files<br><small>No Studio connection needed</small></div></div></div><pre id="error" role="alert" hidden></pre></section></main><script type="module" src="./react.js"></script></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Buildkit · React stories</title><link rel="stylesheet" href="./react.css"><link rel="stylesheet" href="./panel-layout.css"><link rel="stylesheet" href="./toolbar.css"></head>
+<body><header id="toolbar"><div class="brand-lockup"><span class="eyebrow">BUILDKIT / REACT LUA</span><h1>Story preview</h1></div><nav class="mode-actions" aria-label="Workbench navigation"><details id="builder-menu" class="toolbar-menu"><summary class="mode-button">Builder</summary><div class="toolbar-menu-popover"><a id="mode-stage" class="mode-button" data-mode-link href="./stage.html">Stage</a><a id="mode-mirror" class="mode-button" data-mode-link href="./stage.html?mirror=1">Mirror</a><a id="mode-avatar" class="mode-button" data-mode-link href="./avatar.html">Avatar</a></div></details><details id="hud-menu" class="toolbar-menu"><summary class="mode-button">HUD</summary><div class="toolbar-menu-popover"><a id="mode-connections" class="mode-button" data-hud-mode-link href="./ui.html?mode=connections">Connections</a><a id="mode-ui" class="mode-button" data-hud-mode-link href="./ui.html">Positioning</a></div></details><details class="toolbar-menu"><summary class="mode-button">Panels</summary><div id="panel-menu-list" class="toolbar-menu-popover"></div></details></nav><span class="badge">Browser approximation</span></header>
+<main id="react-workbench" aria-label="React story renderer">
+  <section class="preview-area">
+    <div class="preview-bar">
+      <div class="preview-heading"><strong>Story preview</strong><span id="status" role="status">Choose a workspace or build a HUD.</span></div>
+      <div class="preview-dimensions">
+        <input id="width" type="number" min="256" max="2000" value="1100" aria-label="Preview width"><span>×</span>
+        <input id="height" type="number" min="256" max="2000" value="720" aria-label="Preview height">
+        <label class="check"><input type="checkbox" id="fit-preview" checked> Fit</label><span id="nodes"></span>
+      </div>
+    </div>
+    <div id="preview-viewport" class="canvas-scroll"><div id="canvas-fit"><div id="canvas"><div class="empty">Preview a React story or build a HUD<br><small>Choose a source in the docked panels</small></div></div></div></div>
+    <pre id="error" role="alert" hidden></pre>
+  </section>
+</main>
+<aside id="story-source" class="workbench-panel" data-panel="story-source" aria-label="Stories">
+  <h2 class="panel-title">Stories</h2><div class="panel-body">
+    <form id="connect"><label for="root">Synced workspace</label><input id="root" placeholder="Absolute path to your Synced folder" required><button>Connect workspace</button></form>
+    <label for="stories">Story</label><select id="stories"><option value="">Connect a workspace first</option></select>
+    <div class="row"><button id="reload">Reload</button><label class="check"><input type="checkbox" id="auto" checked> Auto-refresh</label></div>
+    <p class="hint">Synced Luau files are read, never rewritten by this preview.</p>
+  </div>
+</aside>
+<aside id="hud-authoring" class="workbench-panel" data-panel="hud-authoring" aria-label="HUD builder">
+  <h2 class="panel-title">HUD builder</h2><div class="panel-body">
+    <button id="edit-hud">Build / customize HUD</button><button id="preview-hud">Preview HUD as React story</button><button id="export-hud-story">Export HUD React story</button>
+    <p id="hud-runtime-note" class="hint" hidden>Restart BuildKit to enable HUD story preview/export. The current server is running an older build.</p>
+    <p class="hint">Edits the shared Connections/Positioning document, not handwritten story source. Missing uploaded images are placeholders in preview.</p>
+  </div>
+</aside>
+<aside id="story-library" class="workbench-panel" data-panel="story-library" aria-label="Library">
+  <h2 class="panel-title">Library</h2><div class="panel-body">
+    <button id="refresh-story-library" type="button">Refresh library</button>
+    <p class="hint">Shared with Connections. Save stores the current HUD document or a live workspace story link and its preview controls.</p>
+    <div id="shared-ui-library"></div><p id="library-status" role="status"></p>
+  </div>
+</aside>
+<aside id="story-controls" class="workbench-panel" data-panel="story-controls" aria-label="Controls">
+  <h2 class="panel-title">Controls</h2><div class="panel-body">
+    <div id="controls"><p class="hint">Select a story to see its controls.</p></div>
+    <details><summary>Control overrides (JSON)</summary><textarea id="overrides" rows="5">{}</textarea><button id="apply">Apply preview values</button></details>
+    <p class="hint">Values change this preview only. Reloading resets component state.</p>
+  </div>
+</aside>
+<aside id="story-diagnostics" class="workbench-panel" data-panel="story-diagnostics" aria-label="Diagnostics">
+  <h2 class="panel-title">Diagnostics</h2><div class="panel-body">
+    <p class="hint">React-compatible browser approximation. Effects, Roblox services, font metrics and 3D need final verification in Studio.</p><ul id="diagnostics"></ul>
+  </div>
+</aside>
+<script type="module" src="./react.js"></script></body></html>

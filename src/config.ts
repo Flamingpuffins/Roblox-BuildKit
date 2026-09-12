@@ -1,5 +1,5 @@
 // Local config file. A Studio plugin can't write disk files, so the MCP server owns
-// the durable store: the plugin's Settings panel pushes values over the bridge (POST
+// the durable store: the website settings UI saves values over the bridge (POST
 // /config) and we persist them here, on the user's own device. Replaces the old
 // hardcoded-in-source creds — the Open Cloud key now lives ONLY in this user-local file
 // (gitignored, never in the plugin source/.rbxmx).

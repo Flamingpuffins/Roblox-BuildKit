@@ -4,16 +4,20 @@ local plugin = require(script.Parent.Ctx).plugin
 local Core = require(script.Parent.Core)
 local BASE = Core.BASE
 local handlers = require(script.Parent.Handlers).handlers
+local watchBuildKit = require(script.Parent.Parametric).watchBuildKit
+local scanBuildKit = require(script.Parent.Parametric).scanBuildKit
 --#endregion
 
 -- ---------- toolbar toggle ---------------------------------------------------
+-- The Studio side of BuildKit is only this connection switch. All settings and
+-- editing UI live on the localhost website; the plugin just polls the bridge.
 local toolbar = plugin:CreateToolbar("BuildKit")
-local btn = toolbar:CreateButton("BuildKit", "Toggle BuildKit polling", "")
+local btn = toolbar:CreateButton("BuildKit", "Toggle BuildKit connection", "")
 btn:SetActive(Core.RUNNING)
 btn.Click:Connect(function()
 	Core.RUNNING = not Core.RUNNING
 	btn:SetActive(Core.RUNNING)
-	print("[BuildKit] polling " .. (Core.RUNNING and "ON" or "OFF"))
+	print("[BuildKit] connection " .. (Core.RUNNING and "ON" or "OFF"))
 end)
 
 print("[BuildKit] plugin loaded, polling " .. BASE)
@@ -29,6 +33,19 @@ do
 			:format(res.shown, res.recolored))
 	end
 end
+
+-- Parametric furniture: watch existing tagged pieces + any added/duplicated later, so
+-- editing their attributes (Width/Height/Depth/Color...) rebuilds them in place.
+scanBuildKit()
+workspace.DescendantAdded:Connect(function(d)
+	if d:IsA("Model") then
+		task.defer(function()
+			if d.Parent and d:GetAttribute("BuildKitKind") then
+				watchBuildKit(d)
+			end
+		end)
+	end
+end)
 
 --#region exports (generated — do not hand-edit)
 return { toolbar = toolbar }

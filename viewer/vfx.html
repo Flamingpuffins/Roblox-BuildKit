@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BuildKit VFX Creator</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./panel-layout.css"><link rel="stylesheet" href="./toolbar.css"><link rel="stylesheet" href="./vfx.css"></head>
+<body>
+  <header id="toolbar"><span class="brand-lockup">VFX Creator</span><nav aria-label="Workbench navigation"><details id="builder-menu" class="toolbar-menu"><summary>Builder</summary><div class="toolbar-menu-popover"><a id="mode-stage" href="./stage.html">Stage</a><a id="mode-mirror" href="./stage.html?mirror=1">Mirror</a><a id="mode-avatar" href="./avatar.html">Avatar</a><a id="mode-vfx" href="./vfx.html" aria-current="page">VFX</a></div></details></nav><span id="status">Working preview</span><button id="save" type="button">Save preset</button><button id="insert" type="button">Insert to Roblox</button></header>
+  <section id="emitter-panel" class="workbench-panel" data-panel="emitter" aria-label="Effect"><div class="panel-title">Effect</div><div class="panel-body">
+    <div class="field"><label for="preset">Preset</label><select id="preset"><option value="fire">Fire</option><option value="smoke">Smoke</option><option value="magic" selected>Magic</option></select></div>
+    <div class="field"><label for="name">Effect name</label><input id="name" maxlength="80" value="Magic"></div>
+    <div class="field"><label for="kind">Type</label><select id="kind"><option value="emitter" selected>Particle emitter</option><option value="beam">Beam</option><option value="trail">Trail</option></select></div>
+    <div class="field"><label for="rate">Rate</label><input id="rate" type="range" min="0" max="200" step="1"><output id="rate-value" class="range-value"></output></div>
+    <div class="field"><label>Lifetime</label><div class="row"><input id="life-min" aria-label="Minimum lifetime" type="number" min="0" max="60" step=".05"><input id="life-max" aria-label="Maximum lifetime" type="number" min="0" max="60" step=".05"></div></div>
+    <div class="field"><label>Speed</label><div class="row"><input id="speed-min" aria-label="Minimum speed" type="number" min="0" max="500" step=".1"><input id="speed-max" aria-label="Maximum speed" type="number" min="0" max="500" step=".1"></div></div>
+    <div class="field"><label for="width">Beam/trail width</label><input id="width" type="number" min=".01" max="10" step=".01" value=".18"></div>
+    <div class="field"><label for="texture">Texture</label><input id="texture" maxlength="512" placeholder="rbxassetid://texture"></div>
+    <div class="button-row"><button id="reset" type="button">Reset preset</button><button id="export" type="button">Export JSON</button></div>
+    <details><summary>Curves and attachments</summary><label for="size-curve">Size curve</label><textarea id="size-curve"></textarea><label for="transparency-curve">Transparency curve</label><textarea id="transparency-curve"></textarea><label for="color-curve">Color sequence</label><textarea id="color-curve"></textarea><div class="field"><label>Attachment 0</label><input id="a0" placeholder="x,y,z"></div><div class="field"><label>Attachment 1</label><input id="a1" placeholder="x,y,z"></div><div id="curve-error" role="status"></div></details>
+  </div></section>
+  <section id="library-panel" class="workbench-panel" data-panel="library" aria-label="Preset library"><div class="panel-title">Preset library</div><div class="panel-body"><div id="preset-list">Loading…</div></div></section>
+  <main id="viewport" aria-label="VFX preview viewport"></main>
+  <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/","three-bvh-csg":"https://unpkg.com/three-bvh-csg@0.0.17/build/index.module.js","three-mesh-bvh":"https://unpkg.com/three-mesh-bvh@0.9.1/build/index.module.js"}}</script><script type="module" src="./vfx-studio.js"></script>
+</body></html>

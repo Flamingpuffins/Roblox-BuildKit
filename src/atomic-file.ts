@@ -56,10 +56,16 @@ export async function writeAtomicFile(filePath: string, data: AtomicData, option
   try {
     await rename(target, backup);
   } catch (error) {
-    await unlink(temporary).catch(() => {});
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      await rename(temporary, target).catch(() => {});
+      try {
+        await rename(temporary, target);
+        return;
+      } catch (retryError) {
+        await unlink(temporary).catch(() => {});
+        throw retryError;
+      }
     }
+    await unlink(temporary).catch(() => {});
     throw error;
   }
 

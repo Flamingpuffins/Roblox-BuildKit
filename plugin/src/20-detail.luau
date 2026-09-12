@@ -146,6 +146,30 @@ local function getOrMakeModel(parentName, name)
 	return m
 end
 
+-- Adopt a model assembled by an engine API (for example an avatar model) into
+-- the active private StageCommit candidate.  Unlike getOrMakeModel this does
+-- not create a placeholder, so the real model returned by Roblox remains the
+-- object that is transformed and committed.
+local function adoptModel(model, parentName)
+	if not model or not model:IsA("Model") then error("private build model must be a Model") end
+	if Detail._buildParent then
+		if Detail._buildThread ~= coroutine.running() then
+			error("private Stage commit build context belongs to another coroutine")
+		end
+		local parent = privateParent(parentName)
+		model.Parent = parent
+		if Detail._buildCreated then table.insert(Detail._buildCreated, model) end
+		return model
+	end
+	local parent = workspace
+	if parentName then
+		local found = workspace:FindFirstChild(parentName, true)
+		if found and found:IsA("Model") then parent = found end
+	end
+	model.Parent = parent
+	return model
+end
+
 --#region exports (generated — do not hand-edit)
 Detail.makeCyl = makeCyl
 Detail.makeBall = makeBall
@@ -153,5 +177,6 @@ Detail.barPull = barPull
 Detail.roundKnob = roundKnob
 Detail.roundLeg = roundLeg
 Detail.getOrMakeModel = getOrMakeModel
+Detail.adoptModel = adoptModel
 return Detail
 --#endregion

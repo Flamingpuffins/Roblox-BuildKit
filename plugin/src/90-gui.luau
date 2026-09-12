@@ -1,6 +1,7 @@
 --!nocheck
 --#region imports (generated — do not hand-edit)
 --#endregion
+local UiEffects = require(script.Parent.UiEffects)
 
 -- ---------- GUI builder ------------------------------------------------------
 -- Builds a styled ScreenGui from a component tree. Theme tokens (sent fully
@@ -420,7 +421,7 @@ local function buildNodeImpl(node, theme, layoutDir, cleanupOwner)
 		-- container: panel / list / grid
 		local scroll = node.scroll == true and (t == "panel" or t == "list" or t == "grid")
 		local manualLayout = node.manualLayout == true
-		inst = ownBuildInstance(Instance.new(scroll and "ScrollingFrame" or "Frame"), cleanupOwner)
+		inst = ownBuildInstance(Instance.new(scroll and "ScrollingFrame" or UiEffects.needsGroup(node) and "CanvasGroup" or "Frame"), cleanupOwner)
 		if scroll then
 			inst.ScrollBarThickness = 6
 			inst.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -523,6 +524,7 @@ local function buildNodeImpl(node, theme, layoutDir, cleanupOwner)
 		inst.Size = UDim2.new(1, 0, inst.Size.Y.Scale, inst.Size.Y.Offset)
 	end
 	applyPlacement(inst, node, inLayout)
+	UiEffects.decorate(inst, node, theme)
 	return inst
 end
 

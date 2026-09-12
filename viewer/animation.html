@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BuildKit Animation Authoring</title>
+  <link rel="icon" href="data:">
+  <link rel="stylesheet" href="./panel-layout.css"><link rel="stylesheet" href="./toolbar.css"><link rel="stylesheet" href="./animation.css">
+  <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/","three-bvh-csg":"https://unpkg.com/three-bvh-csg@0.0.17/build/index.module.js","three-mesh-bvh":"https://unpkg.com/three-mesh-bvh@0.9.1/build/index.module.js"}}</script>
+</head>
+<body>
+  <header id="toolbar" aria-label="Animation authoring toolbar">
+    <div class="brand-lockup"><span class="eyebrow">BUILDKIT / BUILDER</span><strong class="toolbar-title">Animation</strong></div>
+    <nav class="mode-actions" aria-label="Workbench navigation"><details id="builder-menu" class="toolbar-menu"><summary class="mode-button">Builder</summary><div class="toolbar-menu-popover"><a class="mode-button" data-mode-link href="./stage.html">Stage</a><a class="mode-button" data-mode-link href="./stage.html?mirror=1">Mirror</a><a class="mode-button" data-mode-link href="./avatar.html">Avatar</a><a class="mode-button active" data-mode-link aria-current="page" href="./animation.html">Animation</a></div></details><details id="hud-menu" class="toolbar-menu"><summary class="mode-button">HUD</summary><div class="toolbar-menu-popover"><a class="mode-button" href="./ui.html?mode=connections">Connections</a><a class="mode-button" href="./ui.html">Positioning</a></div></details><details id="panels-menu" class="toolbar-menu panels-menu"><summary class="mode-button">Panels</summary><div class="toolbar-menu-popover"><div id="panel-menu-list"></div></div></details></nav>
+    <span id="status" role="status">Wave loaded</span><div class="playback"><button id="play">Play</button><button id="stop">Stop</button><output id="timer" aria-label="Timeline time">00:00:00</output><button id="undo">Undo</button><button id="redo">Redo</button></div><button id="export">Export Roblox assets</button><button id="insert" title="Send each avatar's KeyframeSequence to connected Studio">Insert into Studio</button>
+  </header>
+  <main id="viewport" aria-label="Animation viewport, 16:9 camera framing"></main>
+  <aside id="authoring" class="panel" aria-label="Authoring">
+    <div class="panel-title">Authoring</div><div class="panel-body">
+      <div class="row"><label>Actor <select id="actor"></select></label><button id="add-actor">Add avatar</button><button id="remove-actor">Remove avatar</button></div>
+      <input id="actor-name" aria-label="Avatar name" maxlength="80">
+      <div class="row"><label>Avatar <select id="avatar-outfit"><option value="current">Current Avatar</option><option value="base">Base character</option></select></label><button id="reload-avatar" title="Reload the current or saved outfit without changing animation keyframes">Reload Avatar</button></div>
+      <small id="avatar-status" role="status">Loading character…</small>
+      <div class="row"><label>Rig <select id="rig"><option>R15</option><option>R6</option></select></label><label>Duration <input id="duration" type="number" min="0.1" step="0.1" value="1.6"></label></div>
+      <div class="row"><label>FPS <input id="fps" type="number" min="1" max="60" value="30"></label><label>Loop <input id="looping" type="checkbox" checked></label><label>Priority <select id="priority"><option>Core</option><option>Idle</option><option>Movement</option><option selected>Action</option><option>Action2</option><option>Action3</option><option>Action4</option></select></label></div>
+      <fieldset><legend>Avatar placement (studs / degrees)</legend><div class="row"><label>X<input id="actor-x" type="number" step="0.1"></label><label>Y<input id="actor-y" type="number" step="0.1"></label><label>Z<input id="actor-z" type="number" step="0.1"></label><label>Heading<input id="actor-heading" type="number" step="1"></label></div></fieldset>
+      <div class="row"><input id="name" value="Wave" aria-label="Animation name"><button id="save">Save</button><button id="import">Import</button><input id="file" type="file" accept="application/json" hidden></div>
+      <fieldset id="animation-vfx"></fieldset>
+      <p class="note">Each body part has its own track. Select a diamond to edit its easing, time or comment. Adjust a pose, then add/update its key.</p><div id="joint-list" class="joint-list"></div>
+      <fieldset><legend>Selected joint</legend><strong id="selected-joint">RightUpperArm</strong><label>Pitch <input id="pitch" type="range" min="-180" max="180" value="0"><output id="pitch-value">0°</output></label><label>Yaw <input id="yaw" type="range" min="-180" max="180" value="0"><output id="yaw-value">0°</output></label><label>Roll <input id="roll" type="range" min="-180" max="180" value="-52"><output id="roll-value">-52°</output></label><button id="add-keyframe">Add/update joint keyframe</button><button id="remove-keyframe">Remove keyframe</button></fieldset>
+      <div class="row"><label>Joint X<input id="pose-x" type="number" step="0.1" value="0"></label><label>Y<input id="pose-y" type="number" step="0.1" value="0"></label><label>Z<input id="pose-z" type="number" step="0.1" value="0"></label></div>
+      <fieldset><legend>Selected keyframe</legend><div class="row"><label>Time (s)<input id="key-time" type="number" min="0" step="0.033333"></label><button id="move-key">Move key</button></div><div class="row"><label>Easing<select id="easing-style"><option>Linear</option><option>Cubic</option><option>Sine</option><option>Back</option></select></label><label>Direction<select id="easing-direction"><option>In</option><option>Out</option><option>InOut</option></select></label></div><label class="comment-label">Comment<textarea id="key-comment" maxlength="2000" rows="3" placeholder="Timing, acting or camera note"></textarea></label><button id="update-key">Apply easing / comment</button></fieldset>
+      <fieldset><legend>Camera track</legend><div class="row"><label>Navigation<select id="camera-mode"><option value="orbit">Orbit</option><option value="free">Free fly</option></select></label><label>FOV<input id="fov" type="range" min="10" max="120" value="60"><output id="fov-value">60°</output></label></div><label><input id="camera-preview" type="checkbox"> Preview camera track</label><button id="capture-camera">Key current camera view</button><small>Navigate to the shoulder or any angle, then capture. Free fly: right-drag + WASD/QE. Capture saves position, orientation and FOV.</small></fieldset>
+      <label><input id="camera-cut" type="checkbox"> Hard cut to selected camera key (Apply easing / comment to save)</label>
+      <small>Shot frame: 16:9. Play always follows keyed cameras; Preview camera track also applies them while scrubbing.</small>
+    </div>
+  </aside>
+  <aside id="timeline" class="panel" aria-label="Timeline" tabindex="0"><div class="panel-title">Timeline · avatar / body-part / camera tracks</div><div class="panel-body">
+    <div class="row"><button id="timeline-play" aria-label="Play animation" aria-pressed="false">Play</button><input id="playhead" aria-label="Playhead" type="range" min="0" max="1.6" step="0.033333" value="0"><label class="timeline-duration">Duration (s)<input id="timeline-duration" aria-label="Animation duration in seconds" type="number" min="0.1" max="600" step="any" value="1.6"></label></div>
+    <div class="timeline-tools"><label for="timeline-zoom">Zoom</label><input id="timeline-zoom" type="range" min="0" max="100" step="5" value="0"><output id="timeline-zoom-value" for="timeline-zoom">Fit</output><span id="timeline-help" class="note">← / → step · focus a key to move it · Ctrl + wheel to zoom</span></div>
+    <div id="timeline-scroll"><div id="keyframes" class="keyframes" role="group" aria-label="Animation tracks" aria-describedby="timeline-help" tabindex="0"></div></div>
+  </div></aside>
+  <script type="module" src="./animation.js"></script>
+</body>
+</html>

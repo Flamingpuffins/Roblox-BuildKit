@@ -5,6 +5,10 @@ description: Operate or troubleshoot BuildKit MCP and its Roblox Studio bridge, 
 
 # BuildKit Studio MCP
 
+Use the [verification contract](../buildkit-mirror/references/verification.md) for
+spatial, appearance, and runtime claims. If the companion is not installed, call
+`rbx_guidance` with `{"path":"skills/buildkit-mirror/references/verification.md"}`.
+
 ## Discover before acting
 
 Search `rbx_list_tools` and enable exact results with `rbx_enable_tools`. Read the
@@ -14,10 +18,22 @@ place-name filter is not another MCP server's Studio ID. When multiple places
 match, resolve ambiguity before mutation. Never bootstrap a second bridge merely
 because a specialist tool is initially hidden.
 
+`rbx_list_tools({query:"rbx_stage_commit",schemas:true})` returns authoritative
+JSON inputs even when a tool is disabled. Server enablement does not establish
+that the client refreshed `tools/list`. Use the always-available `rbx_stage_invoke`
+for a listed Stage operation when that refresh is unavailable; it uses the same
+schemas, shared owner and commit guards, including native target identity.
+
 ## Match the surface to the task
 
 - Stage is a construction preview; Mirror reflects Studio. `rbx_stage_render`
   does not modify Studio, and a Stage edit is not a committed place edit.
+- For existing-place layout, pair `rbx_map` data with `rbx_mirror_render` images.
+  `rbx_scene_dump` refreshes the browser snapshot but does not return an image.
+  Follow the verification contract for scope, coverage, and freshness. Read the
+  installed `buildkit-mirror` skill for camera controls, or request
+  `skills/buildkit-mirror/SKILL.md` through `rbx_guidance`. Choose native checks
+  from the requested outcome and task authorization already established.
 - Use `rbx_map` for bounded inspection and `rbx_apply` for scoped existing-object
   changes. Check coverage/truncation before treating returned parts as exhaustive.
 - UI Workbench uses `rbx_ui`, separate from Stage state. Read current revisions
@@ -33,10 +49,35 @@ the authorized scope. Keep checkpoints for risky edits, but do not treat undo as
 permission or assume every batch is atomic. Read back the hierarchy/properties
 after mutation; screenshots alone cannot prove scripts, authority, or collision.
 
+## Other Workbench surfaces
+
+The tool catalog includes page-to-tool guidance. Use it to find the supported model
+entry point, not browser globals or an invented generic command relay:
+
+| Page | Model entry point | State boundary |
+|---|---|---|
+| Avatar | `rbx_avatar_library`, `rbx_avatar_insert` | Saved outfits; insertion is separate |
+| Director | `rbx_director` | Explicit scenes/saved shots; unsaved page draft stays local |
+| VFX | `rbx_vfx` | Shared saved presets; export and insert are distinct |
+| Animation | `rbx_animation` | Saved document; reload must not discard unsaved edits |
+| Connections / Positioning | `rbx_ui` | One shared revision-guarded HUD document |
+| React | `rbx_react_preview` | Shared workspace selection or generated HUD story |
+| Analytics | `rbx_telemetry` | Local test-session samples, not production analytics |
+
+Script search/edit preview/apply and system inspection operate the selected place's
+editor source. Data/purchase scaffolds generate source for review; they do not wire
+or execute it. Static input QA does not inject input. `rbx_playtest` uses a separately
+selected official Studio ID and already running session. Resolve that target rather
+than reusing the BuildKit place-name filter.
+
 ## Troubleshooting and evidence
 
 On stale/disconnected results, inspect connection and process ownership before
 repeating writes. A timeout does not prove that a mutation failed: read back first.
+`rbx_status` distinguishes the local MCP process from bridge/viewer owners and
+reports build commit/time and loaded plugin revisions. Unknown metadata or a
+`matchesBridgeBuild:false` result identifies a component needing investigation;
+the current source HEAD alone does not establish which code a running process uses.
 Use `rbx_dev_reload` only for an authorized server-code refresh, not as a default
 repair for every tool error. Do not kill unrelated listeners or restart Studio
 without scope to do so.

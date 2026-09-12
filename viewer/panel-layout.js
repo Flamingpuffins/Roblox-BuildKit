@@ -21,6 +21,7 @@ export function setupPanelLayout({
   onViewportChange,
 } = {}) {
   const list = panels.filter((panel) => panel instanceof HTMLElement && panel.id);
+  if (menu) menu.classList.add("panel-layout-menu");
   const slotElements = [...document.querySelectorAll(".dock-slot[data-slot]")].filter((slot) => SLOTS.includes(slot.dataset.slot));
   const slotContainer = slotElements[0]?.closest(".dock-slots") || (() => {
     if (captureMode()) return null;
@@ -69,7 +70,8 @@ export function setupPanelLayout({
     const toolbarBottom = toolbar?.getBoundingClientRect().bottom || 0;
     const top = Math.ceil(toolbarBottom + 4), bottom = innerHeight - 8;
     const dropping = Boolean(slotContainer?.classList.contains("active")), gap = dropping ? 4 : 0;
-    const maxSide = innerWidth <= 700 ? Math.floor((innerWidth - gap * 2) * .42) : Math.floor((innerWidth - gap * 2) / 2);
+    const sideCount = Number(dockIsOpen("left") || dropping) + Number(dockIsOpen("right") || dropping);
+    const maxSide = Math.floor((innerWidth - Math.min(240, innerWidth * .4) - gap * 2) / Math.max(1, sideCount));
     const side = (name) => dockIsOpen(name) || dropping ? Math.min(Math.max(MIN.width, finite(sizes[name], 238)), Math.max(1, maxSide)) : 0;
     const left = side("left"), right = side("right");
     const x = left ? left + gap : 0, rightEdge = right ? innerWidth - right - gap : innerWidth;
@@ -137,7 +139,7 @@ export function setupPanelLayout({
   };
   const setOpen = (panel, open) => {
     panel.dataset.open = String(open); panel.hidden = !open;
-    const slot = docked.get(panel.id); if (slot) renderStack(slot);
+    const slot = docked.get(panel.id); if (slot) { if (open) activeTabs[slot] = panel.id; renderStack(slot); }
     renderMenu(); update(); save();
   };
   const applyDock = (panel, slot) => {

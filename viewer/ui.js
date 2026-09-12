@@ -1,4 +1,14 @@
+import { mountUiLibrary, createUiLibrary } from "./ui-library-panel.js";
+import { positioningLayers, positioningLayerDocument } from "./ui-positioning.js";
+import { EFFECT_KEYS, validateNodeEffects, validateEffectReferences } from "./ui-effects.js";
+import { applyVisualEffects } from "./ui-effects-renderer.js";
+import { createUiMotion } from "./ui-motion.js";
+import { createEffectsEditor } from "./ui-effects-editor.js";
+mountUiLibrary(document.getElementById("shared-ui-library"));
+const positioningStyles=document.createElement("link");positioningStyles.rel="stylesheet";positioningStyles.href="./ui-positioning.css";document.head.append(positioningStyles);
 import { setupPanelLayout } from "./panel-layout.js";
+import { applyWorkbenchNavigation } from "./workbench-nav.js";
+import { hexToRgb, hslToRgb, rgbToHex, rgbToHsl } from "./color-wheel.js";
 
 import { listElementActionLinks, removeElementAction, upsertElementAction } from "./ui-actions.js";
 
@@ -10,6 +20,7 @@ const ALIGN_TYPES = new Set(["label", "button", "input", "panel", "list", "grid"
 const SCALAR_TYPES = new Set(["string", "number", "boolean"]);
 const TOP_LEVEL_KEYS = new Set(["version", "id", "name", "theme", "root", "initialState", "interactions", "bindings", "images", "previewState", "connections", "positioning"]);
 const NODE_KEYS = new Set([
+  ...EFFECT_KEYS,
   "type", "id", "name", "text", "title", "variant", "size", "anchor", "position", "offset", "fill", "align",
   "padding", "gap", "value", "label", "showValue", "image", "placeholder", "cellSize", "bg", "color",
   "strokeColor", "gradient", "manualLayout", "cornerRadius", "strokeThickness", "transparency", "textSize", "font", "zindex", "visible", "shadow",
@@ -76,6 +87,12 @@ const ANCHORS = {
 };
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const POLL_MS = 1800;
+const uiMotion = createUiMotion({ resolveTheme, resolveImage: imageSource });
+const effectsEditor = createEffectsEditor({
+  host: document.getElementById("inspector-layout"),
+  onChange: () => touchInspectorEdit(), onError: message => message ? editorError(message) : clearEditorError(), motion: uiMotion,
+  openImages: () => { document.getElementById("positioning-library-button")?.click(); document.querySelector('[data-library-bucket="images"]')?.click(); document.getElementById("image-file")?.focus(); },
+});
 const CAPTURE_MODE = new URLSearchParams(window.location.search).get("capture") === "1";
 const CONNECTIONS_MODE = new URLSearchParams(window.location.search).get("mode") === "connections";
 
@@ -142,15 +159,15 @@ function camelCaseId(id) {
 
 const ui = Object.fromEntries([
   "document-editor", "document-errors", "document-dirty", "document-size", "state-editor", "state-errors", "state-dirty", "state-size",
-  "preview-empty", "preview-root", "preview-viewport", "preview-note", "connection-canvas", "renderer-pan-layer", "roblox-screen-mock", "positioning-empty", "positioning-empty-import", "connection-dot", "connection-label", "revision-label",
+  "preview-empty", "preview-root", "preview-viewport", "preview-note", "connection-canvas", "renderer-pan-layer", "roblox-screen-mock", "connection-dot", "connection-label", "revision-label",
   "status-indicator", "status-message", "status-detail", "apply-document-button", "apply-state-button", "new-ui-button", "starter-template-button", "refresh-button", "toolbar-undo", "toolbar-redo", "discard-button", "reset-button",
   "publish-button", "save-name", "include-preview-state", "save-button", "list-button", "library-select", "load-button", "export-button",
   "export-format", "react-export-results", "react-export-diagnostics", "react-export-files",
   "import-file", "image-file", "image-guidance", "image-list", "settings-card", "settings-status", "open-cloud-key", "creator-type",
-  "creator-id", "auto-upload-images", "save-settings-button", "settings-help", "preview-mode-edit", "preview-mode-try", "viewport-preset",
+  "creator-id", "auto-upload-images", "comfy-url", "hunyuan-url", "bridge-token", "bridge-token-status", "auto-qa", "save-settings-button", "settings-help", "preview-mode-edit", "preview-mode-try", "viewport-preset",
   "data-menu", "data-menu-button", "connections-view", "connection-wires", "interaction-wires", "interaction-port-layer", "interaction-editor", "interaction-form", "interaction-source", "interaction-target", "interaction-property", "interaction-operation", "interaction-value", "interaction-key", "interaction-save", "interaction-delete", "interaction-cancel", "interaction-errors", "connection-form", "connection-source",
   "connection-target", "connection-trigger", "connection-hide-starting", "connection-save-button", "connection-delete-button", "connection-clear-button", "connection-errors",
-  "positioning-view", "import-positioning-button", "positioning-status", "positioning-overlay-topbar", "positioning-overlay-chat", "positioning-overlay-player-list", "positioning-overlay-backpack", "positioning-overlay-hotbar", "positioning-overlay-touchpad",
+  "positioning-view", "positioning-status", "positioning-overlay-topbar", "positioning-overlay-chat", "positioning-overlay-player-list", "positioning-overlay-backpack", "positioning-overlay-hotbar", "positioning-overlay-touchpad",
   "explorer-tree", "explorer-selection", "add-node-type", "add-panel-button", "delete-node-button", "inspector-panel", "inspector-type", "inspector-align", "inspector-position",
   "inspector-size", "inspector-offset", "inspector-anchor", "inspector-visible", "inspector-color-wheel", "inspector-color-marker", "inspector-color-target", "inspector-color-value", "inspector-color-brightness", "inspector-color-lightness-value", "inspector-color-lightness-help",
   "inspector-gradient-mode", "inspector-gradient-stop", "inspector-gradient-rotation", "inspector-gradient-help", "inspector-gradient-warning", "inspector-gradient-remove-base", "inspector-text-size", "inspector-font", "inspector-stroke-thickness", "inspector-corner-radius", "inspector-transparency",
@@ -169,6 +186,10 @@ let stateDirty = false;
 let pollTimer = 0;
 let connected = false;
 let nodeElements = new Map();
+let positioningLayer = 1;
+let positioningInfo = { layers: [], nodeLayers: {}, diagnostics: [] };
+const positioningHiddenPanels = new Set();
+let positioningDocumentId=null;
 let renderedDocumentKey = "";
 let serverRuntime = null;
 let documentBaseRevision = null;
@@ -237,11 +258,9 @@ let connectionDraft = { fromPanelId: "", toPanelId: "", triggerNodeId: "", hideS
 let editingConnectionId = null;
 let connectionBaseRevision = null;
 let connectionLink = null;
-let libraryItems = [];
-let libraryCategories = [];
-let libraryBucket = "my";
-const LIBRARY_ALL_CATEGORY = "\u0000all";
-let libraryCategory = LIBRARY_ALL_CATEGORY;
+let connectionWiresFrame = 0;
+let interactionWiresFrame = 0;
+const sharedLibrary = createUiLibrary(document.getElementById("shared-ui-library"), { loadLibraryItem, renderReusableImages, previewHud: previewLibraryHud, addHud: addLibraryHud });
 let reusableImages = [];
 let panelLayoutController = null;
 let editorSelectionOutline = null;
@@ -355,6 +374,7 @@ function validateDocument(value) {
   function visitNode(node, path, parentId = null) {
     if (!isRecord(node)) fail(path, "must be an object");
     checkKeys(node, NODE_KEYS, path);
+    validateNodeEffects(node, path);
     const id = checkString(node.id, `${path}.id`).trim();
     if (!id) fail(`${path}.id`, "must not be empty");
     if (ids.has(id)) fail(`${path}.id`, `duplicate node id '${id}'`);
@@ -416,6 +436,7 @@ function validateDocument(value) {
   for (const ref of imageRefs) {
     if (ref.value.startsWith("image:") && !imageIds.has(ref.value.slice("image:".length))) fail(ref.path, `unknown portable image '${ref.value}'`);
   }
+  validateEffectReferences(value.root, value.initialState, imageIds);
 
   value.interactions.forEach((interaction, index) => {
     const path = `document.interactions[${index}]`;
@@ -464,7 +485,7 @@ function validateDocument(value) {
 
   if (value.positioning !== undefined) {
     if (!isRecord(value.positioning)) fail("document.positioning", "must be an object");
-    checkKeys(value.positioning, new Set(["panelIds"]), "document.positioning");
+    checkKeys(value.positioning, new Set(["panelIds", "imports"]), "document.positioning");
     if (!Array.isArray(value.positioning.panelIds)) fail("document.positioning.panelIds", "must be an array");
     if (value.positioning.panelIds.length > 512) fail("document.positioning.panelIds", "must contain at most 512 panels");
     const positioningIds = new Set();
@@ -475,6 +496,17 @@ function validateDocument(value) {
       positioningIds.add(id);
       if (nodeInfo.get(id)?.type !== "panel") fail(`document.positioning.panelIds[${index}]`, "must reference an existing panel node");
     });
+    if(value.positioning.imports!==undefined) {
+      if(!Array.isArray(value.positioning.imports)||value.positioning.imports.length>512)fail("document.positioning.imports","must be a bounded array");
+      const ids=new Set(),roots=new Set();
+      for(const item of value.positioning.imports) {
+        if(!isRecord(item))fail("document.positioning.imports","must contain objects");
+        checkKeys(item,new Set(["id","name","rootId"]),"positioning import");
+        checkString(item.id,"import id");checkString(item.name,"import name");checkString(item.rootId,"import rootId");
+        if(ids.has(item.id)||roots.has(item.rootId)||nodeInfo.get(item.rootId)?.type!=="panel")fail("positioning import","requires unique ids and existing panel roots");
+        ids.add(item.id);roots.add(item.rootId);
+      }
+    }
   }
 
   if (value.connections !== undefined) {
@@ -1007,6 +1039,7 @@ function buildNode(node, theme, documentValue, parentLayout = null) {
     const childLayout = node.manualLayout === true ? null : (layoutDirection === "grid" ? "grid" : layoutDirection);
     for (const child of node.children || []) element.append(buildNode(child, theme, documentValue, childLayout));
   }
+  applyVisualEffects(element, node, theme, reference => imageSource(reference, documentValue));
   return element;
 }
 
@@ -1042,7 +1075,8 @@ function applyBinding(binding, state) {
   const value = bindingValue(binding.key, state);
   if (value === undefined) return;
   if (binding.property === "visible") {
-    element.hidden = editorOverlayHidesNode(binding.nodeId) || (!editorShowsAllNodes() && (value === false || value === 0 || value === ""));
+    const hidden = editorOverlayHidesNode(binding.nodeId) || (!editorShowsAllNodes() && (value === false || value === 0 || value === ""));
+    if (!uiMotion.visible(binding.nodeId, !hidden)) element.hidden = hidden;
   } else if (binding.property === "value") {
     if (element instanceof HTMLInputElement) {
       if (document.activeElement !== element) element.value = String(value);
@@ -1057,7 +1091,9 @@ function applyBinding(binding, state) {
   } else if (element.classList.contains("ui-icon") || element.classList.contains("ui-icon-button")) {
     element.setAttribute("aria-label", String(value));
   } else {
+    const background = element.querySelector(":scope > .ui-visual-background");
     element.textContent = String(value);
+    if (background) element.prepend(background);
   }
 }
 
@@ -1097,67 +1133,44 @@ function renderImages(documentValue) {
   if (ui.imageGuidance) ui.imageGuidance.textContent = "Use a reference such as image:logo on an icon or root icon node, then apply the document before uploading or publishing.";
 }
 
-function positioningPanelIds(documentValue) {
-  return Array.isArray(documentValue?.positioning?.panelIds) ? documentValue.positioning.panelIds : [];
-}
-
-function panelSubsetDocument(documentValue, panelIds) {
-  if (!documentValue || !panelIds.length) return null;
-  const relations = documentRelations(documentValue);
-  const requestedIds = new Set(panelIds);
-  const selected = [...requestedIds]
-    .map((id) => relations.nodes.get(id))
-    .filter((node) => node?.type === "panel")
-    .filter((node) => ![...requestedIds].some((ancestorId) => ancestorId !== node.id && isDescendantOf(relations, node.id, ancestorId)));
-  if (!selected.length) return null;
-  const selectedIds = new Set(selected.map((node) => node.id));
-  const cloneBranch = (node) => {
-    const selectedHere = selectedIds.has(node.id);
-    const selectedBelow = selected.some((candidate) => candidate.id !== node.id && isDescendantOf(relations, candidate.id, node.id));
-    if (!selectedHere && !selectedBelow && node.id !== documentValue.root.id) return null;
-    const copy = cloneJson(node);
-    if (selectedHere) return copy;
-    copy.children = (node.children || []).map(cloneBranch).filter(Boolean);
-    return copy;
-  };
-  const root = cloneBranch(documentValue.root);
-  if (!root) return null;
-  const rendered = cloneJson(documentValue);
-  rendered.root = root;
-  return rendered;
-}
-
 function positioningRenderDocument(documentValue) {
-  return panelSubsetDocument(documentValue, positioningPanelIds(documentValue));
+  if(positioningDocumentId!==documentValue?.id) { positioningHiddenPanels.clear();positioningLayer=1;positioningDocumentId=documentValue?.id; }
+  positioningInfo = positioningLayers(documentValue);
+  positioningLayer = Math.max(1, Math.min(positioningLayer, positioningInfo.layers.length));
+  const select = document.getElementById("positioning-layer");
+  select.replaceChildren(...positioningInfo.layers.map(layer => { const option=document.createElement("option");option.value=String(layer.index);option.textContent=`Layer ${layer.index} · ${layer.panelIds.length} panels`;return option; }));
+  select.value=String(positioningLayer);
+  select.disabled=previewMode!=="edit" || !positioningInfo.layers.length;
+  document.getElementById("positioning-layer-previous").disabled=positioningLayer<=1;
+  document.getElementById("positioning-layer-next").disabled=positioningLayer>=positioningInfo.layers.length;
+  return positioningLayerDocument(documentValue, positioningLayer, positioningInfo);
+}
+
+function applyPositioningLayerVisibility(documentValue, layer) {
+  const panelIds = new Set(positioningInfo.layers.flatMap(item => item.panelIds));
+  for (const [id, element] of nodeElements) {
+    if (panelIds.has(id)) element.hidden = positioningHiddenPanels.has(id) && positioningInfo.nodeLayers[id] === layer;
+    if (positioningInfo.nodeLayers[id] !== layer) { element.hidden=false;delete element.dataset.nodeId;nodeElements.delete(id); }
+  }
+}
+
+function changePositioningLayer(value) {
+  if (guardInspectorEdit("switching positioning layers") || hasLocalEdits("Apply or discard local edits before switching layers")) return false;
+  if (inlineEdit && !cancelInlineEdit()) return false;
+  positioningLayer=Math.max(1,Math.min(Number(value)||1,positioningInfo.layers.length));
+  selectedNodeId=null;selectedNodeIds.clear();renderPreview();return true;
 }
 
 function tryStartingPanelIds(documentValue) {
-  const panels = graphPanels(documentValue);
-  if (!panels.length) return documentValue?.root?.type === "panel" ? [documentValue.root.id] : [];
-
-  const incoming = new Set((documentValue.connections || []).map((connection) => connection.toPanelId));
-  let roots = panels.filter((panel) => !incoming.has(panel.id));
-  if (!roots.length) {
-    // A cycle has no literal root. Prefer the authored visible member as the
-    // first screen, then fall back deterministically so Try never renders an
-    // empty canvas for a valid cyclic document.
-    const visible = panels.filter((panel) => nodeVisibilityState(documentValue, panel));
-    roots = visible.length ? visible : panels.slice(0, 1);
-  }
-  const relations = documentRelations(documentValue);
-  const rootIds = new Set(roots.map((panel) => panel.id));
-  return roots
-    .filter((panel) => !roots.some((ancestor) => ancestor.id !== panel.id && isDescendantOf(relations, panel.id, ancestor.id)))
-    .map((panel) => panel.id)
-    .filter((id) => rootIds.has(id));
+  return positioningLayers(documentValue).layers[0]?.panelIds ?? [];
 }
 
 function applyTryStartingPanelVisibility(documentValue) {
   if (!documentValue || CAPTURE_MODE || previewMode !== "try" || tryRuntimeStarted) return;
   const startingIds = new Set(tryStartingPanelIds(documentValue));
-  for (const panel of graphPanels(documentValue)) {
-    if (startingIds.has(panel.id)) continue;
-    const element = nodeElements.get(panel.id);
+  for (const id of positioningLayers(documentValue).layers.flatMap(layer => layer.panelIds)) {
+    if (startingIds.has(id)) continue;
+    const element = nodeElements.get(id);
     if (element) element.hidden = true;
   }
 }
@@ -1168,10 +1181,11 @@ function renderSourceDocument() {
 }
 
 function renderPreview() {
+  uiMotion.dispose();
   const sourceDocument = renderSourceDocument();
   const positioning = !CONNECTIONS_MODE && !CAPTURE_MODE;
   const positioningEditor = positioning && previewMode === "edit";
-  // Edit positioning keeps its explicitly imported subset. Try builds the
+  // Editing is a layer-only view; Try builds the
   // canonical tree but masks every non-root panel until a panel transition;
   // keeping those nodes mounted lets the runtime reveal the destination
   // without rebuilding the authored surface from a different document shape.
@@ -1187,7 +1201,7 @@ function renderPreview() {
     ui.previewRoot.hidden = true;
     ui.previewEmpty.hidden = positioning;
     if (ui.positioningEmpty) ui.positioningEmpty.hidden = !positioning;
-    if (ui.positioningStatus) ui.positioningStatus.textContent = positioningEditor ? "Load a UiDocument in Connections before importing starting panels." : "No document loaded.";
+    if (ui.positioningStatus) ui.positioningStatus.textContent = "Load or add a HUD from the UI library.";
     if (ui.connectionWires) ui.connectionWires.replaceChildren();
     if (ui.interactionWires) renderInteractionWires(null);
     renderImages(null);
@@ -1207,7 +1221,7 @@ function renderPreview() {
     ui.previewRoot.hidden = true;
     ui.previewEmpty.hidden = true;
     if (ui.positioningEmpty) ui.positioningEmpty.hidden = false;
-    if (ui.positioningStatus) ui.positioningStatus.textContent = "No starting panels imported.";
+    if (ui.positioningStatus) ui.positioningStatus.textContent = "No panels to position. Add a HUD from the UI library.";
     if (ui.connectionWires) ui.connectionWires.replaceChildren();
     if (ui.interactionWires) renderInteractionWires(null);
     renderImages(sourceDocument);
@@ -1224,16 +1238,29 @@ function renderPreview() {
   ui.previewRoot.replaceChildren();
   const theme = resolveTheme(documentValue.theme);
   applyThemeVariables(theme);
+  if (positioningEditor && positioningLayer > 1) {
+    const previous=positioningLayerDocument(sourceDocument,positioningLayer-1,positioningInfo);
+    if (previous) {
+      const ghost=document.createElement("div");ghost.className="positioning-ghost";ghost.dataset.layer=String(positioningLayer-1);ghost.inert=true;ghost.setAttribute("aria-hidden","true");
+      ghost.append(buildNode(previous.root,theme,previous));
+      for (const binding of runtimeFor(previous,sourceDocument).bindings) applyBinding(binding,state);
+      applyPositioningLayerVisibility(previous,positioningLayer-1);
+      ghost.querySelectorAll("[data-node-id]").forEach(element=>{element.dataset.ghostNodeId=element.dataset.nodeId;delete element.dataset.nodeId;});
+      ui.previewRoot.append(ghost);nodeElements=new Map();
+    }
+  }
   ui.previewRoot.append(buildNode(documentValue.root, theme, documentValue));
   const runtime = runtimeFor(documentValue, sourceDocument);
   for (const binding of runtime.bindings) applyBinding(binding, state);
+  if (positioningEditor) applyPositioningLayerVisibility(documentValue, positioningLayer);
   applyTryStartingPanelVisibility(sourceDocument);
+  uiMotion.mount(sourceDocument, nodeElements, state, previewMode === "try" && !CAPTURE_MODE);
   renderedDocumentKey = jsonKey(sourceDocument);
   renderImages(sourceDocument);
   renderExplorer(sourceDocument);
   renderConnections(sourceDocument);
   if (ui.positioningStatus) ui.positioningStatus.textContent = positioningEditor
-    ? `${positioningPanelIds(sourceDocument).length} starting panel${positioningPanelIds(sourceDocument).length === 1 ? "" : "s"} imported.`
+    ? `Layer ${positioningLayer} of ${positioningInfo.layers.length}. ${positioningLayer > 1 ? `Layer ${positioningLayer-1} is translucent.` : "Base HUD."} ${positioningInfo.diagnostics.join(" ")}`
     : positioning ? "Try starts at connection roots and follows the authored UI runtime." : previewMode === "try" && !tryRuntimeStarted
       ? "Try starts at panels with no incoming connection."
       : "Connections uses the full authored document.";
@@ -1261,12 +1288,13 @@ function acceptSnapshot(data, { source = "action", forceDocument = false, forceS
   const snapshot = snapshotOf(data);
   if (!snapshot) return false;
   const incomingRevision = Number(snapshot.revision);
-  if (Number.isInteger(incomingRevision) && source === "poll" && incomingRevision < serverRevision) return false;
+  if (Number.isInteger(incomingRevision) && incomingRevision < serverRevision) return false;
   const previousDocumentKey = jsonKey(serverDocument);
   const previousThemeKey = jsonKey(serverTheme);
   const previousStateKey = jsonKey(serverState);
   const previousRuntimeKey = jsonKey(serverRuntime);
   const incomingDocumentChanged = Object.prototype.hasOwnProperty.call(snapshot, "document") && jsonKey(snapshot.document) !== previousDocumentKey;
+  if (incomingDocumentChanged && !documentDirty && interactionDraft) closeInteractionEditor();
   if (incomingDocumentChanged && !documentDirty && (editingConnectionId || connectionLink || connectionDraft.fromPanelId || connectionDraft.toPanelId || connectionDraft.triggerNodeId)) {
     if (connectionLink) cancelConnectionLink();
     resetConnectionSelection();
@@ -1318,6 +1346,7 @@ function acceptSnapshot(data, { source = "action", forceDocument = false, forceS
   } else if (!stateDirty && stateChanged && activeDocument && activeDocumentKey === renderedDocumentKey) {
     for (const binding of runtimeFor(activeDocument).bindings) applyBinding(binding, serverState);
     applyTryStartingPanelVisibility(activeDocument);
+    uiMotion.updateState(serverState);
   }
   updateUi();
   return true;
@@ -1378,7 +1407,7 @@ async function performAction(action, payload, options = {}) {
       renderLibrary(data);
     } else if (action === "createCategory" || action === "setCategory") {
       if (Array.isArray(data.categories)) {
-        libraryCategories = data.categories.filter((category) => typeof category === "string");
+        sharedLibrary.setCategories(data.categories.filter((category) => typeof category === "string"));
         renderLibraryControls();
       }
       if (action === "createCategory") ui.newCategoryName.value = "";
@@ -1463,160 +1492,47 @@ function readStateDraft() {
   catch (error) { ui.stateErrors.textContent = error instanceof Error ? error.message : String(error); throw error; }
 }
 
-function normalizedLibraryItem(item) {
-  if (!isRecord(item) || typeof item.id !== "string") return null;
-  const bucket = item.bucket === "ai" || item.bucket === "recent" ? item.bucket : "my";
-  return {
-    id: item.id,
-    name: typeof item.name === "string" && item.name ? item.name : item.id,
-    bucket,
-    category: typeof item.category === "string" ? item.category : "",
-    ...(typeof item.updatedAt === "string" ? { updatedAt: item.updatedAt } : {}),
-  };
+function previewLibraryHud(item, button) { return loadLibraryItem(item, button, true); }
+
+async function addLibraryHud(item, button) {
+  if(guardInspectorEdit("adding a library HUD")||hasLocalEdits("Apply or discard edits before adding a HUD"))return;
+  try {
+    const result=await runAction("importLibrary",{id:item.id,bucket:item.bucket},{button,forceDocument:true,forceState:true,success:"HUD added to Positioning"});
+    if(result?.warnings?.length)setStatus(result.warnings.join(" "),"ok");
+  } catch { /* runAction reports the error, without replacing the current document. */ }
 }
 
-function libraryCategoryLabel(category) {
-  return category || "Uncategorized";
-}
-
-function libraryDomValue(item) {
-  return `${item.bucket}:${item.id}`;
-}
-
-function selectedLibraryItem() {
-  const value = ui.librarySelect?.value || "";
-  return libraryItems.find((item) => libraryDomValue(item) === value) || null;
-}
-
-function visibleLibraryItems() {
-  return libraryItems.filter((item) =>
-    (libraryBucket === "recent" ? item.bucket === "recent" : item.bucket === libraryBucket)
-    && (libraryCategory === LIBRARY_ALL_CATEGORY || item.category === libraryCategory));
-}
-
-async function loadLibraryItem(item, button = null) {
+async function loadLibraryItem(item, button = null, preview = false) {
   if (!item || guardInspectorEdit("loading a library document")) return;
   if (hasLocalEdits("Apply or discard local edits before loading a library document")) return;
   if (inlineEdit && !cancelInlineEdit()) return;
   try {
+    if (item.type === "react") {
+      await openLibraryReact({ action: "libraryLoad", id: item.id, bucket: item.bucket });
+      return;
+    }
     await runAction("load", { id: item.id, bucket: item.bucket }, {
       button,
       forceDocument: true,
       forceState: true,
       success: "Document loaded",
     });
+    if (preview) await openLibraryReact({ action: "select", source: "hud" });
   } catch { /* runAction already reports the failure */ }
 }
 
-function renderLibraryCategories(categories) {
-  if (!ui.libraryCategoryList) return;
-  ui.libraryCategoryList.replaceChildren();
-  const values = [LIBRARY_ALL_CATEGORY, "", ...categories];
-  for (const category of [...new Set(values)]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `library-category${libraryCategory === category ? " active" : ""}`;
-    button.dataset.category = category;
-    button.setAttribute("aria-pressed", String(libraryCategory === category));
-    button.textContent = category === LIBRARY_ALL_CATEGORY ? "All categories" : libraryCategoryLabel(category);
-    button.onclick = () => {
-      libraryCategory = category;
-      if (ui.libraryCategoryFilter) ui.libraryCategoryFilter.value = category;
-      renderLibraryControls();
-    };
-    ui.libraryCategoryList.append(button);
-  }
+async function openLibraryReact(args) {
+  try {
+    const response = await fetch("/react/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
+    const result = await response.json();
+    if (!response.ok || result.ok === false) throw Error(result.error || "Could not open React story; restart BuildKit if the server is outdated");
+    window.top.location.assign("./react.html");
+  } catch (error) { setStatus(error.message, "error"); throw error; }
 }
 
-function renderLibraryControls() {
-  const categories = [...new Set(["", ...libraryCategories, ...libraryItems.map((item) => item.category)])].sort((left, right) => libraryCategoryLabel(left).localeCompare(libraryCategoryLabel(right)));
-  ui.libraryTabs?.querySelectorAll("button[data-library-bucket]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.libraryBucket === libraryBucket)));
-  renderLibraryCategories(categories);
-  const fill = (select, includeAll) => {
-    if (!select) return;
-    const current = select.value;
-    select.replaceChildren();
-    if (includeAll) {
-      const all = document.createElement("option");
-      all.value = LIBRARY_ALL_CATEGORY;
-      all.textContent = "All categories";
-      select.append(all);
-    }
-    for (const category of categories) {
-      const option = document.createElement("option");
-      option.value = category;
-      option.textContent = libraryCategoryLabel(category);
-      select.append(option);
-    }
-    if (includeAll) {
-      const selectedCategory = [...select.options].some((option) => option.value === libraryCategory)
-        ? libraryCategory
-        : LIBRARY_ALL_CATEGORY;
-      libraryCategory = selectedCategory;
-      select.value = selectedCategory;
-    } else if ([...select.options].some((option) => option.value === current)) select.value = current;
-    else if (select.options.length) select.value = "";
-  };
-  fill(ui.libraryCategoryFilter, true);
-  fill(ui.saveCategory, false);
-  const imageView = libraryBucket === "images";
-  const librarySidebar = ui.libraryCategoryList?.closest(".library-sidebar");
-  if (ui.libraryDocumentsView) ui.libraryDocumentsView.hidden = imageView;
-  if (ui.libraryImagesView) ui.libraryImagesView.hidden = !imageView;
-  if (librarySidebar) librarySidebar.hidden = imageView;
-  if (imageView) renderReusableImages();
-  const visible = visibleLibraryItems();
-  const selectedValue = ui.librarySelect?.value || "";
-  ui.librarySelect?.replaceChildren();
-  if (ui.librarySelect) {
-    for (const item of visible) {
-      const option = document.createElement("option");
-      option.value = libraryDomValue(item);
-      option.textContent = item.name;
-      ui.librarySelect.append(option);
-    }
-    if (!visible.length) {
-      const option = document.createElement("option");
-      option.value = "";
-      option.textContent = "No documents in this view";
-      ui.librarySelect.append(option);
-    } else if (visible.some((item) => libraryDomValue(item) === selectedValue)) {
-      ui.librarySelect.value = selectedValue;
-    } else {
-      ui.librarySelect.selectedIndex = 0;
-    }
-    ui.loadButton.disabled = !selectedLibraryItem();
-  }
-  ui.libraryItems.replaceChildren();
-  for (const item of visible) {
-    const row = document.createElement("div");
-    row.className = "library-item";
-    row.dataset.libraryId = item.id;
-    const name = document.createElement("strong");
-    name.textContent = item.name;
-    const meta = document.createElement("span");
-    meta.textContent = `${libraryCategoryLabel(item.category)} · ${item.bucket}${item.updatedAt ? ` · ${item.updatedAt}` : ""}`;
-    const select = document.createElement("button");
-    select.type = "button";
-    select.textContent = "Load";
-    select.onclick = () => void loadLibraryItem(item, select);
-    row.append(name, meta, select);
-    ui.libraryItems.append(row);
-  }
-  if (!visible.length) {
-    const empty = document.createElement("span");
-    empty.className = "muted-readout";
-    empty.textContent = "No documents in this view";
-    ui.libraryItems.append(empty);
-  }
-}
-
-function renderLibrary(data) {
-  const source = Array.isArray(data) ? data : data?.items ?? data?.entries;
-  libraryItems = Array.isArray(source) ? source.map(normalizedLibraryItem).filter(Boolean) : [];
-  if (Array.isArray(data?.categories)) libraryCategories = data.categories.filter((category) => typeof category === "string");
-  renderLibraryControls();
-}
+function selectedLibraryItem() { return sharedLibrary.selected(); }
+function renderLibraryControls() { sharedLibrary.renderControls(); }
+function renderLibrary(data) { sharedLibrary.render(data); }
 
 function normalizedReusableImage(item) {
   if (!isRecord(item) || typeof item.id !== "string" || !/^[a-f0-9]{64}$/i.test(item.id)) return null;
@@ -1871,8 +1787,12 @@ async function loadSettings() {
     if (settings.creatorType === "user" || settings.creatorType === "group") ui.creatorType.value = settings.creatorType;
     if (settings.creatorId !== undefined) ui.creatorId.value = String(settings.creatorId || "");
     ui.autoUploadImages.checked = settings.autoUploadImages === true;
+    if (settings.comfyUrl !== undefined) ui.comfyUrl.value = settings.comfyUrl || "";
+    if (settings.hunyuanUrl !== undefined) ui.hunyuanUrl.value = settings.hunyuanUrl || "";
+    ui.autoQa.checked = settings.autoQA !== false;
+    ui.bridgeTokenStatus.textContent = settings.bridgeTokenSet ? "set" : "not set";
     ui.settingsStatus.textContent = settings.openCloudKeySet ? "Key is set" : "No key set";
-    ui.settingsHelp.textContent = "Key is write-only";
+    ui.settingsHelp.textContent = "Keys are write-only";
   } catch (error) {
     ui.settingsStatus.textContent = "Unavailable";
     setStatus(`Settings unavailable: ${error instanceof Error ? error.message : String(error)}`, "error");
@@ -1882,8 +1802,13 @@ async function loadSettings() {
 async function performSaveSettings() {
   const creatorId = ui.creatorId.value.trim();
   if (!creatorId) return setStatus("Creator ID is required", "error");
-  const payload = { creatorType: ui.creatorType.value, creatorId, autoUploadImages: ui.autoUploadImages.checked };
+  const payload = {
+    creatorType: ui.creatorType.value, creatorId, autoUploadImages: ui.autoUploadImages.checked,
+    comfyUrl: ui.comfyUrl.value.trim(), hunyuanUrl: ui.hunyuanUrl.value.trim(), autoQA: ui.autoQa.checked,
+  };
   if (ui.openCloudKey.value) payload.openCloudKey = ui.openCloudKey.value;
+  const bridgeToken = ui.bridgeToken.value;
+  if (bridgeToken) payload.bridgeToken = bridgeToken;
   ui.saveSettingsButton.disabled = true;
   setStatus("Saving settings…");
   try {
@@ -1895,8 +1820,27 @@ async function performSaveSettings() {
     const settings = data.settings ?? data;
     if (settings.snapshot) acceptSnapshot(settings.snapshot, { source: "action" });
     ui.openCloudKey.value = "";
+    ui.bridgeToken.value = "";
     ui.settingsStatus.textContent = settings.openCloudKeySet ? "Key is set" : "Saved";
-    setStatus("Settings saved", "ok");
+    ui.bridgeTokenStatus.textContent = settings.bridgeTokenSet ? "set" : "not set";
+    // Push plugin-local keys to the connected Studio plugin (best-effort: it may be offline).
+    const pluginPushes = [];
+    if (bridgeToken) pluginPushes.push(["bridgeToken", bridgeToken]);
+    pluginPushes.push(["autoQA", ui.autoQa.checked]);
+    let pluginNote = "";
+    for (const [key, value] of pluginPushes) {
+      try {
+        await requestJson("./plugin/settings", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ key, value }),
+        });
+      } catch {
+        pluginNote = " (Studio plugin offline — reconnect Studio to apply)";
+        break;
+      }
+    }
+    setStatus(`Settings saved${pluginNote}`, pluginNote ? "error" : "ok");
   } catch (error) {
     setStatus(`Settings failed: ${error instanceof Error ? error.message : String(error)}`, "error");
   } finally {
@@ -1955,21 +1899,25 @@ function interactionFor(documentValue, nodeId, eventName) {
 async function interact(nodeId, eventName, value) {
   if (documentDirty || stateDirty) return setStatus("Apply the document and state before interacting", "error");
   const documentValue = serverDocument;
-  if (!interactionFor(documentValue, nodeId, eventName)) return;
+  if (!interactionFor(documentValue, nodeId, eventName)) {
+    if (eventName === "click") uiMotion.trigger("action", nodeId);
+    return;
+  }
   const transition = previewMode === "try" && eventName === "click"
     ? documentValue?.connections?.find((connection) => connection.triggerNodeId === nodeId) || null
     : null;
   const payload = { nodeId, event: eventName };
   if (eventName === "input") payload.value = value;
+  const previousTryStarted = tryRuntimeStarted;
+  if (transition) tryRuntimeStarted = true;
   try {
     await runAction("interact", payload, { success: "Interaction applied" });
+    if (eventName === "click") uiMotion.trigger("action", nodeId);
     if (transition && previewMode === "try") {
-      tryRuntimeStarted = true;
-      renderPreview();
       requestAnimationFrame(() => centerTryPanel(transition.toPanelId));
     }
   }
-  catch { /* runAction already reports the failure */ }
+  catch { tryRuntimeStarted = previousTryStarted; /* runAction already reports the failure */ }
 }
 
 function documentRelations(documentValue) {
@@ -1986,6 +1934,12 @@ function documentRelations(documentValue) {
 
 function isContainerNode(node) {
   return node && SCROLL_TYPES.has(node.type);
+}
+
+function isGeometryLocked(documentValue, nodeId) {
+  const { nodes, parents } = documentRelations(documentValue);
+  for (let id = nodeId; id; id = parents.get(id)) if (nodes.get(id)?.locked) return true;
+  return false;
 }
 
 function isDescendantOf(relations, nodeId, ancestorId) {
@@ -2123,56 +2077,6 @@ function inspectorGeometryChanged(documentValue, node, position, size) {
 function sameRgb(left, right) {
   return Array.isArray(left) && Array.isArray(right) && left.length === 3 && right.length === 3
     && left.every((value, index) => value === right[index]);
-}
-
-function rgbToHex(value) {
-  if (!Array.isArray(value) || value.length !== 3) return "#000000";
-  return `#${value.map((channel) => Math.max(0, Math.min(255, Math.round(Number(channel) || 0))).toString(16).padStart(2, "0")).join("").toUpperCase()}`;
-}
-
-function hexToRgb(value) {
-  const text = String(value ?? "").trim();
-  if (!text) return null;
-  const match = text.match(/^#?([0-9a-f]{6})$/i);
-  if (!match) throw new Error("color must be a six-digit hex value such as #AABBCC");
-  return [0, 1, 2].map((index) => Number.parseInt(match[1].slice(index * 2, index * 2 + 2), 16));
-}
-
-function rgbToHsl(value) {
-  const red = (Number(value?.[0]) || 0) / 255;
-  const green = (Number(value?.[1]) || 0) / 255;
-  const blue = (Number(value?.[2]) || 0) / 255;
-  const maximum = Math.max(red, green, blue);
-  const minimum = Math.min(red, green, blue);
-  const delta = maximum - minimum;
-  const lightness = (maximum + minimum) / 2;
-  let hue = 0;
-  let saturation = 0;
-  if (delta) {
-    if (maximum === red) hue = 60 * (((green - blue) / delta) % 6);
-    else if (maximum === green) hue = 60 * ((blue - red) / delta + 2);
-    else hue = 60 * ((red - green) / delta + 4);
-    saturation = delta / (1 - Math.abs(2 * lightness - 1));
-  }
-  if (hue < 0) hue += 360;
-  return { h: hue, s: saturation, l: lightness };
-}
-
-function hslToRgb({ h = 0, s = 0, l = 0 } = {}) {
-  const hue = ((Number(h) || 0) % 360 + 360) % 360;
-  const saturation = Math.max(0, Math.min(1, Number(s) || 0));
-  const lightness = Math.max(0, Math.min(1, Number(l) || 0));
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  const sector = hue / 60;
-  const second = chroma * (1 - Math.abs((sector % 2) - 1));
-  const match = lightness - chroma / 2;
-  const colors = sector < 1 ? [chroma, second, 0]
-    : sector < 2 ? [second, chroma, 0]
-      : sector < 3 ? [0, chroma, second]
-        : sector < 4 ? [0, second, chroma]
-          : sector < 5 ? [second, 0, chroma]
-            : [chroma, 0, second];
-  return colors.map((channel) => Math.round((channel + match) * 255));
 }
 
 function inspectorBaseNode(documentValue, nodeId) {
@@ -2579,7 +2483,7 @@ function updateRendererPopovers(documentValue) {
   const interactionOpen = Boolean(interactionDraft);
   const node = selectedNode(documentValue);
   const nodeElement = node ? nodeElements.get(node.id) : null;
-  const showInspector = editing && !interactionOpen && !editingConnectionId && !connectionLink && Boolean(node && nodeElement);
+  const showInspector = editing && !interactionOpen && !editingConnectionId && !connectionLink && Boolean(node && nodeElement && (CONNECTIONS_MODE || !nodeElement.closest("[hidden]")));
   if (ui.inspectorPanel) {
     ui.inspectorPanel.hidden = !showInspector;
     if (showInspector) {
@@ -2928,8 +2832,40 @@ function buildExplorerWireRow(documentValue, entry) {
   return row;
 }
 
+function renderPositioningExplorer(documentValue) {
+  const info=positioningLayers(documentValue), relations=documentRelations(documentValue);
+  const groups=documentValue.positioning?.imports?.length ? documentValue.positioning.imports : [{id:documentValue.id,name:documentValue.name,rootId:documentValue.root.id}];
+  ui.explorerTree.setAttribute("aria-label","Imported UIs and positioning layers");
+  ui.explorerTree.removeAttribute("role");
+  for (const group of groups) {
+    const section=document.createElement("details");section.open=true;section.className="positioning-ui-group";section.dataset.positioningUi=group.id;
+    const title=document.createElement("summary");title.textContent=group.name;section.append(title);
+    for (const layer of info.layers) {
+      const ids=layer.panelIds.filter(id=>id===group.rootId || isDescendantOf(relations,id,group.rootId));
+      if(!ids.length)continue;
+      const branch=document.createElement("div");branch.className="positioning-explorer-layer";branch.dataset.layer=String(layer.index);
+      branch.dataset.state=layer.index===positioningLayer?"current":layer.index===positioningLayer-1?"previous":"hidden";
+      const heading=document.createElement("button");heading.type="button";heading.textContent=`Layer ${layer.index} · ${branch.dataset.state === "previous" ? "translucent" : branch.dataset.state}`;
+      heading.onclick=()=>changePositioningLayer(layer.index);branch.append(heading);
+      for (const id of ids) {
+        const node=relations.nodes.get(id), hidden=positioningHiddenPanels.has(id);
+        const row=document.createElement("div");row.className="positioning-panel-row";row.dataset.visualHidden=String(hidden);
+        const select=document.createElement("button");select.type="button";select.textContent=nodeLabel(node);select.dataset.explorerNodeId=id;select.onclick=event=>selectExplorerNode(id,event);
+        const eye=document.createElement("button");eye.type="button";eye.dataset.positioningHide=id;eye.replaceChildren(explorerEyeIcon(!hidden));eye.setAttribute("aria-pressed",String(!hidden));
+        eye.setAttribute("aria-label",`${hidden?"Show":"Hide"} ${nodeLabel(node)} in editor only`);
+        eye.onclick=()=>{if(guardInspectorEdit("hiding a panel in the editor"))return;if(hidden)positioningHiddenPanels.delete(id);else positioningHiddenPanels.add(id);renderPreview();};
+        row.append(select,eye);branch.append(row);
+      }
+      section.append(branch);
+    }
+    ui.explorerTree.append(section);
+  }
+}
+
 function renderExplorer(documentValue) {
   if (!ui.explorerTree) return;
+  const layered=!CONNECTIONS_MODE&&!CAPTURE_MODE;
+  document.getElementById("positioning-explorer-mode-label").hidden=!layered;
   if (inlineEdit?.kind === "name") {
     renderInspector(documentValue);
     return;
@@ -2941,6 +2877,10 @@ function renderExplorer(documentValue) {
     renderInspector(null);
     return;
   }
+  if (layered && document.getElementById("positioning-explorer-mode").value === "layers") {
+    renderPositioningExplorer(documentValue);renderInspector(documentValue);return;
+  }
+  ui.explorerTree.setAttribute("role","tree");ui.explorerTree.setAttribute("aria-label","UI node hierarchy");
   if (pendingExplorerMove && pendingExplorerMove.documentKey !== jsonKey(documentValue)) clearPendingExplorerMove();
   const relations = documentRelations(documentValue);
   const hiddenRoot = artificialScreenRoot(documentValue);
@@ -3013,6 +2953,10 @@ function renderExplorer(documentValue) {
 function selectExplorerNode(nodeId, event = {}) {
   const documentValue = draftDocument ?? serverDocument;
   if (!documentValue || artificialScreenRoot(documentValue) && nodeId === documentValue.root.id) return;
+  if (!CONNECTIONS_MODE && !CAPTURE_MODE && previewMode === "edit") {
+    const layer=positioningInfo.nodeLayers[nodeId];
+    if (layer && layer!==positioningLayer && !changePositioningLayer(layer)) return;
+  }
   if (inspectorEdit && inspectorEdit.nodeId !== nodeId) {
     const request = { nodeId, event: { ctrlKey: Boolean(event.ctrlKey), metaKey: Boolean(event.metaKey), shiftKey: Boolean(event.shiftKey) } };
     inspectorSelectionRequest = request;
@@ -3067,6 +3011,7 @@ function renderInspector(documentValue) {
   toggleInspectorField(ui.inspectorCornerRadius, Boolean(node && capabilities.has("cornerRadius")), !node || !capabilities.has("cornerRadius"));
   toggleInspectorField(ui.inspectorTransparency, Boolean(node && capabilities.has("transparency")), !node || !capabilities.has("transparency"));
   const preservePending = inspectorEdit?.nodeId === node?.id;
+  effectsEditor.render(node, documentValue, preservePending);
   if (inspectorColorNodeId !== node?.id) resetInspectorAppearance(node?.id || null);
   else if (!preservePending) clearInspectorAppearanceDrafts();
   if (!node) {
@@ -3261,6 +3206,7 @@ function explorerMoveRoot(documentValue, nodeId) {
 
 function canExplorerMove(documentValue, nodeId, targetId) {
   if (!documentValue || !nodeId || !targetId) return false;
+  if (isGeometryLocked(documentValue, nodeId) || isGeometryLocked(documentValue, targetId)) return false;
   const relations = documentRelations(documentValue);
   const rootId = explorerMoveRoot(documentValue, nodeId);
   const target = relations.nodes.get(targetId);
@@ -3408,6 +3354,8 @@ function addNodeCameraPlacement(nextDocument, sourceDocument, parent, node) {
 }
 
 async function addPanel(type = ui.addNodeType?.value || "panel") {
+  const shape = type.startsWith("shape:") ? type.slice(6) : null;
+  if (shape) type = "panel";
   const allowedTypes = new Set(["panel", "button", "label", "icon"]);
   if (!allowedTypes.has(type)) type = "panel";
   const typeLabel = type[0].toUpperCase() + type.slice(1);
@@ -3445,6 +3393,9 @@ async function addPanel(type = ui.addNodeType?.value || "panel") {
     icon: { type: "icon", name: "Icon", size: "48,48" },
   };
   const node = { id: uniqueId(next, type), ...defaults[type] };
+  if (shape) {
+    Object.assign(node, { name: shape[0].toUpperCase() + shape.slice(1), size: "120,120", gradient: false, shadow: false, padding: 0, shape: { kind: shape, ...(shape === "polygon" ? { points: [[0, 0], [100, 0], [75, 100], [25, 100]] } : shape === "path" ? { path: "M 0 50 Q 50 0 100 50 Q 50 100 0 50 Z" } : {}) } });
+  }
   parent.children = [...(parent.children || []), node];
   try {
     const placement = addNodeCameraPlacement(next, documentValue, parent, node);
@@ -3496,9 +3447,11 @@ async function removeSelectedNode() {
   nextParent.children = nextParent.children.filter((child) => child.id !== removalRoot.id);
   if (next.positioning?.panelIds) {
     next.positioning.panelIds = next.positioning.panelIds.filter((panelId) => !removed.has(panelId));
+    if(next.positioning.imports)next.positioning.imports=next.positioning.imports.filter(item=>!removed.has(item.rootId));
   }
   // Anything authored against the removed nodes goes with them; one undo brings the whole set back.
   const drops = { interactions: 0, bindings: 0, connections: 0 };
+  for (const remaining of documentRelations(next).nodes.values()) if (remaining.animations) remaining.animations = remaining.animations.filter(clip => !clip.sourceId || !removed.has(clip.sourceId));
   next.interactions = next.interactions.filter((interaction) => {
     if (!removed.has(interaction.nodeId)) return true;
     drops.interactions++;
@@ -3543,10 +3496,13 @@ async function applyInspector({ autosave = false } = {}) {
   const next = cloneJson(documentValue);
   try {
     let target = documentRelations(next).nodes.get(node.id);
+    effectsEditor.apply(target);
     const capabilities = appearanceCapabilities(target);
     const position = parseEditorPosition(ui.inspectorPosition.value, "position");
     const offset = parseEditorPosition(ui.inspectorOffset.value, "offset");
     const size = parseEditorSize(ui.inspectorSize.value);
+    const authoredPlacement = placementUnitFor(documentValue, node.id)?.unit || node;
+    if (isGeometryLocked(next, node.id) && (position !== parseEditorPosition(authoredPlacement.position, "position") || offset !== parseEditorPosition(node.offset, "offset") || size !== parseEditorSize(authoredPlacement.size) || ui.inspectorAnchor.value !== (node.anchor || "center"))) throw new Error("Unlock this node or its locked parent before changing geometry");
     const align = ALIGN_TYPES.has(target.type) ? String(ui.inspectorAlign?.value || "").trim() : "";
     const zindex = parseOptionalInspectorNumber(ui.inspectorZindex, "layer", 0, 10000);
     const textSize = capabilities.has("textSize") ? parseOptionalInspectorNumber(ui.inspectorTextSize, "text size", 1, 200) : null;
@@ -3873,6 +3829,7 @@ function selectConnection(connectionId) {
 }
 
 function renderConnectionWires(documentValue) {
+  if (connectionWiresFrame) { cancelAnimationFrame(connectionWiresFrame); connectionWiresFrame = 0; }
   if (!ui.connectionWires || !ui.connectionCanvas) return;
   if (!CONNECTIONS_MODE || CAPTURE_MODE || previewMode !== "edit" || !documentValue) {
     ui.connectionWires.replaceChildren();
@@ -3996,8 +3953,9 @@ function renderConnectionWires(documentValue) {
       addHandle(panel, rect, "source");
       addHandle(panel, rect, "target");
     }
+    connectionWiresFrame = 0;
   };
-  requestAnimationFrame(draw);
+  connectionWiresFrame = requestAnimationFrame(draw);
 }
 
 function renderConnections(documentValue) {
@@ -4346,6 +4304,7 @@ function interactionPath(from, to, laneOffset = 0) {
 }
 
 function renderInteractionWires(documentValue) {
+  if (interactionWiresFrame) { cancelAnimationFrame(interactionWiresFrame); interactionWiresFrame = 0; }
   if (!ui.interactionWires || !ui.interactionPortLayer || !ui.connectionCanvas) return;
   const editing = previewMode === "edit" && !CAPTURE_MODE;
   if (!editing || !documentValue) {
@@ -4511,8 +4470,9 @@ function renderInteractionWires(documentValue) {
       const lane = (index - (count - 1) / 2) * 18;
       addWire(interactionPath(from, to, lane), { ...record, label: `${record.sourceId} ${record.event} → ${record.targetId}.${record.property}` });
     }
+    interactionWiresFrame = 0;
   };
-  requestAnimationFrame(draw);
+  interactionWiresFrame = requestAnimationFrame(draw);
 }
 
 function clearConnectionSelection() {
@@ -4642,7 +4602,13 @@ function applyPositioningSurface(documentValue) {
   ];
   for (const [name, control] of overlays) {
     const overlay = document.querySelector(`[data-mock-overlay="${name}"]`);
-    if (overlay) overlay.hidden = control ? !control.checked : false;
+    const mobileOnly = name === "touchpad" && device !== "mobile";
+    if (control && name === "touchpad") {
+      control.disabled = mobileOnly;
+      control.closest("label")?.toggleAttribute("hidden", mobileOnly);
+      if (mobileOnly) control.checked = false;
+    }
+    if (overlay) overlay.hidden = mobileOnly || (control ? !control.checked : false);
   }
   const jump = document.querySelector('[data-mock-overlay="jump"]');
   if (jump) jump.hidden = positioning && device !== "mobile";
@@ -4836,6 +4802,7 @@ function startNodeDrag(event, explicitElement = null, resizeEdge = "") {
   const nodeId = element.dataset.nodeId;
   const node = documentRelations(documentValue).nodes.get(nodeId);
   const nodeElement = nodeElements.get(nodeId) || element;
+  if (isGeometryLocked(documentValue, nodeId)) { selectExplorerNode(nodeId, event); return editorError("Unlock this node or its locked parent in Transform & compositing before moving or resizing it"); }
   if (!node || nodeId === documentValue.root.id && artificialScreenRoot(documentValue)) return selectExplorerNode(nodeId, event);
   const placement = placementUnitFor(documentValue, nodeId);
   const manualPlacement = Boolean(placement && (manualPlacementContainer(documentValue, placement.container) || placement.wrapper));
@@ -5169,44 +5136,26 @@ function handleKeyboardPan(event) {
   applyPreviewPan();
 }
 
-// The toolbar menus are plain <details>, so without this two of them can sit open at once. This page
-// keeps its own copy rather than importing workbench-nav.js: ui.js is served standalone in the
-// browser tests, and every extra module would have to be served with it.
-function wireExclusiveToolbarMenus() {
-  const menus = [...document.querySelectorAll("details.toolbar-menu")];
-  for (const menu of menus) {
-    if (menu.dataset.exclusiveMenu === "true") continue;
-    menu.dataset.exclusiveMenu = "true";
-    menu.addEventListener("toggle", () => {
-      if (!menu.open) return;
-      for (const other of menus) if (other !== menu) other.open = false;
-    });
-  }
-  // Passive: this only closes menus and must never interfere with a click on the renderer.
-  document.addEventListener("pointerdown", (event) => {
-    for (const menu of menus) if (menu.open && !menu.contains(event.target)) menu.open = false;
-  }, { passive: true });
+function applyUiNavigation() {
+  applyWorkbenchNavigation(document, { page: CONNECTIONS_MODE ? "connections" : "positioning" });
 }
 
-function applyUiNavigation() {
-  wireExclusiveToolbarMenus(); // Builder, HUD and Panels open one at a time
-  const stage = document.getElementById("mode-stage");
-  const mirror = document.getElementById("mode-mirror");
-  const positioning = document.getElementById("mode-ui");
-  const connections = document.getElementById("mode-connections");
-  if (stage) stage.href = "./stage.html";
-  if (mirror) mirror.href = "./stage.html?mirror=1";
-  if (positioning) positioning.href = "./ui.html";
-  if (connections) connections.href = "./ui.html?mode=connections";
-  if (positioning) {
-    positioning.classList.toggle("active", !CONNECTIONS_MODE);
-    if (!CONNECTIONS_MODE) positioning.setAttribute("aria-current", "page");
-  }
-  if (connections) {
-    connections.classList.toggle("active", CONNECTIONS_MODE);
-    if (CONNECTIONS_MODE) connections.setAttribute("aria-current", "page");
-  }
-}
+document.getElementById("input-qa-button")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const output = document.getElementById("input-qa-report");
+  button.disabled = true;
+  try {
+    const target = VIEWPORT_PRESETS[viewportPreset] || VIEWPORT_PRESETS.pc;
+    const { report } = await requestJson("./ui/input-qa", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ document: readDocumentDraft(), target }),
+    });
+    output.textContent = [`${report.ok ? "No blocking findings" : "Needs attention"} — ${report.controls} controls at ${target.width}×${target.height}`,
+      ...report.issues.map(item => `${item.severity}: ${item.path}: ${item.message}`),
+      ...report.skipped.map(item => `Not checked: ${item}`)].join("\n");
+  } catch (error) { output.textContent = error instanceof Error ? error.message : String(error); }
+  finally { button.disabled = false; }
+});
 
 function switchPreviewMode(nextMode) {
   if (previewMode === nextMode) return;
@@ -5239,20 +5188,17 @@ function bindControls() {
     applyPositioningSurface(renderSourceDocument());
     applyViewportPreset();
   });
-  const importPositioning = async (button) => {
-    if (guardInspectorEdit("importing positioning panels")) return;
-    if (!serverDocument) return setStatus("Apply a UiDocument before importing positioning panels", "error");
-    try {
-      await runAction("importPositioning", {}, {
-        button,
-        expectedRevision: documentBaseRevision ?? serverRevision,
-        forceDocument: true,
-        success: "Starting panels imported",
-      });
-    } catch { /* runAction already reports the failure */ }
-  };
-  ui.importPositioningButton?.addEventListener("click", () => void importPositioning(ui.importPositioningButton));
-  ui.positioningEmptyImport?.addEventListener("click", () => void importPositioning(ui.positioningEmptyImport));
+  document.getElementById("positioning-layer").addEventListener("change", event => { if (!changePositioningLayer(event.target.value)) event.target.value=String(positioningLayer); });
+  document.getElementById("positioning-layer-previous").addEventListener("click",()=>changePositioningLayer(positioningLayer-1));
+  document.getElementById("positioning-layer-next").addEventListener("click",()=>changePositioningLayer(positioningLayer+1));
+  document.getElementById("positioning-explorer-mode").addEventListener("change",()=>renderExplorer(renderSourceDocument()));
+  document.getElementById("positioning-library-button").addEventListener("click",()=>{
+    const panel=document.querySelector('.workbench-panel[data-panel="library"]');
+    const toggle=panelMenu?.querySelector(`input[data-panel="${panel.id}"]`);
+    if(toggle&&!toggle.checked)toggle.click();
+    const tab=[...document.querySelectorAll('.dock-tab')].find(button=>button.textContent===panel.getAttribute('aria-label'));
+    tab?.click();void refreshLibrary();
+  });
   for (const control of [ui.positioningOverlayTopbar, ui.positioningOverlayChat, ui.positioningOverlayPlayerList, ui.positioningOverlayBackpack, ui.positioningOverlayHotbar, ui.positioningOverlayTouchpad]) {
     control?.addEventListener("change", () => applyPositioningSurface(renderSourceDocument()));
   }
@@ -5410,14 +5356,6 @@ function bindControls() {
     if (connectionBaseRevision === null) connectionBaseRevision = documentBaseRevision ?? serverRevision;
     connectionDraft.hideStartingPanel = ui.connectionHideStarting.checked;
   });
-  ui.libraryTabs?.addEventListener("click", (event) => {
-    const target = event.target instanceof Element ? event.target.closest("button[data-library-bucket]") : null;
-    if (!target) return;
-    libraryBucket = ["ai", "recent", "images"].includes(target.dataset.libraryBucket) ? target.dataset.libraryBucket : "my";
-    for (const tab of ui.libraryTabs.querySelectorAll("button[data-library-bucket]")) tab.setAttribute("aria-selected", String(tab === target));
-    renderLibraryControls();
-  });
-  ui.libraryCategoryFilter?.addEventListener("change", () => { libraryCategory = ui.libraryCategoryFilter.value; renderLibraryControls(); });
   ui.createCategoryButton?.addEventListener("click", async () => {
     const name = ui.newCategoryName.value.trim();
     if (!name) return setStatus("Category name is required", "error");
@@ -5661,6 +5599,8 @@ function bindControls() {
   ui.newUiButton.addEventListener("click", () => void loadStarterTemplate(ui.newUiButton));
   ui.starterTemplateButton.addEventListener("click", () => void loadStarterTemplate(ui.starterTemplateButton));
   ui.refreshButton.addEventListener("click", () => void refreshState());
+  // Discard must not blur an inline editor into another save before the click.
+  ui.discardButton.addEventListener("pointerdown", (event) => event.preventDefault());
   ui.discardButton.addEventListener("click", discardLocalEdits);
   ui.resetButton.addEventListener("click", () => {
     if (guardInspectorEdit("resetting the preview")) return;
@@ -5707,8 +5647,8 @@ function bindControls() {
       const documentValue = data.document ?? serverDocument;
       validateDocument(documentValue);
       const base = String(documentValue.name || "ui-document").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "") || "ui-document";
-      downloadJson(`${base}.json`, documentValue);
-      setStatus("JSON bundle exported", "ok");
+      if (!data.saved) downloadJson(`${base}.json`, documentValue);
+      setStatus(data.saved ? `Saved in BuildKit: ${data.saved.directory}` : "JSON bundle exported", "ok");
     } catch (error) {
       setStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`, "error");
     } finally { ui.exportButton.disabled = false; }
@@ -5723,8 +5663,8 @@ function bindControls() {
       if (errorCount > 0) {
         setStatus(`React export blocked: ${errorCount} issue${errorCount === 1 ? "" : "s"} to resolve (see below)`, "error");
       } else {
-        for (const file of data.files || []) downloadText(file.name, file.source);
-        setStatus(`React Lua source exported (${(data.files || []).length} file${(data.files || []).length === 1 ? "" : "s"})`, "ok");
+        if (!data.saved) for (const file of data.files || []) downloadText(file.name, file.source);
+        setStatus(data.saved ? `Saved in BuildKit: ${data.saved.directory}` : `React Lua source exported (${(data.files || []).length} file${(data.files || []).length === 1 ? "" : "s"})`, "ok");
       }
     } catch (error) {
       setStatus(`React export failed: ${error instanceof Error ? error.message : String(error)}`, "error");
@@ -5836,6 +5776,7 @@ async function init() {
   try { await getState("initial"); }
   catch (error) { setConnection(false, "Offline"); setStatus(`Simulation unavailable: ${error instanceof Error ? error.message : String(error)}`, "error"); }
   await Promise.allSettled([loadSettings(), refreshLibrary(), refreshReusableImages()]);
+  window.addEventListener("focus", () => { void refreshLibrary(); void refreshReusableImages(); });
   updateUi();
   publishReady();
   pollTimer = window.setTimeout(poll, POLL_MS);
@@ -5881,7 +5822,7 @@ ui.settingsCard?.querySelector("summary")?.addEventListener("pointerdown", (even
 
 panelLayoutController = setupPanelLayout({
   panels: workbenchPanels,
-  toolbar: document.querySelector(".topbar"),
+  toolbar: document.querySelector("#toolbar"),
   menu: document.getElementById("panel-menu-list"),
   storageKey: PANEL_LAYOUT_KEY,
   defaultDock: CONNECTIONS_MODE

@@ -3,9 +3,60 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import puppeteer from "puppeteer";
 import os from "node:os";
 import path from "node:path";
-import { modulePath, readReactBundle, ReactWorkspace } from "../src/react-workspace.js";
+import { modulePath, readReactBundle, ReactWorkspace, hudReactBundle } from "../src/react-workspace.js";
+import type { UiDocument } from "../src/ui-workbench.js";
+import { UiLibraryStore } from "../src/ui-library.js";
+
+it("opens saved story links using current workspace source and restores preview controls", async () => {
+ const root=await mkdtemp(path.join(os.tmpdir(),'react-library-'));
+ const library=new UiLibraryStore(path.join(root,'library'));
+ const service=new ReactWorkspace('http://localhost:1/react.html',undefined,library);
+ try {
+  await mkdir(path.join(root,'StarterPlayerScripts'));
+  const file=path.join(root,'StarterPlayerScripts','Shop.story.luau');
+  await writeFile(file,'return {before=true}');
+  const selected=await service.action({action:'select',root,controls:{count:7}});
+  const saved=await service.action({action:'librarySave',name:'Linked shop',expectedRevision:selected.revision});
+  await writeFile(file,'return {after=true}');
+  await service.action({action:'select',controls:{count:0}});
+  const loaded=await service.action({action:'libraryLoad',id:saved.item.id});
+  expect(loaded.controls).toEqual({count:7});
+  expect(loaded.bundle.modules['StarterPlayerScripts/Shop.story']).toBe('return {after=true}');
+  expect((await service.action({action:'libraryList'})).items).toHaveLength(1);
+  await rm(file);
+  await expect(service.action({action:'libraryLoad',id:saved.item.id})).rejects.toThrow('existing .story');
+  expect((await library.list())).toHaveLength(1);
+ } finally { await service.close();await rm(root,{recursive:true,force:true}); }
+});
+
+it("previews the shared HUD as a revision-bound React story without requiring source files", async () => {
+ const document: UiDocument = { version: 1, id: "test-hud", name: "HUD", root: { id: "root", type: "panel", children: [{ id: "label", type: "label", text: "Before" }] }, initialState: {}, interactions: [], bindings: [], images: [] };
+ const current = { revision: 3, document };
+ const service = new ReactWorkspace("http://localhost:1/react.html", () => current);
+ try {
+  const state = await service.action({ action: "select", source: "hud" });
+  expect(state).toMatchObject({ source: "hud", hudRevision: 3 });
+  expect(state.bundle.stories).toEqual(["ReplicatedStorage/BuildKitHud/TestHud.story"]);
+  expect(Object.values(state.bundle.modules).join("\n")).toContain("Before");
+  expect(Object.values(state.bundle.modules).join("\n")).toContain("TestHudDemo");
+  document.root.children![0].text = "After"; current.revision++;
+  expect((await service.state()).revision).not.toBe(state.revision);
+  expect(Object.values((await service.state()).bundle!.modules).join("\n")).toContain("After");
+  await expect(service.action({ action: "select", source: "hud", expectedRevision: state.revision })).rejects.toThrow("revision changed");
+  await expect(service.action({ action: "select", source: "hud", root: "C:/unused" })).rejects.toThrow("does not take");
+  expect(() => hudReactBundle({ revision: 0, document: null })).toThrow("Build or load");
+ } finally { await service.close(); }
+});
 
 describe("React workspace", () => {
+  it("rejects queued and future work when closed", async () => {
+    const service = new ReactWorkspace("http://localhost:1/react.html");
+    const pending = service.action({ action: "state" });
+    const rejected = expect(pending).rejects.toThrow("closed");
+    await service.close();
+    await rejected;
+    await expect(service.action({ action: "render" })).rejects.toThrow("closed");
+  });
   it("maps service modules, init modules and story suffixes without executable entry scripts", () => {
     expect(modulePath("Synced/StarterPlayerScripts/UIKit/Stories/Codes.story.luau")).toBe("StarterPlayerScripts/UIKit/Stories/Codes.story");
     expect(modulePath("Synced/ReplicatedStorage/Packages/Thing/init.luau")).toBe("ReplicatedStorage/Packages/Thing");

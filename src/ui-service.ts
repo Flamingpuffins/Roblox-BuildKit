@@ -31,7 +31,11 @@ import {
 } from "./ui-images.js";
 import { exportReactLua, type ReactExportOptions } from "./ui-react-export.js";
 import { readUiExportSettings, updateUiExportSettings } from "./ui-export-settings.js";
+import { saveGeneratedFiles } from "./generated-files.js";
 import type { Bridge } from "./bridge.js";
+import { hudLayout } from "./ui-hud-layout.js";
+import { positioningLayers } from "../viewer/ui-positioning.js";
+import { importLibraryHud } from "./ui-library-import.js";
 
 const MAX_UI_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_UI_IMAGE_NAME = 160;
@@ -136,6 +140,10 @@ function publicSettings(value: unknown): Record<string, unknown> {
     creatorId: typeof settings.creatorId === "string" ? settings.creatorId : null,
     creatorType: settings.creatorType === "user" || settings.creatorType === "group" ? settings.creatorType : null,
     autoUploadImages: settings.autoUploadImages === true,
+    comfyUrl: typeof settings.comfyUrl === "string" ? settings.comfyUrl : null,
+    hunyuanUrl: typeof settings.hunyuanUrl === "string" ? settings.hunyuanUrl : null,
+    bridgeTokenSet: settings.bridgeTokenSet === true,
+    autoQA: settings.autoQA !== false,
   };
 }
 
@@ -151,6 +159,7 @@ function replaceImageRefs(node: any, images: Map<string, any>): any {
     out.image = `rbxassetid://${idNumber}`;
   }
   if (Array.isArray(out.children)) out.children = out.children.map((child: any) => replaceImageRefs(child, images));
+  if (out.texture?.kind === "image") out.texture = { ...out.texture, image: replaceImageRefs({ image: out.texture.image }, images).image };
   return out;
 }
 
@@ -222,8 +231,20 @@ class UiRenderer {
     for (const value of [width, height]) if (!Number.isInteger(value) || value < 256 || value > 1600) throw new Error("capture dimensions must be integers from 256 to 1600");
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0) throw new Error("render revision must be a non-negative integer");
     if (this.closed) throw new Error("UI renderer is closed");
-    this.browser ??= this.launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
-    this.page ??= (async () => (await this.browser!).newPage())();
+    if (!this.browser) {
+      const opening = this.launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+      this.browser = opening;
+      void opening.catch(() => { if (this.browser === opening) this.browser = undefined; });
+    }
+    if (!this.page) {
+      const opening = (async () => {
+        const browser = await this.browser!;
+        if (this.closed) throw new Error("UI renderer is closed");
+        return browser.newPage();
+      })();
+      this.page = opening;
+      void opening.catch(() => { if (this.page === opening) this.page = undefined; });
+    }
     const page = await this.page;
     if (this.closed) throw new Error("UI renderer is closed");
     await page.setViewport({ width, height, deviceScaleFactor: 1 });
@@ -248,6 +269,7 @@ class UiRenderer {
     if (image.length < 24 || image.toString("ascii", 1, 4) !== "PNG" || image.readUInt32BE(16) !== width || image.readUInt32BE(20) !== height) {
       throw new Error("UI capture did not return the requested dimensions");
     }
+    await saveGeneratedFiles("ui-captures", [{ name: "capture.png", source: image }]);
     return image;
   }
 
@@ -264,7 +286,7 @@ class UiRenderer {
 export class UiService {
   private readonly bridge: Bridge;
   private readonly workbench: Workbench;
-  private readonly library: UiLibraryStore;
+  readonly library: UiLibraryStore;
   private readonly renderer: UiRenderer;
   private mutationTail: Promise<void> = Promise.resolve();
   private closed = false;
@@ -370,9 +392,16 @@ export class UiService {
     };
     this.uploads.set(identity.key, identityRecord);
 
-    const result = existing?.status === "pending" && existing.operationPath
-      ? await pollUiImage(this.bridge, existing.operationPath)
-      : await uploadUiImage(this.bridge, image);
+    let result;
+    try {
+      result = existing?.status === "pending" && existing.operationPath
+        ? await pollUiImage(this.bridge, existing.operationPath)
+        : await uploadUiImage(this.bridge, image);
+    } catch (error) {
+      if (existing?.operationPath) this.uploads.set(identity.key, existing);
+      else this.uploads.delete(identity.key);
+      throw error;
+    }
     if (result.status === "ready") {
       if (!result.assetId) {
         const rejected: UploadRecord = { ...identityRecord, status: "rejected", result };
@@ -485,6 +514,7 @@ export class UiService {
     const visit = (node: UiDocument["root"]) => {
       if (!node || typeof node !== "object") return;
       if (typeof node.image === "string" && node.image.startsWith("image:")) references.add(node.image.slice("image:".length));
+      if (node.texture?.image?.startsWith("image:")) references.add(node.texture.image.slice(6));
       if (node.children) node.children.forEach(visit);
     };
     visit(initial.root);
@@ -585,9 +615,15 @@ export class UiService {
     const includeImageData = options.includeImageData === true;
     switch (action) {
       case "state":
-        return { snapshot: this.snapshot(includeImageData) };
       case "document":
-        return { revision: this.rawSnapshot().revision, document: this.snapshot(includeImageData).document };
+      case "positioningLayers":
+      case "hudLayout": {
+        const snapshot = this.snapshot(includeImageData);
+        const layout = hudLayout({ ignoreInset: snapshot.document?.root.ignoreInset, ...args });
+        const layers = positioningLayers(snapshot.document);
+        return action === "state" ? { snapshot, hudLayout: layout, positioningLayers: layers }
+          : { revision: snapshot.revision, ...(action === "document" ? { document: snapshot.document } : {}), hudLayout: layout, positioningLayers: layers };
+      }
       case "list": {
         const bucket = args.bucket === undefined ? undefined : validateUiLibraryBucket(args.bucket);
         const category = args.category === undefined ? undefined : validateUiLibraryCategory(args.category);
@@ -639,8 +675,11 @@ export class UiService {
           return { imageId: image.id, snapshot: this.snapshot(includeImageData) };
         });
       }
-      case "export":
-        return { document: await this.workbench.exportDocument(args.includePreviewState === true) };
+      case "export": {
+        const document = await this.workbench.exportDocument(args.includePreviewState === true);
+        const saved = await saveGeneratedFiles("ui", [{ name: "document.json", source: JSON.stringify(document, null, 2) }], this.workbench.directory);
+        return { document, saved };
+      }
       case "exportReact": {
         const current = this.rawSnapshot();
         if (!current.document) throw new Error("set a UI document before exporting React Lua source");
@@ -648,10 +687,13 @@ export class UiService {
         const reactOptions: ReactExportOptions = {
           placeholderImages: args.placeholderImages === true,
           includeMountExample: args.includeMountExample !== false,
+          includeStory: args.includeStory === true,
           ...(args.includePreviewState === true ? { previewState: current.state } : {}),
         };
         const result = exportReactLua(current.document, current.revision, reactOptions);
-        return { documentId: result.documentId, revision: result.revision, files: result.files, diagnostics: result.diagnostics };
+        const saved = result.files.length && !result.diagnostics.some(item => item.level === "error")
+          ? await saveGeneratedFiles("react", result.files, this.workbench.directory) : undefined;
+        return { documentId: result.documentId, revision: result.revision, files: result.files, diagnostics: result.diagnostics, saved };
       }
       case "exportSettings":
         return { settings: await readUiExportSettings(this.workbench.directory) };
@@ -663,7 +705,7 @@ export class UiService {
           const current = this.rawSnapshot();
           if (!current.document) throw new Error("set a UI document before importing positioning panels");
           const document = clone(current.document);
-          document.positioning = { panelIds: findPositioningPanelIds(document) };
+          document.positioning = { ...document.positioning, panelIds: findPositioningPanelIds(document) };
           this.workbench.setDocument(document, expectedRevision);
           return { snapshot: this.snapshot(includeImageData) };
         });
@@ -753,6 +795,17 @@ export class UiService {
             return { result: stripImageData(result), item: stored.item, snapshot: this.snapshot(includeImageData) };
           });
         }
+      case "importLibrary":
+        return this.queue(async () => {
+          const expectedRevision=this.checkRevision(args.expectedRevision), current=this.rawSnapshot();
+          const loaded=await this.library.load(args.id,args.bucket);
+          const imported=importLibraryHud(current.document,loaded.document);
+          await this.retainDocumentImages(current.document,imported.document);
+          let result=this.workbench.setDocument(imported.document,expectedRevision);
+          // Preserve the existing UI's preview values; the incoming UI starts at its defaults.
+          if(current.document)result=this.workbench.setState({ ...imported.document.initialState, ...current.state },result.revision);
+          return { item:loaded.item, warnings:imported.warnings, importedRootId:imported.importedRootId, snapshot:this.snapshot(includeImageData) };
+        });
       case "load":
         {
           const id = validateUiLibraryId(args.id);

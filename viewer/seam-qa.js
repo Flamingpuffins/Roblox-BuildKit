@@ -85,7 +85,7 @@ function flatten(ops) {
       const shape=(raw.shape??'box').toLowerCase(),center=add(args.center??ZERO,raw.pos??ZERO),axes=[[1,0,0],[0,1,0],[0,0,1]].map(v=>rotate(v,raw.rot));
       const half=raw.size.map(v=>v/2),extent=[0,1,2].map(i=>axes.reduce((s,v,j)=>s+Math.abs(v[i])*half[j],0));
       const p={ref:{opIndex,partIndex},raw,center,axes,half,min:sub(center,extent),max:add(center,extent),shape,kind:args.kind,locked:raw.locked||args.locked};
-      p.supported=!args.csg&&!raw.negate&&(!raw.op||raw.op==='union')&&['box','cylinder'].includes(shape);
+      p.supported=!args.csg&&!args.meshImport&&!args.meshPreview&&!raw.meshPreview&&!raw.meshId&&!raw.csgPartsJson&&!(Array.isArray(raw.assets)&&raw.assets.some(asset=>asset?.kind==='SpecialMesh'))&&!raw.negate&&(!raw.op||raw.op==='union')&&['box','cylinder'].includes(shape);
       p.faces=shape==='box'?boxFaces(p):[];
       if(!p.supported)unsupported.push({...p.ref,reason:args.csg?'CSG surface':'unsupported surface: '+shape});
       parts.push(p);
@@ -210,6 +210,74 @@ function makeIssue(a,b,data,connection) {
   }
   return issue;
 }
+// Separating-axis test: box bounds are broad phase only; all 15 OBB axes must
+// overlap before a box pair is called measured. Curved/mesh bounds remain hints.
+function boxPenetration(a,b,tolerance) {
+  const cross=(u,v)=>[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+  let depth=Infinity,normal;
+  for(const raw of [...a.axes,...b.axes,...a.axes.flatMap(u=>b.axes.map(v=>cross(u,v)))]) {
+    const length=len(raw);if(length<1e-8)continue;
+    const axis=mul(raw,1/length),delta=dot(sub(b.center,a.center),axis);
+    const radius=p=>p.axes.reduce((sum,v,i)=>sum+Math.abs(dot(v,axis))*p.half[i],0);
+    const overlap=radius(a)+radius(b)-Math.abs(delta);
+    if(overlap<=tolerance)return null;
+    if(overlap<depth){depth=overlap;normal=mul(axis,delta<0?-1:1);}
+  }
+  return {depth,normal};
+}
+function collisionReport(parts,unsupported,options={}) {
+  const maxPairs=options.maxPairs??250000,maxIssues=options.maxIssues??100,tolerance=options.tolerance??.02;
+  if(![maxPairs,maxIssues,tolerance].every(Number.isFinite)||maxPairs<1||maxIssues<1||tolerance<0)throw Error('Invalid collision scan limits');
+  const sorted=parts.filter(p=>p.raw.canCollide!==false&&p.raw.CanCollide!==false).sort((a,b)=>a.min[0]-b.min[0]);
+  const issues=[];let pairsChecked=0,budgetExceeded=false,filteredPairs=0,total=0,errors=0;
+  const ranked=(a,b)=>b.score-a.score||a.id.localeCompare(b.id);
+  // ponytail: bounded sweep-and-prune; use spatial subdivision if dense maps
+  // repeatedly exhaust the explicit pair budget.
+  outer:for(let i=0;i<sorted.length;i++)for(let j=i+1;j<sorted.length;j++) {
+    const a=sorted[i],b=sorted[j];if(b.min[0]>=a.max[0]-tolerance)break;
+    if(pairsChecked>=maxPairs){budgetExceeded=true;break outer;}pairsChecked++;
+    if([1,2].some(axis=>Math.min(a.max[axis],b.max[axis])-Math.max(a.min[axis],b.min[axis])<=tolerance))continue;
+    const ga=a.raw.collisionGroup??'Default',gb=b.raw.collisionGroup??'Default';
+    const collidable=options.collisionGroups?.[ga]?.[gb];
+    if(collidable===false){filteredPairs++;continue;}
+    const hit=boxPenetration(a,b,tolerance);if(!hit)continue;
+    const measured=a.supported&&b.supported&&a.shape==='box'&&b.shape==='box';
+    const rank=measured?(hit.depth>=Math.max(.25,Math.min(...a.raw.size,...b.raw.size)*.1)?3:2):1;
+    const severity=rank===3?'error':'warning',pointA=mul(add(a.center,b.center),.5),pointB=add(pointA,mul(hit.normal,hit.depth));
+    total++; if(severity==='error')errors++;
+    issues.push({id:`collision:${fingerprint(a,b)}`,type:'collision',classification:'overlap',severity,rank,score:rank*1_000_000+Math.min(hit.depth,999),confidence:measured?'measured':'approximate',penetration:hit.depth,a:a.ref,b:b.ref,pointA,pointB,
+      message:`${rank===3?'High':rank===2?'Medium':'Potential'} collision: ${a.raw.path??a.raw.name??a.ref.partIndex} ↔ ${b.raw.path??b.raw.name??b.ref.partIndex} · ${hit.depth.toFixed(3)} studs ${measured?'box penetration':'bounds overlap'}`,
+      hint:collidable===true?'Collision groups permit contact; geometry overlap is not a runtime physics test':'Collision-group relationship not captured; geometry overlap only'});
+    if(issues.length>=maxIssues*2){issues.sort(ranked);issues.length=maxIssues;}
+  }
+  issues.sort(ranked);
+  const partial=budgetExceeded||unsupported.length>0||options.truncated===true;
+  return {issues:issues.slice(0,maxIssues),counts:{total,shown:Math.min(total,maxIssues),errors,warnings:total-errors},
+    coverage:{status:partial?'partial':'complete',scope:'ranked box overlaps and approximate non-box bounds, collidable parts only',parts:parts.length,unsupportedParts:unsupported.length,pairsChecked,budgetExceeded,filteredPairs,resultsTruncated:total>maxIssues,unchecked:'Not a runtime physics test. Terrain, mesh/CSG collision hulls, constraints and NoCollisionConstraint are not certified.'}};
+}
+export function scanStageCollisions(ops,options={}) {
+  if(!Array.isArray(ops))throw Error('Expected Stage operations');
+  const {parts,unsupported}=flatten(ops);return collisionReport(parts,unsupported,options);
+}
+export function scanMirrorCollisions(dump,options={}) {
+  if(!Array.isArray(dump?.parts))throw Error('Expected Mirror parts');
+  const ops=dump.parts.map(raw=>({action:raw?.class==='Terrain'?'omitted':'build',args:{kind:'prop',parts:[{...raw,shape:raw?.shape==='Block'?'box':raw?.shape??'mesh',rot:ZERO}]}}));
+  const {parts,unsupported}=flatten(ops);
+  for(const p of parts) {
+    const raw=dump.parts[p.ref.opIndex],r=raw.rot??ZERO;
+    // Roblox ToOrientation is YXZ radians, unlike Stage's XYZ degrees.
+    if(!vec(r)){p.supported=false;unsupported.push(p.ref);continue;}
+    const [x,y,z]=r,cz=Math.cos(z),sz=Math.sin(z),cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y);
+    p.axes=[[1,0,0],[0,1,0],[0,0,1]].map(v=>{
+      const a=[v[0]*cz-v[1]*sz,v[0]*sz+v[1]*cz,v[2]],b=[a[0],a[1]*cx-a[2]*sx,a[1]*sx+a[2]*cx];return [b[0]*cy+b[2]*sy,b[1],-b[0]*sy+b[2]*cy];
+    });
+    const extent=[0,1,2].map(i=>p.axes.reduce((sum,v,j)=>sum+Math.abs(v[i])*p.half[j],0));p.min=sub(p.center,extent);p.max=add(p.center,extent);
+    p.ref.partIndex=-1;p.raw=raw;
+    if(['MeshPart','UnionOperation','PartOperation','Terrain'].includes(raw.class)){p.supported=false;unsupported.push(p.ref);}
+  }
+  return collisionReport(parts,unsupported,{...options,collisionGroups:dump.collisionGroups,truncated:dump.truncated===true||dump.coverage!=='complete'});
+}
+
 export function scanStageIssues(ops,options={}) {
   const tolerance=options.tolerance??.02,maxGap=options.maxGap??.6,maxIssues=options.maxIssues??100,maxPairs=options.maxPairs??250000,maxClassificationChecks=options.maxClassificationChecks??Math.max(1,Math.min(maxPairs,maxIssues*32));
   if(!Array.isArray(ops)||![tolerance,maxGap,maxIssues,maxPairs,maxClassificationChecks].every(Number.isFinite)||tolerance<0||maxGap<=tolerance||maxIssues<1||maxPairs<1||maxClassificationChecks<1)throw new Error('Invalid seam scan options');

@@ -19,6 +19,35 @@ export function parseMirrorMaxParts(value: unknown) {
   return value as number;
 }
 
+export function parseMirrorIntervalMs(value: unknown) {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) throw new Error("intervalMs must be a number from 100 to 60000");
+  return Math.min(60000, Math.max(100, Math.floor(n)));
+}
+
+// Website-owned live-sync controls (the Studio Settings panel is gone): forwards
+// enabled/interval to the plugin's live_sync command. maxParts keeps its old path,
+// which also refreshes the renderer snapshot.
+export async function configureMirrorSync(
+  bridge: MirrorBridge,
+  input: { enabled?: unknown; intervalMs?: unknown; maxParts?: unknown },
+  writeMirror: (dump: unknown, notify: boolean) => Promise<unknown>,
+) {
+  const payload: Record<string, unknown> = {};
+  if (input.enabled !== undefined) {
+    if (typeof input.enabled !== "boolean") throw new Error("enabled must be boolean");
+    payload.enabled = input.enabled;
+  }
+  if (input.intervalMs !== undefined) payload.intervalMs = parseMirrorIntervalMs(input.intervalMs);
+  let status: any = null;
+  if (Object.keys(payload).length) status = await bridge.sendCommand("live_sync", payload, 30_000);
+  if (input.maxParts !== undefined) {
+    return configureMirrorMaxParts(bridge, parseMirrorMaxParts(input.maxParts), writeMirror);
+  }
+  if (!status) status = await bridge.sendCommand("live_sync", { readOnly: true }, 30_000);
+  return mirrorOptions(status);
+}
+
 export function mirrorOptions(status: any): MirrorOptions {
   if (!status || typeof status !== "object" || !Number.isInteger(status.maxParts) || status.maxParts < 1 || status.maxParts > MAX_SYNC_PARTS || typeof status.enabled !== "boolean" || !Number.isInteger(status.intervalMs)) {
     throw new Error("connected Studio plugin is stale; restart Studio with the updated BuildKit plugin and retry");

@@ -2,6 +2,8 @@
 // unit-tested without importing the MCP server (which creates a Bridge at load).
 // Source of truth shared by rbx_build / rbx_batch and pinned by tests.
 import { z } from "zod";
+import { avatarPreviewSchema, validateAvatarPreviewSpec } from "./avatar-preview.js";
+import { validateMeshImportSpec } from "./mesh-import-spec.js";
 
 // RGB [r,g,b] as 0-255 bytes — the format the plugin's Color3.fromRGB expects and the
 // manifest documents. Enforced here so a caller can't silently drift past the documented
@@ -74,6 +76,7 @@ export const BUILD_SPEC = z
       "chair", "sofa", "armchair", "desk", "nightstand", "dresser", "wardrobe",
       "fridge", "stove", "toilet", "bathtub", "prop",
     ]),
+    avatar: avatarPreviewSchema.optional().describe("prop avatar preview marker; requires exactly one uniformly scaled proxy part."),
     parts: z
       .array(
         z
@@ -219,7 +222,24 @@ export const BUILD_SPEC = z
     ceiling: z.boolean().optional(),
     steps: z.number().optional().describe("stairs: number of steps."),
   })
-  .passthrough();
+  .passthrough()
+  .superRefine((value, ctx) => {
+    const spec = value as Record<string, unknown>;
+    if (spec.meshImport !== undefined) {
+      try {
+        validateMeshImportSpec(spec);
+      } catch (error) {
+        ctx.addIssue({ code: "custom", path: ["meshImport"], message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (spec.avatar !== undefined) {
+      try {
+        validateAvatarPreviewSpec(spec);
+      } catch (error) {
+        ctx.addIssue({ code: "custom", path: ["avatar"], message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  });
 
 const EDIT_OP = z.enum(["move", "rotate", "scale", "transform", "recolor", "material", "anchor", "rename", "delete", "clone"]);
 const EDIT_VEC3 = z.array(z.number().finite()).length(3);

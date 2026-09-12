@@ -42,7 +42,7 @@ export class StageHistory {
     }
     this.states.push(this.point(after, action));
     this.index += 1;
-    if (this.states.length > 50) {
+    while (this.states.length > 50) {
       this.states.shift();
       this.index -= 1;
     }

@@ -3,7 +3,7 @@ param(
   [string]$ProcName = "RobloxStudioBeta",
   [int]$VpW = 0,   # plugin-reported 3D viewport width  (logical px); 0 = whole window
   [int]$VpH = 0,   # plugin-reported 3D viewport height (logical px)
-  [string]$Place = ""  # active place filter (rbx_use_place): prefer the Studio window whose title matches
+  [string]$Place = ""  # active place filter (rbx_use_place): require a unique matching Studio window
 )
 $ErrorActionPreference = "Stop"
 
@@ -39,13 +39,13 @@ public class WinCap {
 # Find the Studio window by PID (Process.MainWindowHandle is often 0 for Studio).
 $procs = @(Get-Process -Name $ProcName -ErrorAction SilentlyContinue)
 if ($procs.Count -eq 0) { throw "Roblox Studio process '$ProcName' not found. Is Studio open?" }
-# With multiple Studios open, prefer the one whose window title contains the active
-# place filter (the bridge routes commands to that same Studio). Fall back to the first.
-$proc = $null
+# Do not silently capture another place when the requested Studio is unavailable.
+$captureCandidates = $procs
 if ($Place -ne "") {
-  $proc = $procs | Where-Object { $_.MainWindowTitle -like "*$Place*" } | Select-Object -First 1
+  $captureCandidates = @($procs | Where-Object { $_.MainWindowTitle.IndexOf($Place, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
 }
-if (-not $proc) { $proc = $procs | Select-Object -First 1 }
+if ($captureCandidates.Count -ne 1) { throw "Capture requires one matching Studio window; found $($captureCandidates.Count). Set the active place explicitly." }
+$proc = $captureCandidates[0]
 $script:spid = [uint32]$proc.Id
 $script:best = [IntPtr]::Zero
 $script:bestScore = -1
@@ -69,8 +69,8 @@ if ($h -eq [IntPtr]::Zero) { throw "no top-level window for Studio pid $($proc.I
 if ([WinCap]::IsIconic($h)) { [WinCap]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 350 } # SW_RESTORE
 # Best-effort bring to foreground (AttachThreadInput lifts the background-process block).
 $fg = [WinCap]::GetForegroundWindow()
-$fgThread = 0
-[WinCap]::GetWindowThreadProcessId($fg, [ref]([uint32]$fgThread)) | Out-Null
+$captureForegroundPid = [uint32]0
+$fgThread = [WinCap]::GetWindowThreadProcessId($fg, [ref]$captureForegroundPid)
 $myThread = [WinCap]::GetCurrentThreadId()
 $attached = $false
 if ($fg -ne $h) { $attached = [WinCap]::AttachThreadInput($myThread, [uint32]$fgThread, $true) }
@@ -78,6 +78,7 @@ if ($fg -ne $h) { $attached = [WinCap]::AttachThreadInput($myThread, [uint32]$fg
 [WinCap]::SetForegroundWindow($h) | Out-Null
 if ($attached) { [WinCap]::AttachThreadInput($myThread, [uint32]$fgThread, $false) | Out-Null }
 Start-Sleep -Milliseconds 350
+if ([WinCap]::GetForegroundWindow() -ne $h) { throw "Studio did not become the foreground window; capture cancelled" }
 
 # Client rect (excludes title bar + borders) in screen coordinates.
 $cr = New-Object WinCap+RECT
@@ -121,9 +122,15 @@ if ($VpW -gt 0 -and $VpH -gt 0) {
 
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap $capW, $capH
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($capX, $capY, 0, 0, $bmp.Size)
-$bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose()
-$bmp.Dispose()
+$g = $null
+try {
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  if ([WinCap]::GetForegroundWindow() -ne $h) { throw "Foreground changed; capture cancelled" }
+  $g.CopyFromScreen($capX, $capY, 0, 0, $bmp.Size)
+  if ([WinCap]::GetForegroundWindow() -ne $h) { throw "Foreground changed during capture; image discarded" }
+  $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
+} finally {
+  if ($g) { $g.Dispose() }
+  $bmp.Dispose()
+}
 Write-Output "OK ${capW}x${capH}"
