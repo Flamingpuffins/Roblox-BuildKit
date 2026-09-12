@@ -7,6 +7,9 @@
 -- BuildKit's entry Script wires the shared context before loading modules.
 local Modules = script.Modules
 require(Modules.Ctx).plugin = plugin
+-- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"88a1df8fe60eefd28e74705fd25503a875c0dbe9","gitDirty":true,"builtAt":"2026-09-12T04:43:38.550Z","revision":"20eb67d3290ddef986dcf7a53d3f335c59e4287a673a9940fc9418e8a412ac31"}
+require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"88a1df8fe60eefd28e74705fd25503a875c0dbe9\",\"gitDirty\":true,\"builtAt\":\"2026-09-12T04:43:38.550Z\",\"revision\":\"20eb67d3290ddef986dcf7a53d3f335c59e4287a673a9940fc9418e8a412ac31\"}")
+require(Modules.Ctx).sessionId = game:GetService("HttpService"):GenerateGUID(false)
 require(Modules.Core)
 require(Modules.Geometry)
 require(Modules.Detail)
@@ -41,6 +44,8 @@ require(Modules.Toolbar)
 -- than assumed. Required first, before any module that touches plugin settings.
 local Ctx = {}
 Ctx.plugin = nil
+Ctx.build = nil -- injected into the generated artifact, never read from an installed file
+Ctx.sessionId = nil -- identifies this loaded plugin instance, including same-name places
 return Ctx
 ]]></ProtectedString>
 				</Properties>
@@ -806,6 +811,17 @@ local function sceneDump(inst, cap, includePart, precise)
 		if precise then
 			entry.cframe = { p.CFrame:GetComponents() }
 			entry.exactSize = { p.Size.X, p.Size.Y, p.Size.Z }
+			-- Raw native Color3 channels; `color` above remains rounded 0..255
+			-- display serialization. Do not infer native quantization from it.
+			entry.colorNormalized = { p.Color.R, p.Color.G, p.Color.B }
+			entry.canQuery = p.CanQuery
+			entry.canCollide = p.CanCollide
+			entry.canTouch = p.CanTouch
+			entry.inWorkspace = p:IsDescendantOf(workspace)
+			-- DataModelMesh children (including SpecialMesh, BlockMesh and
+			-- CylinderMesh) can replace, scale or offset a Part's visible surface.
+			-- Texture asset lists do not describe their geometry eligibility.
+			entry.hasGeometryOverride = p:FindFirstChildWhichIsA("DataModelMesh") ~= nil
 		end
 		if p.Transparency > 0 then
 			entry.transparency = r1(p.Transparency)
@@ -1490,25 +1506,34 @@ end
 -- handlers.build clears this at the start of each build and merges it into the qa warnings.
 local FxParts = {}
 FxParts.buildWarnings = {}
+-- BEGIN PRIMITIVE NORMALIZATION V1 (also embedded in 60-prop-regen; parity tested)
+local function normalizePrimitiveSize(shape, size, scale)
+	local raw = size or { 1, 1, 1 }
+	local factor = scale or 1
+	local sz = { (tonumber(raw[1]) or 1) * factor, (tonumber(raw[2]) or 1) * factor, (tonumber(raw[3]) or 1) * factor }
+	local clamped = false
+	for i = 1, 3 do
+		if sz[i] <= 0.001 then sz[i] = 0.05 clamped = true end
+	end
+	local uniformized = shape == "ball" and math.max(sz[1], sz[2], sz[3]) - math.min(sz[1], sz[2], sz[3]) > 0.05
+	if uniformized then
+		local mean = (sz[1] + sz[2] + sz[3]) / 3
+		sz = { mean, mean, mean }
+	end
+	return sz, clamped, uniformized
+end
+-- END PRIMITIVE NORMALIZATION V1
 local function makePart(parent, ps, ox, oy, oz)
 	local shape = tostring(ps.shape or "box"):lower()
-	local sz = ps.size or { 1, 1, 1 }
 	local pos = ps.pos or { 0, 0, 0 }
-	-- D: primitive guards. A non-positive axis collapses the part -> clamp + warn. A non-uniform
-	-- BALL can't be an ellipsoid (Roblox renders the MIN axis as a sphere) -> make it uniform (mean)
-	-- so the result matches the intended bulk, and warn rather than silently shrink to a tiny sphere.
-	sz = { tonumber(sz[1]) or 1, tonumber(sz[2]) or 1, tonumber(sz[3]) or 1 }
+	-- Apply the same post-scale normalization as the standalone Scale-change script.
+	local sz, clamped, uniformized = normalizePrimitiveSize(shape, ps.size)
 	local nm = ps.name or shape
-	for i = 1, 3 do
-		if sz[i] <= 0.001 then
-			FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("'%s' had a non-positive size axis -> clamped to 0.05", nm)
-			sz[i] = 0.05
-		end
+	if clamped then
+		FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("'%s' had a size axis <= 0.001 -> clamped to 0.05", nm)
 	end
-	if shape == "ball" and math.max(sz[1], sz[2], sz[3]) - math.min(sz[1], sz[2], sz[3]) > 0.05 then
-		local mean = (sz[1] + sz[2] + sz[3]) / 3
-		FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("ball '%s' non-uniform [%.2f,%.2f,%.2f] -> Roblox renders a min-axis sphere; made uniform %.2f (use a cylinder/CSG for an elongated round shape)", nm, sz[1], sz[2], sz[3], mean)
-		sz = { mean, mean, mean }
+	if uniformized then
+		FxParts.buildWarnings[#FxParts.buildWarnings + 1] = string.format("ball '%s' non-uniform axes -> made uniform %.4f by BuildKit normalization v1 (use a cylinder/CSG for an elongated round shape)", nm, sz[1])
 	end
 	local p
 	if shape == "wedge" then
@@ -1572,6 +1597,23 @@ local Http = game:GetService("HttpService")
 local SHAPES = { box = Enum.PartType.Block, cylinder = Enum.PartType.Cylinder, ball = Enum.PartType.Ball }
 local function col(a, d) if type(a) == "table" and #a == 3 then return Color3.fromRGB(a[1], a[2], a[3]) end return d end
 local function matOf(n) if n then local ok, m = pcall(function() return Enum.Material[n] end) if ok and m then return m end end return Enum.Material.SmoothPlastic end
+-- BEGIN PRIMITIVE NORMALIZATION V1 (also embedded in 60-prop-regen; parity tested)
+local function normalizePrimitiveSize(shape, size, scale)
+	local raw = size or { 1, 1, 1 }
+	local factor = scale or 1
+	local sz = { (tonumber(raw[1]) or 1) * factor, (tonumber(raw[2]) or 1) * factor, (tonumber(raw[3]) or 1) * factor }
+	local clamped = false
+	for i = 1, 3 do
+		if sz[i] <= 0.001 then sz[i] = 0.05 clamped = true end
+	end
+	local uniformized = shape == "ball" and math.max(sz[1], sz[2], sz[3]) - math.min(sz[1], sz[2], sz[3]) > 0.05
+	if uniformized then
+		local mean = (sz[1] + sz[2] + sz[3]) / 3
+		sz = { mean, mean, mean }
+	end
+	return sz, clamped, uniformized
+end
+-- END PRIMITIVE NORMALIZATION V1
 local FXT = { fire = "rbxasset://textures/particles/fire_main.dds", smoke = "rbxasset://textures/particles/smoke_main.dds", sparkles = "rbxasset://textures/particles/sparkles_main.dds" }
 local function nseq(a, b, c) return NumberSequence.new({ NumberSequenceKeypoint.new(0, a), NumberSequenceKeypoint.new(0.5, b), NumberSequenceKeypoint.new(1, c) }) end
 local function fx(part, f)
@@ -1698,15 +1740,17 @@ local function build()
 	clearGenerated()
 	local firstPart
 	for _, ps in ipairs(parts) do
-		local sz, pos = ps.size or { 1, 1, 1 }, ps.pos or { 0, 0, 0 }
+		local shape = tostring(ps.shape or "box"):lower()
+		local sz = normalizePrimitiveSize(shape, ps.size, scale)
+		local pos = ps.pos or { 0, 0, 0 }
 		local p
-		if tostring(ps.shape):lower() == "wedge" then
+		if shape == "wedge" then
 			p = Instance.new("WedgePart")
 		else
-			p = Instance.new("Part"); p.Shape = SHAPES[tostring(ps.shape or "box"):lower()] or Enum.PartType.Block
+			p = Instance.new("Part"); p.Shape = SHAPES[shape] or Enum.PartType.Block
 		end
 		p.Anchored = true
-		p.Size = Vector3.new(sz[1] * scale, sz[2] * scale, sz[3] * scale)
+		p.Size = Vector3.new(sz[1], sz[2], sz[3])
 		local cf = CFrame.new(c.X + pos[1] * scale, c.Y + pos[2] * scale, c.Z + pos[3] * scale)
 		if ps.rot then cf = cf * CFrame.Angles(math.rad(ps.rot[1]), math.rad(ps.rot[2]), math.rad(ps.rot[3])) end
 		p.CFrame = cf
@@ -3638,7 +3682,9 @@ Parametric.regenBuildKit = function(model)
 	local preparedMesh = imported and MeshImport.prepare(spec) or nil
 	local col = model:GetAttribute("Color")
 	if typeof(col) == "Color3" then
-		spec.color = { math.floor(col.R * 255 + 0.5), math.floor(col.G * 255 + 0.5), math.floor(col.B * 255 + 0.5) }
+		-- Keep the native attribute precision through regeneration; integer display
+		-- serialization is for readback presentation, not rebuilding geometry.
+		spec.color = { col.R * 255, col.G * 255, col.B * 255 }
 	end
 	local currentPivot = model:GetPivot()
 	local pivotOffset = model:GetAttribute("BuildKitRegenPivotOffset")
@@ -5037,7 +5083,8 @@ end
 local handlers = {}
 
 function handlers.ping()
-	return { pong = true, place = game.Name }
+	local Ctx = require(script.Parent.Ctx)
+	return { pong = true, place = game.Name, sessionId = Ctx.sessionId, build = Ctx.build }
 end
 
 -- Snapshot the user's camera so captures can leave it exactly as they found it.
@@ -5348,6 +5395,13 @@ end
 local function realOverlaps(parts)
 	local set, idx = {}, {}
 	local failures = 0
+	local queryEvidence = {
+		status = "usable", parts = #parts, canQueryFalse = 0, outsideWorkspace = 0,
+		collisionGroupFiltered = 0, collisionGroupUnknown = 0, failures = 0,
+		context = "Workspace:GetPartsInPart; Include filter; RespectCanCollide=false; Default query collision group",
+		claim = "Collision-query volumes only; an empty query is not proof of geometric separation",
+	}
+	local physics = game:GetService("PhysicsService")
 	for i, p in ipairs(parts) do idx[p] = i; set[p] = {} end
 	local op = OverlapParams.new()
 	op.FilterType = Enum.RaycastFilterType.Include
@@ -5355,6 +5409,11 @@ local function realOverlaps(parts)
 	op.MaxParts = 0
 	op.RespectCanCollide = false
 	for _, a in ipairs(parts) do
+		if not a.CanQuery then queryEvidence.canQueryFalse += 1 end
+		if not a:IsDescendantOf(workspace) then queryEvidence.outsideWorkspace += 1 end
+		local groupOk, collidable = pcall(function() return physics:CollisionGroupsAreCollidable("Default", a.CollisionGroup) end)
+		if not groupOk then queryEvidence.collisionGroupUnknown += 1
+		elseif not collidable then queryEvidence.collisionGroupFiltered += 1 end
 		local ok, hits = pcall(function() return workspace:GetPartsInPart(a, op) end)
 		if ok and hits then
 			for _, b in ipairs(hits) do
@@ -5364,7 +5423,11 @@ local function realOverlaps(parts)
 			failures += 1
 		end
 	end
-	return set, failures
+	queryEvidence.failures = failures
+	if failures > 0 or queryEvidence.canQueryFalse > 0 or queryEvidence.outsideWorkspace > 0 or queryEvidence.collisionGroupFiltered > 0 or queryEvidence.collisionGroupUnknown > 0 then
+		queryEvidence.status = "filtered-or-incomplete"
+	end
+	return set, failures, queryEvidence
 end
 
 -- Conservative local face test: only rectangular Parts with matching oriented axes.
@@ -5557,6 +5620,7 @@ local qaScan = function(inst, options)
 		leavesChecked = 0, leavesSkipped = 0, leafCap = 400, skippedLeafSample = {},
 		overlapQueryFailures = 0, assemblyScan = n <= CAP and "complete" or "skipped",
 		geometry = "collision-query overlaps; near/fit faces only for aligned oriented blocks; not exact mesh surfaces",
+		queryEvidence = { status = "not-run", reason = n > CAP and "part cap exceeded" or "pending" },
 	}
 	local function report(kind, sample, message, objects, confidence, face)
 		counts[kind] += 1
@@ -5597,7 +5661,7 @@ local qaScan = function(inst, options)
 		return nil
 	end
 	if n <= CAP then
-		ov, coverage.overlapQueryFailures = realOverlaps(parts)
+		ov, coverage.overlapQueryFailures, coverage.queryEvidence = realOverlaps(parts)
 		local AB = {}
 		for i = 1, n do
 			local c, h = worldAABB(parts[i])
@@ -5673,7 +5737,13 @@ local qaScan = function(inst, options)
 		end
 	end
 	-- disconnected pieces inside each built assembly (drawer front off its tray, handle off panel)
-	assemblyGaps(inst, nearGaps, ov, fix and coverage.overlapQueryFailures == 0 and seats or nil, allowed, coverage, report)
+	if args.contactGeometry == true then
+		-- Explicit server-side native contacts replace inferred leaf-model grouping.
+		-- They use this scan's precise readback, independently of world/query flags.
+		coverage.assemblyScan = "declared-native-contacts"
+	else
+		assemblyGaps(inst, nearGaps, ov, fix and coverage.queryEvidence.status == "usable" and seats or nil, allowed, coverage, report)
+	end
 	-- fix=true: nudge each z-fighting part 0.06 off the shared plane (one undo step). Capped: a model
 	-- with MANY coplanar pairs is densely detailed (leaf planks, greebles) where mass-nudging does more
 	-- harm than the flicker — report those instead of shoving 20+ parts around.
@@ -5714,6 +5784,11 @@ local qaScan = function(inst, options)
 	if coverage.overlapQueryFailures > 0 then
 		table.insert(warnings, string.format("partial QA: %d collision queries failed; connectivity is uncertain", coverage.overlapQueryFailures))
 		coverage.pairScan, coverage.assemblyScan = "partial", "partial"
+	end
+	if coverage.queryEvidence.status == "filtered-or-incomplete" then
+		table.insert(warnings, "partial query evidence: CanQuery, collision-group filters, Workspace membership or query failures exclude geometry; inspect coverage.queryEvidence")
+		coverage.status, coverage.pairScan = "partial", "partial"
+		if args.contactGeometry ~= true then coverage.assemblyScan = "partial" end
 	end
 	if n > CAP or coverage.leavesSkipped > 0 or coverage.overlapQueryFailures > 0 then
 		coverage.status = "partial"
@@ -5764,6 +5839,14 @@ local qaScan = function(inst, options)
 		warnings = warnings,
 	}
 	if region then result.region = args.region end
+	if args.contactGeometry == true then
+		-- Read after any requested fixes; query diagnostics above describe the pre-fix scan.
+		local includePart = region and function(part) return p4InRegion(part, region) end or nil
+		result.contactGeometry = sceneDump(inst, CAP, includePart, true)
+		result.contactGeometry.scope = { target = inst:GetFullName(), region = args.region }
+		result.contactGeometry.capturedAt = DateTime.now():ToIsoDate()
+		coverage.queryEvidence.phase = "before-fixes"
+	end
 	return result
 end
 
@@ -10077,6 +10160,15 @@ local BUILD_KINDS = {
 	bathtub = true, prop = true,
 }
 local activeToken = nil
+local previews = {}
+local previewOrder = {}
+local function releasePreview(token)
+	local reviewed = previews[token]
+	if reviewed then
+		for _, connection in ipairs(reviewed.connections or {}) do connection:Disconnect() end
+		previews[token] = nil
+	end
+end
 
 -- Builders can yield while CSG completes. Keep the private Detail context and the
 -- target snapshot exclusive across that yield; a second build fails closed instead
@@ -10169,6 +10261,9 @@ local function validateRequest(args)
 	if type(args) ~= "table" then error("stage commit request must be an object") end
 	if args.mode ~= "append" and args.mode ~= "update-existing" then
 		error("stage commit mode must be 'append' or 'update-existing'")
+	end
+	if args.expectedExisting ~= (args.mode == "update-existing") then
+		error("expectedExisting must be true for update-existing and false for append")
 	end
 	if type(args.buildId) ~= "string" or #args.buildId < 1 or #args.buildId > 64
 		or not string.match(args.buildId, "^[A-Za-z0-9][A-Za-z0-9_-]*$") then
@@ -10282,6 +10377,83 @@ local function sameInstances(a, b)
 	return true
 end
 
+local function sameValue(a, b)
+	if type(a) ~= type(b) then return false end
+	if type(a) ~= "table" then return a == b end
+	for key, value in pairs(a) do if not sameValue(value, b[key]) then return false end end
+	for key in pairs(b) do if a[key] == nil then return false end end
+	return true
+end
+
+local function targetState(root)
+	local result = {}
+	if not root then return result end
+	local instances = root:GetDescendants()
+	table.insert(instances, root)
+	for _, instance in ipairs(instances) do
+		result[instance] = {
+			parent = instance.Parent, name = instance.Name, attributes = instance:GetAttributes(),
+			cframe = instance:IsA("BasePart") and instance.CFrame or nil,
+			size = instance:IsA("BasePart") and instance.Size or nil,
+			color = instance:IsA("BasePart") and instance.Color or nil,
+			material = instance:IsA("BasePart") and instance.Material or nil,
+			transparency = instance:IsA("BasePart") and instance.Transparency or nil,
+			reflectance = instance:IsA("BasePart") and instance.Reflectance or nil,
+			anchored = instance:IsA("BasePart") and instance.Anchored or nil,
+			canCollide = instance:IsA("BasePart") and instance.CanCollide or nil,
+			canQuery = instance:IsA("BasePart") and instance.CanQuery or nil,
+			canTouch = instance:IsA("BasePart") and instance.CanTouch or nil,
+			castShadow = instance:IsA("BasePart") and instance.CastShadow or nil,
+			massless = instance:IsA("BasePart") and instance.Massless or nil,
+			shape = instance:IsA("Part") and instance.Shape or nil,
+			meshId = instance:IsA("MeshPart") and instance.MeshId or nil,
+			textureId = instance:IsA("MeshPart") and instance.TextureID or nil,
+		}
+	end
+	return result
+end
+
+local function preview(request)
+	local existing = findRoot(request.buildId)
+	if (existing ~= nil) ~= request.expectedExisting then error("stage commit expected-existing condition failed") end
+	if existing and request.rootName and request.rootName ~= existing.Name then error("stage commit rootName does not match the existing buildId root") end
+	if existing then collectOwned(existing, request.buildId) end
+	local rootName = existing and existing.Name or request.rootName or ("BuildKit_" .. request.buildId)
+	ensureNameAvailable(rootName, existing)
+	request.rootName = rootName
+	local token = Core.HttpService:GenerateGUID(false)
+	local payload = { mode = request.mode, buildId = request.buildId, rootName = rootName, expectedExisting = request.expectedExisting, ops = request.ops }
+	local reviewed = { root = existing, state = targetState(existing), payload = Core.HttpService:JSONDecode(Core.HttpService:JSONEncode(payload)), connections = {}, changed = false }
+	previews[token] = reviewed
+	-- Changed covers editable properties beyond the geometry snapshot (scripts,
+	-- meshes, constraints, materials, etc.). Keep the snapshot as a synchronous
+	-- check for geometry/flags when Studio uses deferred signal delivery.
+	if existing then
+		local function changed() reviewed.changed = true end
+		for instance in pairs(reviewed.state) do
+			table.insert(reviewed.connections, instance.Changed:Connect(changed))
+			table.insert(reviewed.connections, instance.AttributeChanged:Connect(changed))
+		end
+		table.insert(reviewed.connections, existing.DescendantAdded:Connect(changed))
+		table.insert(reviewed.connections, existing.DescendantRemoving:Connect(changed))
+	end
+	table.insert(previewOrder, token)
+	if #previewOrder > 16 then releasePreview(table.remove(previewOrder, 1)) end
+	return { targetToken = token, root = { name = rootName, path = "Workspace." .. rootName, exists = existing ~= nil }, count = #request.ops }
+end
+
+local function reviewedTarget(request)
+	local reviewed = previews[request.targetToken]
+	if not reviewed then error("stage commit requires a current native preview targetToken") end
+	if reviewed.changed then error("stage commit target changed since native preview") end
+	local payload = { mode = request.mode, buildId = request.buildId, rootName = request.rootName, expectedExisting = request.expectedExisting, ops = request.ops }
+	if not sameValue(payload, reviewed.payload) then error("stage commit payload changed since native preview") end
+	local current = findRoot(request.buildId)
+	if current ~= reviewed.root or not sameValue(targetState(current), reviewed.state) then error("stage commit target changed since native preview") end
+	if (current ~= nil) ~= request.expectedExisting then error("stage commit expected-existing condition failed") end
+	return reviewed
+end
+
 local function buildCandidate(request, buildOne, token)
 	local candidate = Instance.new("Model")
 	candidate.Name = "__BuildKitStageCandidate_" .. request.buildId
@@ -10341,6 +10513,7 @@ end
 
 local function apply(request, buildOne, token)
 	local existing = findRoot(request.buildId)
+	if (existing ~= nil) ~= request.expectedExisting then error("stage commit expected-existing condition failed; missing update targets are never created") end
 	if request.mode == "append" and existing then
 		error("stage commit buildId already exists; use update-existing: " .. request.buildId)
 	end
@@ -10355,6 +10528,7 @@ local function apply(request, buildOne, token)
 
 	local candidate, results = buildCandidate(request, buildOne, token)
 	local revalidateOk, oldOwnedOrFailure = pcall(function()
+		reviewedTarget(request)
 		return revalidateTarget(existing, request, initialName, initialOwned, rootName)
 	end)
 	if not revalidateOk then
@@ -10428,14 +10602,19 @@ end
 
 local function commit(args, buildOne)
 	local request = validateRequest(args)
-	if type(buildOne) ~= "function" then error("stage commit build callback is unavailable") end
-	local token = enter()
+	if request.preview == true then return preview(request) end
+	local reviewOk, reviewFailure = pcall(reviewedTarget, request)
+	if not reviewOk then releasePreview(request.targetToken); error(reviewFailure) end
+	if type(buildOne) ~= "function" then releasePreview(request.targetToken); error("stage commit build callback is unavailable") end
+	local enterOk, token = pcall(enter)
+	if not enterOk then releasePreview(request.targetToken); error(token) end
 	local ok, result = pcall(function()
 		return recorded("BuildKit stage commit " .. request.buildId, function()
 			return apply(request, buildOne, token)
 		end)
 	end)
 	leave(token)
+	releasePreview(request.targetToken)
 	if not ok then error(result) end
 	return result
 end
@@ -10475,6 +10654,8 @@ local TerrainStream = require(script.Parent.TerrainStream)
 -- because only the poll loop needs it.)
 local function reqHeaders()
 	local h = { ["Content-Type"] = "application/json" }
+	local Ctx = require(script.Parent.Ctx)
+	h["X-BuildKit-Plugin"] = HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build })
 	if BRIDGE_TOKEN ~= "" then
 		h["X-BuildKit-Token"] = BRIDGE_TOKEN
 	end

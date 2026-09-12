@@ -65,6 +65,11 @@ dist/
 !/tests/fixtures/
 /tests/fixtures/*
 !/tests/fixtures/scene-build-boundary.json
+!/tests/fixtures/primitive-translation-v1.json
+!/tests/fixtures/primitive-translation-observed-0.738.json
+!/tests/fixtures/native-contact-query-observed-0.738.json
+!/tests/fixtures/primitive-translation-native.luau
+!/tests/fixtures/primitive-roblox-stub.luau
 
 # Machine-local tools and disposable output, including nested project folders.
 .playwright-mcp/

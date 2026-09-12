@@ -9,6 +9,10 @@ Mirror answers "what is in the current Studio place, and where?" Stage is a
 separate prop/map construction workbench. Neither a Stage render nor a successful
 Stage save proves that those objects exist in Studio.
 
+Read [the verification contract](references/verification.md) for the shared rules
+for spatial, native appearance, and runtime evidence. With MCP guidance, request
+`skills/buildkit-mirror/references/verification.md` through `rbx_guidance`.
+
 ## Inspect the place
 
 - Check `rbx_status` and resolve the intended connected place. Discover unfamiliar
@@ -65,36 +69,18 @@ state when the bridge is disconnected.
 
 ## Fidelity and editing boundaries
 
-For map making, **Mirror is the only visual verification surface**. Pair its
-images with renderer/snapshot geometry and `rbx_map` property readback to check
-gaps, support contacts, placement, orientation, dimensions, overlaps, module joins,
-and avatar-sized route clearances. Use the camera controls above for both sides of
-joints, undersides, and player-height sightlines. Record paths, measured separation
-or contact, tolerance, and coverage. A shadow is not a measured gap; intersecting
-axis-aligned bounds are not proof that rotated or curved surfaces intersect.
-
-Images help identify and explain spatial issues; they are **not the visual-quality
-oracle**. Material, texture, lighting, shadow, color, and transparency rendering
-can differ in-game. Compare authored properties with the brief; do not change
-correct scene settings just to improve browser shading. Missing or approximate
-geometry leaves that check unverified. Refresh/narrow scope or inspect available
-geometry data; do not automatically fall back to Studio screenshots. Stage is for
-construction, not committed-map verification.
-
 Terrain can be captured as bounded occupancy voxels or streamed tiles and rendered
 as a smooth browser approximation. Inspect returned terrain bounds, resolution,
 coverage/error fields and loading warnings; part coverage does not certify terrain
 coverage. Terrain's container bounds are intentionally not shown as a giant gray
-block. Unsupported meshes, materials, lighting, and CSG can
-be approximations; complete **part coverage** is not complete visual fidelity.
-Do not certify native appearance from these images. Actual scripts, physics,
-navigation, streaming, and performance require separate runtime evidence, not
-Mirror pictures or clearance measurements. Perform native appearance/runtime
-tests only when the user separately requests them, not as a map-building gate.
+block. Unsupported meshes and CSG can be approximations; apply the verification
+contract's coverage rules before making a spatial claim. Browser shading does
+not certify native appearance, and clearance does not certify runtime behavior.
 
 Mirror's viewport is read-only. For construction, copy selected supported objects
-to Stage, edit and inspect with `rbx_stage_render`, then publish only through an
-explicitly authorized Stage commit/Port to Roblox. For authorized live-instance
+to Stage, edit and inspect with `rbx_stage_render`, then insert/update only through
+an authorized Stage commit/Port to Roblox. Use authorization already established
+in the task. For authorized live-instance
 edits, use scoped `rbx_apply` and fresh readback. Inspection alone authorizes neither.
 
 If `rbx_mirror_render` is absent from the full catalog, report that the installed

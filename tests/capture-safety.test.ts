@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 it.skipIf(process.platform !== "win32")("selects only a unique Studio place and validates the capture script without grabbing pixels", () => {
@@ -21,7 +22,7 @@ it.skipIf(process.platform !== "win32")("selects only a unique Studio place and 
     ${selection}
     if ($proc.Id -ne 2) { throw 'Wrong matching Studio' }
     $tokens = $null; $parseErrors = $null
-    [System.Management.Automation.Language.Parser]::ParseFile('${new URL("../scripts/capture.ps1", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")}', [ref]$tokens, [ref]$parseErrors) | Out-Null
+    [System.Management.Automation.Language.Parser]::ParseFile('${fileURLToPath(new URL("../scripts/capture.ps1", import.meta.url)).replace(/'/g, "''")}', [ref]$tokens, [ref]$parseErrors) | Out-Null
     if ($parseErrors.Count) { throw 'Capture script syntax invalid' }
     Write-Output 'PASS'
   `;

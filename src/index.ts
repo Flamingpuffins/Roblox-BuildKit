@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { readFile, readdir, stat, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { Bridge } from "./bridge.js";
+import { RUNTIME_IDENTITY } from "./runtime-info.js";
 import { captureWindow } from "./capture.js";
 import { guiNode, normalizeGuiSpec, THEME_NAMES } from "./gui.js";
 import { mapFile, classOf } from "./sync.js";
@@ -20,6 +21,7 @@ import { BUILD_SPEC, EDIT_ARGS, targetReference, targetReferences, validateBatch
 import { GeneratorWatcher } from "./generators.js";
 import { StageState, type StageOp } from "./stage-state.js";
 import { StageSessionRegistry, stageSessionId } from "./stage-sessions.js";
+import { createStageLifetime, stageIsBusy, stageCanEvict, acquireStageOperation, retainStageOperation, refreshStageGenerations, advanceStageRevision, type StageLifetime } from "./stage-lifecycle.js";
 import { StageHistory, type StageEditState } from "./stage-history.js";
 import { StageVisibilityStore } from "./stage-visibility.js";
 import { decodeStageArtifact, MAX_STAGE_ITEMS } from "./stage-share.js";
@@ -36,7 +38,7 @@ import { buildDetachedRestartCommand, findListenerPid, runDetachedRestart } from
 import { LibraryStore, libraryPreview, validateLibraryPreset, type LibraryEntry } from "./library.js";
 import { StageRenderer } from "./stage-render.js";
 import { verifyStage } from "./stage-verify.js";
-import { prepareStageCommit, STAGE_COMMIT_MODES, validateStageCommitOptions, type StageCommitOptions } from "./stage-commit.js";
+import { prepareStageCommit, StageCommitReviews, STAGE_COMMIT_MODES, validateStageCommitOptions, type StageCommitOptions } from "./stage-commit.js";
 import { applyStageAgentPatch, ChangeLedger, ensureStageIds, type StageAgentPatch, type StageAgentPatchResult } from "./stage-agent-edits.js";
 import { alignSockets, type AssemblySocket, type SocketTransform } from "./stage-sockets.js";
 import { applyStageConnection, previewStageConnection, type StageConnectionRequest } from "./stage-connect.js";
@@ -58,6 +60,7 @@ import { animationRequestSchema, animationToolHandler, animationHttpHandler, ani
 import { createVfxHttpHandler, VfxLibrary, saveVfxExport } from "./vfx.js";
 import { MeshImportService } from "./mesh-import.js";
 import { runInputQa } from "./input-qa.js";
+import { addNativeContactReport, nativeContactOptionsSchema } from "./native-contact-qa.js";
 import { handlePlaytestRequest } from "./playtest-service.js";
 import { createTelemetryRouter, TelemetryStore, summarizeTelemetry } from "./telemetry.js";
 import { handleGenerateDataStore, handleGenerateMonetization, handleSimulateEconomy } from "./game-scaffolds.js";
@@ -122,7 +125,12 @@ async function captureVideo(input: unknown, signal?: AbortSignal) {
   if (signal?.aborted) controller.abort();
   const timeout = setTimeout(abort, 15 * 60_000);
   try {
-    const result = await renderWorkbenchVideo(input, `http://127.0.0.1:${VIEWER_PORT}/`, { signal: controller.signal });
+    const request = videoRequestSchema.parse(input);
+    if (request.source === "stage" && !request.session) throw Error("Stage video requires a session");
+    const render = () => renderWorkbenchVideo(request, `http://127.0.0.1:${VIEWER_PORT}/`, { signal: controller.signal });
+    const result = request.source === "stage"
+      ? await retainStageOperation(stageRuntime(stageSessionId(request.session)), render)
+      : await render();
     const id = path.basename(result.directory);
     return { ok: true, ...result, url: `/render/video/${id}/preview.${result.format}`, posterUrl: `/render/video/${id}/poster.png` };
   } finally { clearTimeout(timeout); signal?.removeEventListener("abort", abort); videoCapture = undefined; }
@@ -207,7 +215,7 @@ async function run(action: string, args: unknown, timeoutMs = 30_000) {
 
 const server = new McpServer({ name: "roblox-buildkit", version: SERVER_VERSION }, {
   debouncedNotificationMethods: ["notifications/tools/list_changed"],
-  instructions: GUIDANCE_INSTRUCTIONS + " Stage is the prop/map construction workbench; Mirror is a read-only spatial preview of the current Studio place. Discover specialist tools and every workbench page's model entry points with rbx_list_tools, then rbx_enable_tools. Before HUD layout, call rbx_ui action=hudLayout for the target device and avoid default Roblox HUD unless the user explicitly opts out. React Stories supports source=hud from the shared rbx_ui document. For existing-place layout use rbx_map for paths/transforms and rbx_mirror_render for images without foregrounding Studio. Check snapshot coverage; terrain voxels and unsupported assets are not faithfully rendered. Use Studio capture for final appearance/runtime verification. Stage saves do not publish: rbx_stage_commit is explicit.",
+  instructions: GUIDANCE_INSTRUCTIONS + " Stage is the prop/map construction workbench; Mirror is a read-only spatial preview of the current Studio place. Discover specialist tools and authoritative schemas with rbx_list_tools schemas=true, then rbx_enable_tools; rbx_stage_invoke supports Stage calls when the client catalog does not refresh. Before HUD layout, call rbx_ui action=hudLayout for the target device and avoid default Roblox HUD unless the user explicitly opts out. React Stories supports source=hud from the shared rbx_ui document. Use the verification contract at skills/buildkit-mirror/references/verification.md: Stage for construction, fresh Mirror plus native readback for committed spatial claims, and relevant native appearance/runtime evidence when the task includes those outcomes. Check coverage and unsupported geometry. Existing task authorization applies; no second approval is required merely to use an authorized asset source. Stage saves do not publish: rbx_stage_commit previews and guards the exact revision, payload, managed root and Studio target before commit.",
 });
 
 const configuredShutdownTimeout = Number(process.env.BUILDKIT_SHUTDOWN_TIMEOUT_MS || 5_000);
@@ -231,6 +239,7 @@ type ToolCatalogEntry = {
   handle: RegisteredTool;
   title?: string;
   description?: string;
+  schema: z.ZodType;
 };
 
 // Keep registration syntax unchanged while retaining the SDK handles needed to toggle
@@ -238,30 +247,44 @@ type ToolCatalogEntry = {
 // handles after every tool has been registered, before the stdio transport connects.
 const toolCatalog = new Map<string, ToolCatalogEntry>();
 let sharedViewer = false;
-const stageInstance = randomUUID();
+async function viewerRuntimeStatus() {
+  const endpoint = `http://127.0.0.1:${VIEWER_PORT}`;
+  if (!sharedViewer) return { endpoint, mode: "owner", owner: RUNTIME_IDENTITY };
+  try {
+    const response = await fetch(`${endpoint}/runtime/status`, { signal: AbortSignal.timeout(2_000) });
+    if (!response.ok) throw new Error(`viewer status HTTP ${response.status}`);
+    const data = await response.json() as any;
+    return { endpoint, mode: "client", owner: data.server ?? null };
+  } catch (error) {
+    return { endpoint, mode: "client", owner: null, error: error instanceof Error ? error.message : String(error) };
+  }
+}
 const sharedStageTools = new Map<string, { schema: z.ZodType; run: (args: any) => Promise<any> }>();
+const stageInvocations = new Map<string, (args: any) => Promise<any>>();
 const sharedUiTools = new Map<string, { schema: z.ZodType; run: (args: any) => Promise<any> }>();
 const nativeRegisterTool = server.registerTool.bind(server);
 const registerTool = ((name: string, config: any, callback: any) => {
-  const shared = ["rbx_stage_build", "rbx_stage_clear", "rbx_stage_commit", "rbx_stage_status", "rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_qa", "rbx_stage_render", "rbx_stage_verify", "rbx_stage_connect", "rbx_socket_align"].includes(name);
-  const sharedUi = name === "rbx_ui" || name === "rbx_avatar_library" || name === "rbx_react_preview" || name === "rbx_mirror_render" || /^rbx_(animation|vfx|director|script_|system_inspect|onboarding_docs|telemetry)/.test(name);
+  const shared = ["rbx_stage_session", "rbx_stage_build", "rbx_stage_clear", "rbx_stage_commit", "rbx_stage_status", "rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_qa", "rbx_stage_render", "rbx_stage_verify", "rbx_stage_connect", "rbx_socket_align"].includes(name);
+  const sharedUi = name === "rbx_ui" || name === "rbx_avatar_library" || name === "rbx_react_preview" || name === "rbx_mirror_render" || name === "rbx_render_video" || /^rbx_(animation|vfx|director|script_|system_inspect|onboarding_docs|telemetry)/.test(name);
   if (shared) sharedStageTools.set(name, { schema: z.object(config.inputSchema), run: callback });
   if (sharedUi) sharedUiTools.set(name, { schema: z.object(config.inputSchema), run: callback });
-  const handle = nativeRegisterTool(name, config, async (...args: any[]) => {
+  const invoke = async (...args: any[]) => {
     if (shutdownStarted) return errResult(new Error("BuildKit shutdown requested"));
     if ((!shared && !sharedUi) || !sharedViewer) return callback(...args);
     try {
       const response = await fetch(`http://127.0.0.1:${VIEWER_PORT}/${sharedUi ? "ui" : "stage"}/tool`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, args: args[0], place: bridge.getActivePlace() }), signal: AbortSignal.timeout(180_000),
+        body: JSON.stringify({ name, args: args[0], place: bridge.getActivePlace() }), signal: AbortSignal.timeout(name === "rbx_render_video" ? 16 * 60_000 : 180_000),
       });
       const result = await response.json() as any;
       if (!response.ok || !Array.isArray(result.content)) throw new Error(result.error || `viewer owner does not support shared ${sharedUi ? "UI" : "Stage"} tools; restart it with the updated build`);
       return result;
     } catch (error) { return errResult(error); }
-  });
+  };
+  if (shared) stageInvocations.set(name, invoke);
+  const handle = nativeRegisterTool(name, config, invoke);
   if (handle) {
-    toolCatalog.set(name, { handle, title: config.title, description: config.description });
+    toolCatalog.set(name, { handle, title: config.title, description: config.description, schema: z.object(config.inputSchema) });
   }
   return handle;
 }) as McpServer["registerTool"];
@@ -659,20 +682,24 @@ registerTool(
       "Geometric lint you can't eyeball: unanchored parts, duplicate-placed parts (same pos+size), deep interpenetrations, " +
       "Z-FIGHTS (coplanar/overlapping surfaces fighting over depth → the flicker), UNJOINED ASSEMBLY PIECES (a drawer front split from its tray, " +
       "a handle off its panel → 'X splits into N groups'), and part-budget warnings, plus the overall bounding box. " +
-      "Pair with rbx_view (angles/isolate/cutaway) or rbx_frame + screen_capture for the visual side of QA. " +
+      "Pair fresh Mirror images with geometry/property readback for spatial verification. " +
       "fix=true auto-nudges each z-fighting part 0.06 off the shared plane (one undo step) — re-run to confirm. " +
-      "fit=true adds the CROSS-ASSEMBLY fit check (see the field). It's opt-in and rotation-approximate, so VERIFY each hit against a capture.",
+      "fit=true adds heuristic cross-assembly fit hints. " +
+      "contacts declares physical assemblies and required part-local attachment points: precise native box contacts ignore CanQuery/collision flags and replace inferred leaf grouping. " +
+      "Check contacts.clean/coverage and separate queryEvidence; unsupported surfaces, incomplete snapshots and exhausted budgets stay unverified.",
     inputSchema: {
       target: z.string().optional().describe("Instance name to lint (searched recursively); defaults to Workspace."),
       fix: z.boolean().optional().describe("Auto-resolve z-fights by nudging coplanar parts 0.06 apart (one undo step)."),
-      fit: z.boolean().optional().describe("Also report cross-assembly fit-gaps: different sub-models whose faces nearly meet but don't touch (a piece that should sit snug but leaves a slot). Opt-in; verify vs a capture."),
+      fit: z.boolean().optional().describe("Also report heuristic cross-assembly fit-gaps; verify intended clearance with Mirror and measurements."),
       region: SYNC_REGION.optional().describe("Limit QA to intersecting parts in a center/radius or min/max region; filtering happens before the 1200-part cap."),
+      contacts: nativeContactOptionsSchema.optional().describe("Explicit exact native part paths; assemblies may include other declared assembly IDs. Required attachment endpoints are part-local XYZ. Checks unmeshed Part/Block geometry only; does not infer physics constraints or runtime behavior."),
     },
   },
   async (a) => {
     try {
-      const result = await bridge.sendCommand("qa", { target: a.target, fix: a.fix ?? false, fit: a.fit ?? false, region: a.region }, 60_000);
-      return textResult(requireRegionEcho(a.region, result));
+      const result = await bridge.sendCommand("qa", { target: a.target, fix: a.fix ?? false, fit: a.fit ?? false, region: a.region, contactGeometry: a.contacts !== undefined }, 60_000);
+      const scoped = requireRegionEcho(a.region, result);
+      return textResult(a.contacts ? addNativeContactReport(scoped, a.contacts) : scoped);
     } catch (e) {
       return errResult(e);
     }
@@ -851,13 +878,14 @@ const stageRenderer = new StageRenderer({
 });
 let stageReady = false;
 
-type StageRuntime = {
+type StageRuntime = StageLifetime & {
   id: string;
   state: StageState;
   manualOps: StageOp[];
   history: StageHistory;
   revision: number;
   dirty: boolean;
+  committing: boolean;
   csgMax: number;
   clients: Set<import("node:http").ServerResponse>;
   ledger: ChangeLedger;
@@ -866,11 +894,11 @@ type StageRuntime = {
 const stageRuntimes = new Map<string, StageRuntime>();
 let latestGenerations: Parameters<StageState["setGenerations"]>[0] = [];
 
-function stageRuntime(value?: unknown): StageRuntime {
+function stageRuntime(value?: unknown, initialization?: { mode: "empty" | "inherit"; generators?: string[] }): StageRuntime {
   const id = stageSessionId(value);
   const existing = stageRuntimes.get(id);
   if (existing) {
-    stageSessions.get(id);
+    stageSessions.lookup(id);
     return existing;
   }
   let state: StageState;
@@ -880,26 +908,32 @@ function stageRuntime(value?: unknown): StageRuntime {
     if (!(error instanceof Error) || !error.message.startsWith("maximum of")) throw error;
     const activity = new Map(stageSessions.list().map((session) => [session.id, session.lastActive]));
     const evict = [...stageRuntimes.values()]
-      .filter((runtime) => runtime.id !== "default" && runtime.clients.size === 0)
+      .filter(stageCanEvict)
       .sort((a, b) => (activity.get(a.id) ?? 0) - (activity.get(b.id) ?? 0))[0];
-    if (!evict) throw error;
+    if (!evict) throw new Error(`${error.message}; dirty drafts and active sessions are retained. Save an owned draft and explicitly close its session before retrying.`);
     stageRuntimes.delete(evict.id);
     stageSessions.remove(evict.id);
     state = stageSessions.get(id);
   }
+  if (initialization) {
+    try { stageVisibility.initialize(id, initialization.mode, initialization.generators); }
+    catch (error) { stageSessions.remove(id); throw error; }
+  }
   const runtime: StageRuntime = {
+    ...createStageLifetime(),
     id,
     state,
     manualOps: [],
     history: new StageHistory(),
     revision: 0,
     dirty: false,
+    committing: false,
     csgMax: 100,
     clients: new Set(),
     ledger: new ChangeLedger(50),
   };
   runtime.state.setGenerations(stageVisibility.apply(id, latestGenerations));
-  runtime.ledger.record(runtime.revision, stageInstance, runtime.state.getOps());
+  runtime.ledger.record(runtime.revision, runtime.instance, runtime.state.getOps());
   stageRuntimes.set(id, runtime);
   return runtime;
 }
@@ -984,9 +1018,11 @@ function stageStatusSummary(stage: StageRuntime, detail = false) {
     : null;
   return {
     session: stage.id,
-    instance: stageInstance,
+    initialization: stageVisibility.initialization(stage.id),
+    instance: stage.instance,
     revision: stage.revision,
     dirty: stage.dirty,
+    activeOperations: stage.activeOperations,
     pending: {
       commit: stage.dirty,
       undo: historyPosition > 0,
@@ -1016,7 +1052,7 @@ function stageStatusSummary(stage: StageRuntime, detail = false) {
 }
 
 function stageSnapshot(stage: StageRuntime) {
-  return { ...stage.state.snapshot(), session: stage.id, instance: stageInstance, revision: stage.revision };
+  return { ...stage.state.snapshot(), session: stage.id, instance: stage.instance, revision: stage.revision };
 }
 
 function identityValue(value: unknown): unknown {
@@ -1254,14 +1290,14 @@ function applyStageAgentRequest(stage: StageRuntime, request: {
   expectedInstance: string;
   patches: StageAgentPatch[];
 }, label = "Stage agent patch", details = false) {
-  const result = applyStageAgentPatch(stage.state.getOps(), request, { revision: stage.revision, instance: stageInstance });
+  const result = applyStageAgentPatch(stage.state.getOps(), request, { revision: stage.revision, instance: stage.instance });
   const changed = applyStageAgentResult(stage, result, label);
   if (changed) broadcastStage(stage);
   return {
     changedIds: result.changedIds,
     affectedOpIndices: result.affectedIndices,
     revision: stage.revision,
-    instance: stageInstance,
+    instance: stage.instance,
     changed,
     ...(details ? { ops: result.ops } : {}),
   };
@@ -1278,14 +1314,36 @@ function applyCsgMax(stage: StageRuntime, ops: StageOp[]): StageOp[] {
   });
 }
 
-async function commitStage(stage: StageRuntime, origin: "user" | "ai", options: StageCommitOptions): Promise<unknown> {
+const commitReviews = new StageCommitReviews();
+type CommitInput = StageCommitOptions & { action?: "preview" | "commit"; reviewToken?: string; instanceEpoch?: string; expectedRevision?: number };
+
+async function commitStage(stage: StageRuntime, origin: "user" | "ai", options: CommitInput): Promise<unknown> {
+  if (stage.committing) throw new Error("A commit is already in progress for this session");
+  if (stage.state.snapshot().generations.some(g => g.enabled && g.error)) throw new Error("Enabled generators have errors; repair them before reviewing a commit");
+  if (options.expectedRevision !== stage.revision || options.instanceEpoch !== stage.instance) throw new Error("Commit requires the current expectedRevision and instanceEpoch from Stage status");
   const ops = applyCsgMax(stage, stage.state.getOps());
-  const request = prepareStageCommit(ops, options);
+  const request = prepareStageCommit(ops, { ...options, expectedExisting: options.expectedExisting ?? options.mode === "update-existing" });
   const commitRevision = stage.revision;
-  const result = await bridge.sendCommand("stage_commit", request, 120_000);
-  const recent = await saveRecentGeneration(`stage-${new Date().toISOString().replace(/[:.]/g, "-")}`, ops, origin);
-  if (stage.revision === commitRevision) stage.dirty = false;
-  return { result, recent, mode: request.mode, buildId: request.buildId };
+  const generators = stage.state.snapshot().generations.filter(g => g.enabled).map(g => g.name).sort();
+  const target = await bridge.resolveEditTarget();
+  if (stage.revision !== commitRevision) throw new Error("Stage changed while resolving the Studio target; review again");
+  if (options.action === "preview") {
+    const native = await bridge.sendCommand("stage_commit", { ...request, preview: true }, 30_000, "edit", target.sessionId) as any;
+    if (stage.revision !== commitRevision) throw new Error("Stage changed during commit preview; review again");
+    if (typeof native?.targetToken !== "string" || typeof native?.root?.name !== "string") throw new Error("Loaded plugin does not support guarded commit previews; rebuild and reload it");
+    request.rootName = native.root.name;
+    const review = commitReviews.create({ session: stage.id, instanceEpoch: stage.instance, expectedRevision: commitRevision, target, targetToken: native.targetToken, request, generators });
+    const { request: reviewed, targetToken, ...summary } = review;
+    return { action: "preview", ...summary, mode: reviewed.mode, buildId: reviewed.buildId, rootName: reviewed.rootName, expectedExisting: reviewed.expectedExisting, root: native.root, ops: reviewed.ops.length, replacementScope: "complete owned payload of this managed Workspace root; unrelated siblings remain", rollback: "temporary transaction recovery, not a permanent archive" };
+  }
+  const review = commitReviews.consume(options.reviewToken, { session: stage.id, instanceEpoch: stage.instance, expectedRevision: commitRevision, target, request, generators });
+  stage.committing = true;
+  try {
+    const result = await bridge.sendCommand("stage_commit", { ...request, targetToken: review.targetToken }, 120_000, "edit", target.sessionId);
+    const recent = await saveRecentGeneration(`stage-${new Date().toISOString().replace(/[:.]/g, "-")}`, ops, origin);
+    if (stage.revision === commitRevision) stage.dirty = false;
+    return { result, recent, mode: request.mode, buildId: request.buildId, payloadDigest: review.payloadDigest, target, revision: commitRevision };
+  } finally { stage.committing = false; }
 }
 
 async function saveRecentGeneration(name: string, ops: StageOp[], origin: "user" | "ai") {
@@ -1310,10 +1368,10 @@ function liveBroadcast(event: string, data: unknown) {
     res.write(chunk);
   }
 }
-function broadcastStage(stage: StageRuntime) {
-  stage.revision += 1;
-  stage.ledger.record(stage.revision, stageInstance, stage.state.getOps());
-  if (stageReady) stage.dirty = true;
+function broadcastStage(stage: StageRuntime, artifactChanged = true) {
+  if (advanceStageRevision(stage, artifactChanged, stageReady)) {
+    stage.ledger.record(stage.revision, stage.instance, stage.state.getOps());
+  }
   const send = (event: string, data: unknown) => {
     const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of stage.clients) {
@@ -1333,8 +1391,8 @@ const generatorWatcher = new GeneratorWatcher(GENERATORS_DIR, {
       return { ...generation, ops: carryStageIds(generation.ops, previous?.ops) };
     });
     for (const stage of stageRuntimes.values()) {
-      stage.state.setGenerations(stageVisibility.apply(stage.id, latestGenerations));
-      broadcastStage(stage);
+      const artifactChanged = refreshStageGenerations(stage.state, stageVisibility.apply(stage.id, latestGenerations));
+      broadcastStage(stage, artifactChanged);
     }
   },
   onError: (error) => { if (!shutdownStarted) console.error("[buildkit] generator watcher error:", error); },
@@ -1836,6 +1894,42 @@ registerTool(
   },
 );
 
+registerTool("rbx_stage_session", {
+  title: "Open or inspect an isolated Stage session",
+  description: "Open a session with explicit empty or inherited generator initialization. Empty sessions enable only requested generators, including after new files or restart. Reopening never resets a session. status looks up an existing session without creating one; dirty drafts cannot be evicted.",
+  inputSchema: {
+    session: z.string().min(1).max(64),
+    action: z.enum(["open", "status", "close"]).optional(),
+    initialization: z.enum(["empty", "inherit"]).optional(),
+    generators: z.array(z.string().min(1).max(256).regex(/^[^\\/]+$/)).max(500).optional(),
+    discard: z.boolean().optional().describe("close only: explicitly discard an unsaved draft after saving any wanted output; active viewers/commits must finish first."),
+  },
+}, async args => {
+  try {
+    const id = stageSessionId(args.session);
+    if (args.action === "close") {
+      const existing = stageRuntimes.get(id);
+      if (!existing) return textResult({ closed: false, session: id });
+      if (id === "default") throw new Error("The default Stage cannot be closed");
+      if (stageIsBusy(existing)) throw new Error("Close this session's viewer tabs and wait for active renders/readbacks/commits before closing it");
+      if (existing.dirty && args.discard !== true) throw new Error("Session has an unsaved draft; save it first, then explicitly close with discard:true");
+      stageRuntimes.delete(id);
+      stageSessions.remove(id);
+      return textResult({ closed: true, session: id, discarded: existing.dirty });
+    }
+    if (args.action === "status") {
+      const existing = stageRuntimes.get(id);
+      if (existing) stageSessions.lookup(id);
+      return textResult(existing ? { exists: true, ...stageStatusSummary(existing) } : { exists: false, session: id });
+    }
+    const existed = stageRuntimes.has(id);
+    const mode = args.initialization ?? (id === "default" ? "inherit" : "empty");
+    if (!existed && mode === "inherit" && args.generators?.length) throw new Error("generators requires empty initialization");
+    const stage = stageRuntime(id, { mode, generators: args.generators });
+    return textResult({ exists: true, created: !existed, ...stageStatusSummary(stage) });
+  } catch (error) { return errResult(error); }
+});
+
 registerTool(
   "rbx_stage_build",
   {
@@ -1893,15 +1987,21 @@ registerTool(
       mode: z.enum(STAGE_COMMIT_MODES).describe("append creates a new stable root; update-existing replaces the same buildId root."),
       buildId: z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).describe("Stable managed-root id."),
       rootName: z.string().min(1).max(100).optional().describe("Optional printable Studio root name; display-only and stable across updates."),
+      action: z.enum(["preview", "commit"]).optional().describe("Preview first to review target, generators, digest and complete replacement scope; default commit requires its reviewToken."),
+      expectedExisting: z.boolean().describe("true for update-existing; false for append. A missing update target is an error."),
+      instanceEpoch: z.string().min(1).describe("Current instance from Stage status."),
+      expectedRevision: z.number().int().nonnegative(),
+      reviewToken: z.string().optional().describe("Token returned by preview; required to commit the same payload/root/Studio target."),
       detail: z.boolean().optional().describe("Include full commit QA and recent preset ops; default compact counts/warnings."),
     },
   },
   async (a) => {
     try {
-      const committed = await commitStage(stageRuntime(a.session), "ai", { mode: a.mode, buildId: a.buildId, rootName: a.rootName }) as { result: any; recent: LibraryEntry; mode: string; buildId: string };
-      if (a.detail) return textResult(committed);
-      const result = committed.result;
-      return textResult({ mode: committed.mode, buildId: committed.buildId, result: { ...result, results: Array.isArray(result?.results) ? result.results.map(({ qa, ...row }: any) => ({ ...row, ...(qa ? { qa: { counts: qa.counts, coverage: qa.coverage, warnings: qa.warnings } } : {}) })) : result?.results }, recent: libraryEntrySummary(committed.recent) });
+      const stage = stageRuntime(a.session);
+      const committed = await retainStageOperation(stage, () => commitStage(stage, "ai", a)) as { result: any; recent: LibraryEntry; mode: string; buildId: string };
+      if (a.action === "preview" || a.detail) return textResult(committed);
+      const { result, recent, ...metadata } = committed;
+      return textResult({ ...metadata, result: { ...result, results: Array.isArray(result?.results) ? result.results.map(({ qa, ...row }: any) => ({ ...row, ...(qa ? { qa: { counts: qa.counts, coverage: qa.coverage, warnings: qa.warnings } } : {}) })) : result?.results }, recent: libraryEntrySummary(recent) });
     } catch (e) {
       return errResult(e);
     }
@@ -1928,7 +2028,7 @@ registerTool(
       if (a.action === "compare") {
         if (!a.target) throw new Error("compare requires an exact Studio target");
         const ops = structuredClone(stage.state.getOps()), revision = stage.revision;
-        const dump = await bridge.sendCommand("scene_dump", { target: a.target, precise: true }) as { parts?: unknown; coverage?: unknown; truncated?: boolean };
+        const dump = await retainStageOperation(stage, () => bridge.sendCommand("scene_dump", { target: a.target, precise: true })) as { parts?: unknown; coverage?: unknown; truncated?: boolean };
         const result = compareStageGeometry(ops, dump), stale = stage.revision !== revision;
         return textResult({ revision, stale, ...result, clean: !stale && result.clean });
       }
@@ -1991,7 +2091,7 @@ registerTool(
       const revision = stage.revision;
       const inspection: any = stage.ledger.inspect({
         revision: stage.revision,
-        instance: a.instanceEpoch ?? stageInstance,
+        instance: a.instanceEpoch ?? stage.instance,
         since: a.sinceRevision,
         detail: a.details === true,
         ops: a.details === true ? stage.state.getOps() : undefined,
@@ -2004,11 +2104,12 @@ registerTool(
           ?? inspection.changed?.[0]?.after?.opIndex
           ?? inspection.added?.[0]?.opIndex;
         if (!Number.isInteger(focusedOpIndex) || focusedOpIndex < 0) throw new Error("focused Stage render needs render.opIndex or an affected operation from sinceRevision");
-        const captured = await stageRenderer.render(stage.id, a.render.angles, {
-          width: a.render.width,
-          height: a.render.height,
+        const render = a.render;
+        const captured = await retainStageOperation(stage, () => stageRenderer.render(stage.id, render.angles, {
+          width: render.width,
+          height: render.height,
           opIndex: focusedOpIndex,
-        });
+        }));
         const currentRevision = stage.revision;
         inspection.render = {
           count: captured.length,
@@ -2074,13 +2175,14 @@ registerTool(
   async (args) => {
     try {
       const session = stageSessionId(args.session);
-      stageRuntime(session);
-      const images = await stageRenderer.render(session, args.angles, args);
+      const stage = stageRuntime(session);
+      const revision = stage.revision;
+      const images = await retainStageOperation(stage, () => stageRenderer.render(session, args.angles, args));
       return {
-        content: images.flatMap((image, index) => [
+        content: [...images.flatMap((image, index) => [
           { type: "image" as const, data: image.toString("base64"), mimeType: "image/png" },
           ...(images.length > 1 ? [{ type: "text" as const, text: `angle ${index + 1}/${images.length}` }] : []),
-        ]),
+        ]), ...textResult({ session, instance: stage.instance, revision, currentRevision: stage.revision, stale: stage.revision !== revision }).content],
       };
     } catch (error) {
       return errResult(error);
@@ -2113,7 +2215,7 @@ registerTool(
     try {
       const stage = stageRuntime(a.session);
       const snapshot = stage.state.snapshot();
-      const result = await verifyStage({
+      const result = await retainStageOperation(stage, () => verifyStage({
         session: stage.id,
         ops: structuredClone(snapshot.ops),
         errors: snapshot.errors,
@@ -2127,7 +2229,7 @@ registerTool(
         getRevision: () => stage.revision,
         render: (session, angles, options) => stageRenderer.render(session, angles, options),
         readback: (target) => bridge.sendCommand("scene_dump", { target, precise: true }, 30_000) as Promise<Parameters<typeof compareStageGeometry>[1]>,
-      });
+      }));
       const content: any[] = result.images.map((image) => ({ type: "image" as const, data: image.toString("base64"), mimeType: "image/png" }));
       const render = result.summary.render;
       if (render) {
@@ -2138,7 +2240,7 @@ registerTool(
             : `Stage render captured at revision ${render.revision}; visual fidelity is not certified.`,
         });
       }
-      content.push(...textResult(result.summary).content);
+      content.push(...textResult({ ...result.summary, instance: stage.instance }).content);
       return { content };
     } catch (e) {
       return errResult(e);
@@ -3134,13 +3236,11 @@ registerTool(
   "rbx_status",
   {
     title: "BuildKit status",
-    description: "Check whether the Studio plugin is connected and polling, which places are connected, and the active place filter.",
+    description: "Check connected Studio targets and the active place filter; report loaded server and bridge-owner build commits/timestamps/revisions, plugin session identities and loaded plugin revisions. Unknown metadata means that component needs rebuilding/reloading; source HEAD and installed files are not runtime evidence.",
     inputSchema: {},
   },
   async () => {
-    const connectedPlaces = bridge.listPlaces();
     const activePlace = bridge.getActivePlace();
-    const runtimePlaces = bridge.listRuntimePlaces();
     const cfg = bridge.getConfig() as Record<string, unknown>;
     const config = {
       path: bridge.configPath(),
@@ -3149,15 +3249,28 @@ registerTool(
       creatorId: cfg.creatorId ?? null,
       comfyUrl: cfg.comfyUrl ?? null,
     };
+    const runtimeStatus = async () => {
+      const status = await bridge.getStatus();
+      const expectedRevision = status.owner?.build.expectedPluginRevision;
+      return {
+        server: RUNTIME_IDENTITY,
+        viewer: await viewerRuntimeStatus(),
+        bridge: status,
+        connectedPlaces: status.connectedPlaces,
+        runtimePlaces: status.runtimePlaces,
+        loadedPlugins: status.plugins.map(plugin => ({ ...plugin,
+          matchesBridgeBuild: expectedRevision && plugin.build?.revision ? expectedRevision === plugin.build.revision : null,
+        })),
+      };
+    };
     try {
       const pong = await bridge.sendCommand("ping", {}, 6000);
-      return textResult({ connected: true, plugin: pong, connectedPlaces, activePlace, runtimePlaces, config });
+      return textResult({ connected: true, plugin: pong, ...await runtimeStatus(), activePlace, config });
     } catch (e) {
       return textResult({
         connected: false,
-        connectedPlaces,
+        ...await runtimeStatus(),
         activePlace,
-        runtimePlaces,
         config,
         hint: "Open Studio and ensure BuildKitPlugin is enabled (Plugins toolbar). " + (e instanceof Error ? e.message : ""),
       });
@@ -3539,6 +3652,7 @@ const ALWAYS_ENABLED_TOOLS = new Set([
   "rbx_enable_tools",
   "rbx_list_tools",
   "rbx_guidance",
+  "rbx_stage_invoke",
 ]);
 
 registerTool(
@@ -3576,7 +3690,7 @@ registerTool(
       if (!entry.handle.enabled) entry.handle.enable();
       enabled.push(name);
     }
-    return textResult({ enabled, unknown, skills: guidanceForTools(enabled), guidance: "Read these skill paths with rbx_guidance before first use; reuse guidance already read in this context." });
+    return textResult({ enabled, unknown, clientCatalog: "unknown; server enablement does not prove the client refreshed tools/list", fallback: "rbx_stage_invoke for the listed Stage tools", skills: guidanceForTools(enabled), guidance: "Read these skill paths with rbx_guidance before first use; reuse guidance already read in this context." });
   }
 );
 
@@ -3590,6 +3704,7 @@ registerTool(
       offset: z.number().int().min(0).optional().describe("Result offset; default 0."),
       limit: z.number().int().min(1).max(100).optional().describe("Page size; default 20, maximum 100."),
       details: z.boolean().optional().describe("Include full descriptions and workbench notes. Default false."),
+      schemas: z.boolean().optional().describe("Include authoritative JSON input schemas, even for disabled tools. Use a narrow query to limit output."),
     },
   },
   async (a) => {
@@ -3599,7 +3714,7 @@ registerTool(
     const pageTools = new Set<string>(workbenches.flatMap(page => [...page.tools]));
     const tools = [...toolCatalog.entries()]
       .filter(([name, entry]) => !query || pageTools.has(name) || `${name} ${entry.title ?? ""} ${entry.description ?? ""}`.toLowerCase().includes(query))
-      .map(([name, entry]) => ({ name, title: entry.title, skills: guidanceForTools([name]), ...(a.details ? { description: entry.description } : {}), enabled: entry.handle.enabled }));
+      .map(([name, entry]) => ({ name, title: entry.title, skills: guidanceForTools([name]), ...(a.details ? { description: entry.description } : {}), ...(a.schemas ? { inputSchema: z.toJSONSchema(entry.schema, { target: "draft-7", io: "input" }) } : {}), ...(stageInvocations.has(name) ? { invoke: "rbx_stage_invoke" } : {}), enabled: entry.handle.enabled }));
     const rank = (name: string) => name === query ? 0 : pageTools.has(name) ? 1 : name.includes(query) ? 2 : 3;
     tools.sort((left, right) => rank(left.name) - rank(right.name) || left.name.localeCompare(right.name));
     const offset = a.offset ?? 0, limit = a.limit ?? 20, page = tools.slice(offset, offset + limit);
@@ -3607,6 +3722,19 @@ registerTool(
       workbenches: a.details ? workbenches : workbenches.map(({ page, tools, skills }) => ({ page, tools, skills })), guidance: "rbx_guidance" });
   }
 );
+
+registerTool("rbx_stage_invoke", {
+  title: "Invoke a supported Stage tool without client catalog refresh",
+  description: "Always-available, narrow Stage invocation route. Discover authoritative schemas with rbx_list_tools schemas=true, then send an exact listed Stage name and arguments. Reuses the same validation, shared-owner routing and commit guards, and returns original text/image results. Does not invoke arbitrary MCP or Studio tools.",
+  inputSchema: { name: z.string().min(1).max(100), args: z.record(z.string(), z.unknown()).optional() },
+}, async args => {
+  try {
+    const invoke = stageInvocations.get(args.name);
+    const contract = sharedStageTools.get(args.name);
+    if (!invoke || !contract) throw new Error("unsupported Stage tool; discover supported names with rbx_list_tools");
+    return await invoke(contract.schema.parse(args.args ?? {}));
+  } catch (error) { return errResult(error); }
+});
 
 // The SDK filters disabled handles out of tools/list and emits tools/list_changed. Do this
 // before connecting the transport so the first client snapshot is already lazy-loaded.
@@ -3948,6 +4076,7 @@ function startViewerServer(): Promise<void> {
     else resolve();
   };
   const server = createServer((req, res) => {
+    const retainedSessions = new Map<StageRuntime, () => void>();
     const handler = (async () => {
     if (!guardUiRequest(req, res)) return;
     if (shutdownStarted) {
@@ -3957,7 +4086,16 @@ function startViewerServer(): Promise<void> {
     const url = req.url || "/";
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
-    const requestedSession = () => stageRuntime(requestUrl.searchParams.get("session") ?? undefined);
+    if (eventPath === "/runtime/status" && req.method === "GET") {
+      if (!guardUiRequest(req, res)) return;
+      viewerJson(res, 200, { server: RUNTIME_IDENTITY });
+      return;
+    }
+    const requestedSession = () => {
+      const stage = stageRuntime(requestUrl.searchParams.get("session") ?? undefined);
+      if (!retainedSessions.has(stage)) retainedSessions.set(stage, acquireStageOperation(stage));
+      return stage;
+    };
     if (eventPath.startsWith("/mesh/")) {
       if (!guardUiRequest(req, res)) return;
       if (eventPath === "/mesh/imports" && req.method === "GET") { viewerJson(res, 200, { ok: true, imports: await meshImports.list() }); return; }
@@ -4738,12 +4876,7 @@ function startViewerServer(): Promise<void> {
             viewerJson(res, 409, { ok: false, error: "agent and viewer owner have different active Studio place filters; align them before commit" });
             return;
           }
-          const defaultBuildId = `stage-${stage.id}`.slice(0, 64);
-          const options = validateStageCommitOptions({
-            mode: data?.mode ?? "update-existing",
-            buildId: data?.buildId ?? defaultBuildId,
-            ...(data?.rootName === undefined ? {} : { rootName: data.rootName }),
-          });
+          const options = sharedStageTools.get("rbx_stage_commit")!.schema.parse(data ?? {}) as CommitInput;
           const result = await commitStage(stage, "user", options);
           viewerJson(res, 200, { ok: true, result, snapshot: stageSnapshot(stage) });
           return;
@@ -4867,7 +5000,10 @@ function startViewerServer(): Promise<void> {
         if (res.headersSent) res.end();
         else viewerJson(res, 500, { ok: false, error: "viewer request failed" });
       }
-    }).finally(() => viewerHandlers.delete(handler));
+    }).finally(() => {
+      for (const release of retainedSessions.values()) release();
+      viewerHandlers.delete(handler);
+    });
   });
   viewerServer = server;
   viewerServerOwner = false;

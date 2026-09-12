@@ -19,8 +19,16 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Validate skill packaging
+        run: npm run skills:check
+      # Provenance records retain their original build time and source commit.
+      # Check emitted source and its embedded revision without rewriting stamps.
+      - name: Check the committed plugin artifact matches its source
+        run: node scripts/gen-rbxmx.mjs --check
       - name: Typecheck and build server for integration tests
         run: npx tsc
+      - name: Stamp the built integration server
+        run: node scripts/postbuild.mjs
       # GitHub's Ubuntu image restricts unprivileged user namespaces via AppArmor, so Chromium
       # aborts with "No usable sandbox!". Re-allow them instead of launching with --no-sandbox,
       # which would drop the sandbox for the pages these suites render.
@@ -38,17 +46,6 @@ jobs:
           BUILDKIT_REACT_RUNTIME: asyncify
       - name: Audit dependencies (must stay clean)
         run: npm audit --audit-level=moderate
-      # BuildKitPlugin.rbxmx is generated from the ModuleScripts in plugin/src/*.luau.
-      # It drifts if someone edits a module and commits without building.
-      # Regenerate the artifact and diff. Uses bash explicitly: the previous `\`-continuation was
-      # interpreted literally by PowerShell on the Windows leg (git saw the path as
-      # "\/BuildKitPlugin.rbxmx").
-      - name: Check the committed plugin artifacts match their source
-        shell: bash
-        run: |
-          node scripts/gen-rbxmx.mjs
-          git diff --exit-code -- plugin/BuildKitPlugin.rbxmx \
-            || { echo "::error::plugin artifacts are stale — run 'npm run build' and commit the result"; exit 1; }
       - name: Check plugin scope oracle
         run: node scripts/check-plugin.mjs
 

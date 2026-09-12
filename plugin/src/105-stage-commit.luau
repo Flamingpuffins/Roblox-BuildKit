@@ -16,6 +16,15 @@ local BUILD_KINDS = {
 	bathtub = true, prop = true,
 }
 local activeToken = nil
+local previews = {}
+local previewOrder = {}
+local function releasePreview(token)
+	local reviewed = previews[token]
+	if reviewed then
+		for _, connection in ipairs(reviewed.connections or {}) do connection:Disconnect() end
+		previews[token] = nil
+	end
+end
 
 -- Builders can yield while CSG completes. Keep the private Detail context and the
 -- target snapshot exclusive across that yield; a second build fails closed instead
@@ -108,6 +117,9 @@ local function validateRequest(args)
 	if type(args) ~= "table" then error("stage commit request must be an object") end
 	if args.mode ~= "append" and args.mode ~= "update-existing" then
 		error("stage commit mode must be 'append' or 'update-existing'")
+	end
+	if args.expectedExisting ~= (args.mode == "update-existing") then
+		error("expectedExisting must be true for update-existing and false for append")
 	end
 	if type(args.buildId) ~= "string" or #args.buildId < 1 or #args.buildId > 64
 		or not string.match(args.buildId, "^[A-Za-z0-9][A-Za-z0-9_-]*$") then
@@ -221,6 +233,83 @@ local function sameInstances(a, b)
 	return true
 end
 
+local function sameValue(a, b)
+	if type(a) ~= type(b) then return false end
+	if type(a) ~= "table" then return a == b end
+	for key, value in pairs(a) do if not sameValue(value, b[key]) then return false end end
+	for key in pairs(b) do if a[key] == nil then return false end end
+	return true
+end
+
+local function targetState(root)
+	local result = {}
+	if not root then return result end
+	local instances = root:GetDescendants()
+	table.insert(instances, root)
+	for _, instance in ipairs(instances) do
+		result[instance] = {
+			parent = instance.Parent, name = instance.Name, attributes = instance:GetAttributes(),
+			cframe = instance:IsA("BasePart") and instance.CFrame or nil,
+			size = instance:IsA("BasePart") and instance.Size or nil,
+			color = instance:IsA("BasePart") and instance.Color or nil,
+			material = instance:IsA("BasePart") and instance.Material or nil,
+			transparency = instance:IsA("BasePart") and instance.Transparency or nil,
+			reflectance = instance:IsA("BasePart") and instance.Reflectance or nil,
+			anchored = instance:IsA("BasePart") and instance.Anchored or nil,
+			canCollide = instance:IsA("BasePart") and instance.CanCollide or nil,
+			canQuery = instance:IsA("BasePart") and instance.CanQuery or nil,
+			canTouch = instance:IsA("BasePart") and instance.CanTouch or nil,
+			castShadow = instance:IsA("BasePart") and instance.CastShadow or nil,
+			massless = instance:IsA("BasePart") and instance.Massless or nil,
+			shape = instance:IsA("Part") and instance.Shape or nil,
+			meshId = instance:IsA("MeshPart") and instance.MeshId or nil,
+			textureId = instance:IsA("MeshPart") and instance.TextureID or nil,
+		}
+	end
+	return result
+end
+
+local function preview(request)
+	local existing = findRoot(request.buildId)
+	if (existing ~= nil) ~= request.expectedExisting then error("stage commit expected-existing condition failed") end
+	if existing and request.rootName and request.rootName ~= existing.Name then error("stage commit rootName does not match the existing buildId root") end
+	if existing then collectOwned(existing, request.buildId) end
+	local rootName = existing and existing.Name or request.rootName or ("BuildKit_" .. request.buildId)
+	ensureNameAvailable(rootName, existing)
+	request.rootName = rootName
+	local token = Core.HttpService:GenerateGUID(false)
+	local payload = { mode = request.mode, buildId = request.buildId, rootName = rootName, expectedExisting = request.expectedExisting, ops = request.ops }
+	local reviewed = { root = existing, state = targetState(existing), payload = Core.HttpService:JSONDecode(Core.HttpService:JSONEncode(payload)), connections = {}, changed = false }
+	previews[token] = reviewed
+	-- Changed covers editable properties beyond the geometry snapshot (scripts,
+	-- meshes, constraints, materials, etc.). Keep the snapshot as a synchronous
+	-- check for geometry/flags when Studio uses deferred signal delivery.
+	if existing then
+		local function changed() reviewed.changed = true end
+		for instance in pairs(reviewed.state) do
+			table.insert(reviewed.connections, instance.Changed:Connect(changed))
+			table.insert(reviewed.connections, instance.AttributeChanged:Connect(changed))
+		end
+		table.insert(reviewed.connections, existing.DescendantAdded:Connect(changed))
+		table.insert(reviewed.connections, existing.DescendantRemoving:Connect(changed))
+	end
+	table.insert(previewOrder, token)
+	if #previewOrder > 16 then releasePreview(table.remove(previewOrder, 1)) end
+	return { targetToken = token, root = { name = rootName, path = "Workspace." .. rootName, exists = existing ~= nil }, count = #request.ops }
+end
+
+local function reviewedTarget(request)
+	local reviewed = previews[request.targetToken]
+	if not reviewed then error("stage commit requires a current native preview targetToken") end
+	if reviewed.changed then error("stage commit target changed since native preview") end
+	local payload = { mode = request.mode, buildId = request.buildId, rootName = request.rootName, expectedExisting = request.expectedExisting, ops = request.ops }
+	if not sameValue(payload, reviewed.payload) then error("stage commit payload changed since native preview") end
+	local current = findRoot(request.buildId)
+	if current ~= reviewed.root or not sameValue(targetState(current), reviewed.state) then error("stage commit target changed since native preview") end
+	if (current ~= nil) ~= request.expectedExisting then error("stage commit expected-existing condition failed") end
+	return reviewed
+end
+
 local function buildCandidate(request, buildOne, token)
 	local candidate = Instance.new("Model")
 	candidate.Name = "__BuildKitStageCandidate_" .. request.buildId
@@ -280,6 +369,7 @@ end
 
 local function apply(request, buildOne, token)
 	local existing = findRoot(request.buildId)
+	if (existing ~= nil) ~= request.expectedExisting then error("stage commit expected-existing condition failed; missing update targets are never created") end
 	if request.mode == "append" and existing then
 		error("stage commit buildId already exists; use update-existing: " .. request.buildId)
 	end
@@ -294,6 +384,7 @@ local function apply(request, buildOne, token)
 
 	local candidate, results = buildCandidate(request, buildOne, token)
 	local revalidateOk, oldOwnedOrFailure = pcall(function()
+		reviewedTarget(request)
 		return revalidateTarget(existing, request, initialName, initialOwned, rootName)
 	end)
 	if not revalidateOk then
@@ -367,14 +458,19 @@ end
 
 local function commit(args, buildOne)
 	local request = validateRequest(args)
-	if type(buildOne) ~= "function" then error("stage commit build callback is unavailable") end
-	local token = enter()
+	if request.preview == true then return preview(request) end
+	local reviewOk, reviewFailure = pcall(reviewedTarget, request)
+	if not reviewOk then releasePreview(request.targetToken); error(reviewFailure) end
+	if type(buildOne) ~= "function" then releasePreview(request.targetToken); error("stage commit build callback is unavailable") end
+	local enterOk, token = pcall(enter)
+	if not enterOk then releasePreview(request.targetToken); error(token) end
 	local ok, result = pcall(function()
 		return recorded("BuildKit stage commit " .. request.buildId, function()
 			return apply(request, buildOne, token)
 		end)
 	end)
 	leave(token)
+	releasePreview(request.targetToken)
 	if not ok then error(result) end
 	return result
 end

@@ -1,5 +1,25 @@
 # BuildKit Stage editing and asset workflows
 
+## Sessions and callable discovery
+
+For isolated work, open `rbx_stage_session` with a unique `session` and
+`initialization:"empty"`; optional `generators` enables only named files. Later
+files remain disabled across refresh/restart. `initialization:"inherit"` keeps
+legacy generator inheritance. Reopening never resets a session. Use `action:"status"`
+for a lookup without creation. Dirty headless drafts are not automatically evicted;
+save wanted output before explicitly closing an owned session with `discard:true`.
+
+Discover current inputs with `rbx_list_tools({query:"rbx_stage_commit",schemas:true})`.
+If a client does not refresh its catalog after enabling a tool, use
+`rbx_stage_invoke({name:"rbx_stage_status",args:{session:"your-session"}})` with the
+same discovered inputs. This narrow route retains schema validation, owner routing,
+text/images and commit guards. Server enablement alone does not prove client refresh.
+
+For evidence and scope, use the shared
+[verification contract](../../buildkit-mirror/references/verification.md). If the
+companion is not installed, read `skills/buildkit-mirror/references/verification.md`
+through `rbx_guidance`.
+
 ## Stable-ID edits
 
 Read `rbx_stage_status` or `rbx_stage_inspect` for the intended session. Inspect
@@ -56,6 +76,18 @@ the intended connected place. Preview placeholders, CSG caps, and approximate
 materials are not engine certification; inspect warnings and coverage.
 
 `rbx_stage_commit` is explicit live insertion/replacement, not a save operation.
-Inspect the current enabled payload and exact target before an authorized commit.
+Read current status, then call commit `action:"preview"` with `instanceEpoch` from
+status `instance`, `expectedRevision`, `mode`, `buildId`, and `expectedExisting`.
+Use `expectedExisting:false` for append and `true` for update-existing. Review the
+returned root/path, loaded Studio session, enabled generators, operation count,
+payload digest, and complete replacement scope. Call `action:"commit"` with the
+same inputs, returned `rootName`, and `reviewToken`. A changed payload, revision,
+instance, target or native root invalidates the review. Missing update roots fail;
+they never turn into a new root. An ambiguous Studio target must be resolved first.
+
+Updating replaces the complete owned payload of that managed Workspace root, not
+one nested Model. Foreign descendants inside owned content fail the ownership gate;
+unrelated root siblings stay intact. The temporary rollback buffer is not an archive.
 Then verify Studio hierarchy/properties and relevant collision/navigation/play
-behavior. Do not claim a staged patch fixed live geometry before committing it.
+behavior when those checks belong to the requested outcome, following the shared
+contract. Do not claim a staged patch fixed live geometry before committing it.

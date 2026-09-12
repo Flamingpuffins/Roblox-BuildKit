@@ -5,7 +5,25 @@ description: Set up or maintain a portable BuildKit checkout and Roblox file wor
 
 # BuildKit tooling
 
+For installation and updates, use the checkout's `npm run setup:codex` or
+`npm run setup:claude`; `-- --print` previews the registration and skill plan.
+Codex setup installs the chosen skills and their declared companions, reuses an
+existing BuildKit installation, and preserves unrelated configuration. Run
+`npm run skills:check` for source packaging; use its installed-directory option
+to compare actual installed files with the source. See the checkout README or
+read `skills/README.md` through `rbx_guidance` for supported flags.
+
+For geometry conversion changes, read
+[primitive translation](references/primitive-translation.md), including the
+versioned fixture and native observation probe. A precise scene dump preserves
+geometry and explicit readback fields; it is not a full archive of every Instance
+attribute, flag, script, constraint, pivot, or hierarchy state.
+
 ## Respect the existing source of truth
+
+For stale components or build identity, read
+[running component versions](references/runtime-versions.md). Status reports the
+code loaded by each process/plugin, including shared bridge/viewer owners.
 
 Locate the requested checkout and inspect `package.json`, lockfile, project maps,
 and dirty changes first. Reuse installed tools and repository scripts. Do not add
