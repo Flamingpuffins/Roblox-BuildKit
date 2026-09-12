@@ -22,6 +22,12 @@ export class StageSessionRegistry {
 
   constructor(private readonly maxSessions = MAX_STAGE_SESSIONS) {}
 
+  lookup(value?: unknown): StageState | undefined {
+    const session = this.sessions.get(stageSessionId(value));
+    if (session) session.lastActive = Date.now();
+    return session?.state;
+  }
+
   get(value?: unknown): StageState {
     const id = stageSessionId(value);
     const existing = this.sessions.get(id);

@@ -36,6 +36,13 @@ Windows tooling for building Roblox scenes with an AI agent. The repository cont
 
 Tool JSON is compact by default. `rbx_list_tools` returns 20 matches per page; follow
 `nextOffset` with `offset`, or request `limit` (up to 100). Use `details:true` for tool descriptions.
+Use `schemas:true` with a narrow query for authoritative input schemas, including
+disabled tools. If the client does not refresh its catalog, the always-available
+`rbx_stage_invoke({name:"rbx_stage_status",args:{session:"example"}})` calls supported
+Stage tools through the same validation and shared-owner routes, retaining image results
+and commit guards. `rbx_enable_tools` reports server enablement; client catalog ingestion
+is separate. The integration tests observe notification delivery and `tools/list`
+refresh with the SDK client, without attributing another client's failure to the server.
 `rbx_animation` saves/exports return summaries and artifact paths; `details:true` includes
 full payloads, while `action:"state"` still returns the editable document.
 `rbx_ui` omits repeated document/runtime trees by default; use `details:true` for full
@@ -59,7 +66,7 @@ git clone https://github.com/zouploop/BuildkitMCP.git
 cd BuildkitMCP
 npm ci
 npm run build
-npm run setup
+npm run setup:codex
 ```
 
 `npm run build` compiles `src/`, regenerates `plugin/BuildKitPlugin.rbxmx`, validates the
@@ -68,22 +75,51 @@ folder exists. If automatic installation is skipped, copy
 `plugin/BuildKitPlugin.rbxmx` into the folder opened by Studio's **Plugins → Plugins
 Folder** command.
 
-`npm run setup` registers this checkout's absolute `dist/index.js` path with **Claude Code**
-at user scope. It replaces a stale user-scoped BuildKit entry after the checkout moves.
-If the `claude` command is unavailable, it prints that registration command without changing
-configuration. Use `npm run setup -- --print` for print-only mode. For Codex or another MCP
-client, configure a local stdio server using `node` and the absolute path to `dist/index.js`
-through that client's MCP settings. Setup does not install the separate official Studio MCP.
+`npm run setup:codex` registers this checkout's absolute `dist/index.js` with the
+**Codex CLI** and installs all BuildKit skills, including Mirror and companion references.
+Run the same command after an update or checkout move. A matching MCP registration is reused;
+a moved Codex entry changes only its command/args, retaining environment variables, timeouts,
+other settings, and a configuration backup. Setup does not append duplicate server entries.
+Codex must be on `PATH`; its `CODEX_HOME` is respected for MCP configuration.
+
+New Codex skill installs use `~/.agents/skills`. If BuildKit is already installed under
+`$CODEX_HOME/skills` (normally `~/.codex/skills`), setup updates that location instead.
+If both locations contain BuildKit, specify the intended location with `--skills-dir`
+and review the duplicate copies. This follows the current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
+and [MCP registration commands](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+
+```powershell
+npm run setup:codex -- --print
+npm run setup:codex -- --skills buildkit,roblox-building
+npm run setup:codex -- --skills-dir "C:\path\to\agent\skills"
+npm run setup:claude
+```
+
+`--print` (or `--dry-run`) previews registration, destination, and dependency closure
+without calling an agent CLI or writing files. `--skills` selects a comma-separated subset;
+required companions are always included. Updated skill folders are compared byte for byte
+with source, and prior changed copies are retained in `.buildkit-skill-backups` beside the
+skills directory. Unrelated skill folders are left in place. `--no-skills` only registers MCP.
+`npm run setup` remains the Claude Code alias; `setup:claude` registers at user scope and
+installs into `~/.claude/skills`. Setup does not install the separate official Studio MCP.
 
 Restart Studio after the first build. The **BuildKit** toolbar button starts enabled; its
 highlighted state means the plugin is polling. The plugin and MCP server may start in
 either order and reconnect automatically.
 
-After updating, rebuild and restart the BuildKit server to load backend changes, restart
-Studio to load the regenerated plugin, and refresh browser pages after saving unsaved drafts.
-For build verification without installing the plugin, use `npx tsc`,
+After updating, run `npm ci`, `npm run build`, and `npm run setup:codex` (or `setup:claude`).
+Reconnect BuildKit MCP and reload the agent's skills, restart Studio to load the regenerated
+plugin, and refresh browser pages after saving unsaved drafts. For build verification without
+installing the plugin, use `npm run skills:check`, `npx tsc`,
 `node scripts/gen-rbxmx.mjs --no-install`, `node scripts/check-plugin.mjs`, and
 `node scripts/postbuild.mjs`.
+
+`npm run skills:check` validates the manifest, relative links, required companions, and a
+temporary installation against source. The same gate runs during build and `npm pack`.
+To audit an existing complete installation without modifying it, run
+`npm run skills:check -- --installed "C:\path\to\agent\skills"`.
+For a partial installation, add the same `--skills buildkit,roblox-building` selection;
+the check includes its required companions.
 
 ## Architecture
 
@@ -241,8 +277,8 @@ Library panel and can be enabled or disabled there.
 - **Recent** saves or restores complete Stage snapshots and can export a `.bkstage` file.
 - **Build** replays the construction order without changing Stage. Use the slider to scrub
   through the build, or enable **auto** to replay after Stage changes.
-- **Port to Roblox** sends the enabled Stage snapshot to Studio. This is the point where
-  Stage work changes the live Roblox place.
+- **Port to Roblox** opens a review of the enabled Stage snapshot, managed root and
+  connected Studio target. Commit sends only that reviewed payload to Studio.
 
 #### Panels and options
 
@@ -261,6 +297,16 @@ Studio `target` to check primitive positions, rotation matrices, sizes, and shap
 Stage. Comparison reports partial coverage for old plugins, truncated reads, and unsupported
 surfaces; it does not certify materials or rendered CSG fidelity. Automatic Studio build QA
 is report-only; Studio-side repairs require an explicit `rbx_qa` call with `fix:true`.
+
+For geometric connectivity, `rbx_qa` accepts `contacts` with exact native part paths,
+declared assemblies (including nested groups), and required part-local attachment
+points. Supported unmeshed boxes use native CFrames and sizes independently of query
+or collision flags. Query eligibility, unsupported shapes, snapshot scope and budgets
+remain explicit. See [native contact QA](skills/buildkit-testing/references/native-contact-qa.md).
+For all building evidence, use the shared
+[verification contract](skills/buildkit-mirror/references/verification.md): fresh Mirror
+and native readback for spatial claims, with native appearance and runtime checks
+when those outcomes belong to the task.
 
 `rbx_stage_status` returns the current `instance` epoch and revision. `rbx_stage_inspect` returns
 stable operation/part IDs in bounded pages (`offset`/`limit`), or a change-aware delta with
@@ -315,6 +361,25 @@ Headless prop workers use separate Stage sessions (maximum six) through
 `rbx_stage_build`, `rbx_stage_status`, `rbx_stage_inspect`, `rbx_stage_render`, and `rbx_stage_clear`, then save
 winners with `rbx_library_save`. Those sessions do not touch Studio until explicitly
 committed.
+
+Open isolated sessions with `rbx_stage_session({session:"worker-a",initialization:"empty"})`.
+An optional `generators` list selects the only enabled files, including after new files
+appear or the server restarts. `initialization:"inherit"` keeps the original inheritance
+behavior; the default session retains it. Reopening does not reset a session.
+`action:"status"` looks up without creating; capacity pressure never evicts dirty drafts.
+Save wanted output, close the session's viewer tabs, and use `action:"close",discard:true`
+to explicitly discard an owned draft. Manual drafts are still in memory: save them before
+a process restart.
+
+For MCP commits, read Stage status, then call `rbx_stage_commit` with `action:"preview"`,
+`instanceEpoch` from status `instance`, `expectedRevision`, `mode`, `buildId` and
+`expectedExisting` (`false` for append, `true` for update-existing). Review the returned
+root, enabled generators, operation count, payload digest and Studio session. Commit
+with the same fields, returned `rootName` and `reviewToken`. Changes to the revision,
+instance, payload or target invalidate the review; missing update targets never become
+new roots. Update replaces the managed root's complete owned payload, and its temporary
+rollback backup is not a permanent archive. General nested-root updates remain outside
+this contract.
 
 ### Mirror
 
@@ -649,7 +714,9 @@ camera and panel layout. Pending user edits are allowed to finish first; failed,
 unacknowledged edits are retained instead of overwritten. Mirror keeps its own autosync.
 Different viewer ports intentionally remain independent.
 
-For final Roblox materials, lighting, CSG, and runtime verification, the clean Studio path is:
+Follow the [verification contract](skills/buildkit-mirror/references/verification.md):
+use fresh Mirror and native readback for spatial checks, native captures for requested
+appearance checks, and Play tests for changed runtime behavior. For native appearance capture:
 
 1. call `rbx_frame` to calculate camera coordinates;
 2. pass those coordinates to the official Roblox Studio MCP `screen_capture` tool.
@@ -662,9 +729,10 @@ those tools. The fallback uses the plugin's
 Studio client area only when the crop cannot be resolved.
 
 `rbx_library_save`, `rbx_library_list`, and `rbx_stage_commit` now return compact metadata
-or QA summaries by default. Stage MCP commits require explicit `mode` (`append` or
-`update-existing`) and stable `buildId`; the legacy HTTP viewer commit defaults to an
-idempotent `update-existing` root per Stage session when those fields are omitted. Use
+or QA summaries by default. Both MCP and browser commits require a reviewed preview,
+explicit `mode` (`append` or `update-existing`), stable `buildId`, expected target existence,
+and matching Stage epoch/revision. The preview binds a one-use token to the exact payload
+and Studio target; a missing update target fails. Use
 `detail:true` for full output, and `file:"Preset.json"` on library list to fetch only one
 preset's geometry.
 
@@ -674,7 +742,8 @@ iteration; save reusable props in the library instead of repeating full part lis
 return artifact paths plus compact findings from subagents. Batch independent work, but
 remember that multiple images still cost image tokens. Savings depend on the model's
 image processing and harness—PNG compression and fewer tool calls do not by themselves
-guarantee lower token usage. Keep a final whole-map and Studio verification pass.
+guarantee lower token usage. Finish with the spatial, appearance, and runtime checks
+required by the changed surfaces and the task's existing scope.
 
 ### Universal renderer video
 
@@ -757,9 +826,11 @@ clones do not include it and otherwise run unchanged.
 
 ## Agent skills
 
-Copy an individual folder from [skills/](skills/), including its license when
-present, into your agent's configured skill directory. The skills use live BuildKit
-tool discovery and do not require a personal checkout path.
+Use the setup commands above to install [skills/](skills/) with their declared companion
+folders and licenses. For manual installation, copy the selected folders plus their
+dependency closure from [skills/manifest.json](skills/manifest.json). A building-only
+copy can read missing Mirror guidance via `rbx_guidance`; its entrypoint provides the
+exact paths. The skills do not require a personal checkout path.
 
 | Skill | Focus |
 |---|---|
@@ -784,6 +855,13 @@ are additional focused workflows, not replacement copies of those skills.
 
 ## Development
 
+`rbx_status` reports the running MCP server, actual bridge/viewer owners and endpoints,
+build Git commit/timestamp, and each loaded plugin revision/session. Compare
+`matchesBridgeBuild` to detect a server/plugin build mismatch, then inspect both identities;
+unknown metadata is reported explicitly.
+Build provenance is stamped into artifacts and captured at process/plugin load, so a
+new checkout HEAD or copied plugin file cannot impersonate a reloaded component.
+
 ```powershell
 npm ci
 npm run build
@@ -791,7 +869,9 @@ npm test
 ```
 
 `plugin/src/*.luau` is the plugin source of truth. `plugin/BuildKitPlugin.rbxmx` is the
-generated install artifact and CI verifies that it matches. The tracked tests cover
+generated install artifact. `node scripts/gen-rbxmx.mjs --check` verifies that it
+matches source without rewriting its original build provenance; CI runs this check.
+The tracked tests cover
 the bridge and HTTP/MCP server, stores and schemas, Studio contracts, and real-browser
 workbench interactions, including animation, telemetry deletion, and renderer cleanup.
 CI builds TypeScript, runs tests on Windows and Linux, exercises React JSPI and Asyncify,

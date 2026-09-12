@@ -1039,7 +1039,9 @@ Parametric.regenBuildKit = function(model)
 	local preparedMesh = imported and MeshImport.prepare(spec) or nil
 	local col = model:GetAttribute("Color")
 	if typeof(col) == "Color3" then
-		spec.color = { math.floor(col.R * 255 + 0.5), math.floor(col.G * 255 + 0.5), math.floor(col.B * 255 + 0.5) }
+		-- Keep the native attribute precision through regeneration; integer display
+		-- serialization is for readback presentation, not rebuilding geometry.
+		spec.color = { col.R * 255, col.G * 255, col.B * 255 }
 	end
 	local currentPivot = model:GetPivot()
 	local pivotOffset = model:GetAttribute("BuildKitRegenPivotOffset")

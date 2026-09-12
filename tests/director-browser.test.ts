@@ -87,7 +87,7 @@ async function selectDockTab(page: Page, label: string) {
 }
 
 describe("Director browser integration", () => {
-  it('captures terrain into the shared viewport and clears it when restoring a legacy scene', async () => {
+  it('captures terrain into the shared viewport and clears it when restoring a legacy scene', { tags: ["director-capture"], timeout: 150_000 }, async () => {
     const page = await open();
     try {
       await setScene(page);
@@ -105,7 +105,7 @@ describe("Director browser integration", () => {
       expect(await page.$eval('#terrain-remove', node => (node as HTMLButtonElement).disabled)).toBe(true);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 150_000);
+  });
   it('splits prop sources into accessible AI and User tabs without Studio capture or a preset dropdown', async () => {
     const page = await open();
     try {
@@ -127,7 +127,7 @@ describe("Director browser integration", () => {
       expect(errors).toEqual([]);
     } finally { await page.close(); }
   }, 150_000);
-  it('opens shot thumbnails in a large modal, preserves the scene, and dismisses outside the photo or with Escape', async () => {
+  it('opens shot thumbnails in a large modal, preserves the scene, and dismisses outside the photo or with Escape', { tags: ["director-capture"], timeout: 150_000 }, async () => {
     const page = await open();
     try {
       await setScene(page); await page.click('#capture');
@@ -155,7 +155,7 @@ describe("Director browser integration", () => {
       expect(await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.props)).toEqual([]);
       expect(errors).toEqual([]);
     } finally { saved = undefined; await page.close(); }
-  }, 150_000);
+  });
   it('undoes and redoes grouped lighting, camera and prop edits, supports history jumps, and preserves text undo', async () => {
     const page = await open();
     // Report the stalled browser step before the overall test deadline hides it.
@@ -209,7 +209,7 @@ describe("Director browser integration", () => {
       expect(errors).toEqual([]);
     } finally { await page.close(); }
   }, 150_000);
-  it("captures unconfigured image and skybox modes with the selected solid color and reports the fallback", async () => {
+  it("captures unconfigured image and skybox modes with the selected solid color and reports the fallback", { tags: ["director-capture"], timeout: 150_000 }, async () => {
     const page = await open(true);
     try {
       const result = await page.evaluate(async fixture => {
@@ -230,8 +230,8 @@ describe("Director browser integration", () => {
       expect(result.uploadClicks).toBe(0);
       for (const item of result.results) { expect(item.samePixels).toBe(true); expect(item.warning).toContain('solid-color fallback'); expect(item.status).toContain('solid-color fallback'); }
     } finally { await page.close(); }
-  }, 150_000);
-  it("wraps a saved panorama around the camera instead of stretching a flat backdrop", async () => {
+  });
+  it("wraps a saved panorama around the camera instead of stretching a flat backdrop", { tags: ["director-capture"], timeout: 150_000 }, async () => {
     const page = await open();
     try {
       const result = await page.evaluate(async fixture => {
@@ -265,9 +265,9 @@ describe("Director browser integration", () => {
       await page.waitForFunction(() => (window as any).__buildkitDirectorReady.scene.lighting.backgroundMode === "skybox");
       expect(errors).toEqual([]);
     } finally { saved = undefined; await page.close(); }
-  }, 150_000);
+  });
 
-  it("uses Stage-style gizmos, commits drags, and excludes editor visuals from captures", async () => {
+  it("uses Stage-style gizmos, commits drags, and excludes editor visuals from captures", { tags: ["director-capture"], timeout: 150_000 }, async () => {
     const page = await open();
     try {
       const scene = directorSceneSchema.parse({ ...fixture, camera: { ...fixture.camera, position: [8, 6, 12], target: [0, 1, 0] }, props: [{ source: "library", name: "Crate", position: [0, 1, 0], rotation: [0, 0, 0], scale: 1, size: [2, 2, 2], colour: "7aa2d8", ops: [{ action: "build", args: { kind: "prop", center: [0, 0, 0], parts: [{ shape: "box", pos: [0, 0, 0], size: [2, 2, 2], color: [122, 162, 216] }] } }] }] });
@@ -340,7 +340,7 @@ describe("Director browser integration", () => {
       await page.goto("about:blank");
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 150_000);
+  });
 
   it("owns its canvas, applies camera changes, saves/restores them and separates grid from ground", async () => {
     const page = await open();
@@ -438,7 +438,7 @@ describe("Director browser integration", () => {
     }
   }, 150_000);
 
-  it("uploads an image backdrop, renders it through the actual capture path, and saves/restores it", async () => {
+  it("uploads an image backdrop, renders it through the actual capture path, and saves/restores it", { tags: ["director-capture"], timeout: 150_000 }, async () => {
     saved = undefined;
     const page = await open();
     try {
@@ -500,7 +500,7 @@ describe("Director browser integration", () => {
       const restored = await page.evaluate(() => (window as any).__buildkitDirectorReady.scene.lighting);
       expect(restored.backdrop).toMatch(/^data:image\//);
     } finally { await page.close(); }
-  }, 150_000);
+  });
 
   it("keeps the latest backdrop when an earlier image decode resolves last", async () => {
     const page = await open();
@@ -600,7 +600,7 @@ describe("Director browser integration", () => {
     } finally { await page.close(); }
   }, 150_000);
 
-  it("renders an image prop through the renderer and returns a pixel-bearing PNG", async () => {
+  it("renders an image prop through the renderer and returns a pixel-bearing PNG", { tags: ["director-capture"], timeout: 150_000 }, async () => {
     const page = await open(true);
     try {
       const result = await page.evaluate(async (fixture) => {
@@ -621,5 +621,5 @@ describe("Director browser integration", () => {
       expect(result.canvas).toEqual([640, 360]); expect(result.redPixels).toBeGreaterThan(100); expect(result.libraryDisplay).toBe("none"); expect(result.panelsVisible).toBe(0);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
-  }, 150_000);
+  });
 });

@@ -5,6 +5,10 @@ description: Operate or troubleshoot BuildKit MCP and its Roblox Studio bridge, 
 
 # BuildKit Studio MCP
 
+Use the [verification contract](../buildkit-mirror/references/verification.md) for
+spatial, appearance, and runtime claims. If the companion is not installed, call
+`rbx_guidance` with `{"path":"skills/buildkit-mirror/references/verification.md"}`.
+
 ## Discover before acting
 
 Search `rbx_list_tools` and enable exact results with `rbx_enable_tools`. Read the
@@ -14,16 +18,22 @@ place-name filter is not another MCP server's Studio ID. When multiple places
 match, resolve ambiguity before mutation. Never bootstrap a second bridge merely
 because a specialist tool is initially hidden.
 
+`rbx_list_tools({query:"rbx_stage_commit",schemas:true})` returns authoritative
+JSON inputs even when a tool is disabled. Server enablement does not establish
+that the client refreshed `tools/list`. Use the always-available `rbx_stage_invoke`
+for a listed Stage operation when that refresh is unavailable; it uses the same
+schemas, shared owner and commit guards, including native target identity.
+
 ## Match the surface to the task
 
 - Stage is a construction preview; Mirror reflects Studio. `rbx_stage_render`
   does not modify Studio, and a Stage edit is not a committed place edit.
 - For existing-place layout, pair `rbx_map` data with `rbx_mirror_render` images.
   `rbx_scene_dump` refreshes the browser snapshot but does not return an image.
-  For map gaps, placement, contacts, and clearances, use only Mirror plus current
-  renderer/snapshot data; do not substitute Studio screenshots. Browser appearance
-  is not an in-game quality verdict. Native visual/runtime tests require a separate
-  user request. Read `buildkit-mirror` for camera controls and coverage limitations.
+  Follow the verification contract for scope, coverage, and freshness. Read the
+  installed `buildkit-mirror` skill for camera controls, or request
+  `skills/buildkit-mirror/SKILL.md` through `rbx_guidance`. Choose native checks
+  from the requested outcome and task authorization already established.
 - Use `rbx_map` for bounded inspection and `rbx_apply` for scoped existing-object
   changes. Check coverage/truncation before treating returned parts as exhaustive.
 - UI Workbench uses `rbx_ui`, separate from Stage state. Read current revisions
@@ -64,6 +74,10 @@ than reusing the BuildKit place-name filter.
 
 On stale/disconnected results, inspect connection and process ownership before
 repeating writes. A timeout does not prove that a mutation failed: read back first.
+`rbx_status` distinguishes the local MCP process from bridge/viewer owners and
+reports build commit/time and loaded plugin revisions. Unknown metadata or a
+`matchesBridgeBuild:false` result identifies a component needing investigation;
+the current source HEAD alone does not establish which code a running process uses.
 Use `rbx_dev_reload` only for an authorized server-code refresh, not as a default
 repair for every tool error. Do not kill unrelated listeners or restart Studio
 without scope to do so.

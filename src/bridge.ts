@@ -14,20 +14,31 @@
 // poll loop reconnects on its own), so there's no single point of failure.
 import http from "node:http";
 import { loadConfig, saveConfig, CONFIG_PATH } from "./config.js";
+import { parseBuildInfo, RUNTIME_IDENTITY, type PluginIdentity, type RuntimeIdentity } from "./runtime-info.js";
 
 // ctx separates the Edit-datamodel plugin ("edit") from the in-game runtime
 // harness ("runtime") so a play-mode rbx_run never gets grabbed by the editor
 // poller (and vice versa). Both poll the same bridge; ctx is the routing key.
-type Cmd = { id: string; action: string; args: unknown; targetPlace: string | null; targetCtx: string };
+type Cmd = { id: string; action: string; args: unknown; targetPlace: string | null; targetCtx: string; targetSession?: string };
 type Pending = {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
 };
-type Waiter = { fn: (c: Cmd | null) => void; place: string; ctx: string };
+type Waiter = { fn: (c: Cmd | null) => void; place: string; ctx: string; sessionId: string | null };
 type MirrorHandler = (place: string, dump: unknown) => boolean | Promise<boolean>;
 
 const POLL_HOLD_MS = 25_000; // how long /poll is held open when idle
+
+export type BridgeStatus = {
+  endpoint: string;
+  mode: "owner" | "client";
+  owner: RuntimeIdentity | null;
+  plugins: PluginIdentity[];
+  connectedPlaces: string[];
+  runtimePlaces: string[];
+  error?: string;
+};
 
 // A command targeted at `target` may run on a poller named `place` when no filter
 // is set (target null) or the poller's place contains the filter (case-insensitive).
@@ -49,6 +60,7 @@ export class Bridge {
   private activePlace: string | null = null;
   private places = new Map<string, number>(); // edit place name -> last poll time
   private runtimePlaces = new Map<string, number>(); // play-mode harness place -> last poll
+  private plugins = new Map<string, PluginIdentity>();
   // Shared-bridge state. "owner" runs the HTTP server the plugin polls; "client"
   // forwards commands to the owner. clientPlaces/* cache the owner's place lists so
   // the (synchronous) listPlaces() getters still work in client mode.
@@ -72,6 +84,8 @@ export class Bridge {
   // pushing secrets. Not a defense against a pre-existing port squatter — it receives the
   // token from the plugin's own request — so the config file + trust model stay documented.
   private token = "";
+
+  constructor(private readonly runtimeIdentity: RuntimeIdentity = RUNTIME_IDENTITY) {}
 
   async start(port: number, tokenOverride?: string): Promise<void> {
     const lifecycle = ++this.lifecycle;
@@ -297,6 +311,45 @@ export class Bridge {
     return this.freshPlaces(this.runtimePlaces, this.clientRuntimePlaces);
   }
 
+  private localPlugins(): PluginIdentity[] {
+    const now = Date.now();
+    for (const [key, plugin] of this.plugins) if (now - Date.parse(plugin.lastSeenAt) >= 30_000) this.plugins.delete(key);
+    return [...this.plugins.values()];
+  }
+
+  private localStatus(): BridgeStatus {
+    return { endpoint: `http://127.0.0.1:${this.port}`, mode: "owner", owner: this.runtimeIdentity,
+      plugins: this.localPlugins(), connectedPlaces: this.listPlaces(), runtimePlaces: this.listRuntimePlaces() };
+  }
+
+  // Read the actual owner, which can differ from this MCP process and checkout.
+  async getStatus(): Promise<BridgeStatus> {
+    if (this.mode === "owner") return this.localStatus();
+    try {
+      const status = await this.httpJson("GET", "/status", null, 3000);
+      if (!status?.owner || !Array.isArray(status.plugins) || !Array.isArray(status.connectedPlaces) || !Array.isArray(status.runtimePlaces)) {
+        throw new Error("bridge owner does not expose runtime metadata; rebuild and reconnect that server");
+      }
+      this.clientPlaces = status.connectedPlaces;
+      this.clientRuntimePlaces = status.runtimePlaces;
+      return { ...status, endpoint: `http://127.0.0.1:${this.port}`, mode: "client" };
+    } catch (error) {
+      return { endpoint: `http://127.0.0.1:${this.port}`, mode: "client", owner: null, plugins: [],
+        connectedPlaces: this.listPlaces(), runtimePlaces: this.listRuntimePlaces(), error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // Guarded commits require an exact live loaded-plugin identity, including when
+  // multiple Studio windows have the same place name. Legacy pollers fail closed.
+  async resolveEditTarget(): Promise<{ sessionId: string; place: string }> {
+    const status = await this.getStatus();
+    if (status.error) throw new Error(status.error);
+    const matches = status.plugins.filter(plugin => plugin.context === "edit" && placeMatches(plugin.place, this.activePlace));
+    if (matches.length !== 1) throw new Error(`Expected one connected Studio target matching the active place filter; found ${matches.length}`);
+    if (!matches[0].sessionId) throw new Error("Studio plugin has no session identity; rebuild and reload the updated plugin before a guarded commit");
+    return { sessionId: matches[0].sessionId, place: matches[0].place };
+  }
+
   // Plugin-side autosync pushes its already-serialized scene dump through the same
   // authenticated localhost boundary as commands. The owner handles the browser fan-out.
   setMirrorHandler(handler: MirrorHandler | undefined) {
@@ -311,10 +364,10 @@ export class Bridge {
   // which poller serves it: "edit" (default, the Studio plugin) or "runtime"
   // (the in-game harness, only alive during Play). In client mode this forwards
   // to the owner bridge over HTTP.
-  sendCommand(action: string, args: unknown = {}, timeoutMs = 30_000, ctx = "edit"): Promise<any> {
+  sendCommand(action: string, args: unknown = {}, timeoutMs = 30_000, ctx = "edit", targetSession?: string): Promise<any> {
     if (this.stopping) return Promise.reject(new Error("bridge is stopping"));
-    if (this.mode === "client") return this.submitRemote(action, args, timeoutMs, ctx);
-    return this.sendLocal(action, args, timeoutMs, ctx);
+    if (this.mode === "client") return this.submitRemote(action, args, timeoutMs, ctx, targetSession);
+    return this.sendLocal(action, args, timeoutMs, ctx, this.activePlace, targetSession);
   }
 
   // Owner-side command dispatch: queue + wait for /result. targetPlace defaults to
@@ -325,11 +378,16 @@ export class Bridge {
     args: unknown,
     timeoutMs: number,
     ctx: string,
-    targetPlace: string | null = this.activePlace
+    targetPlace: string | null = this.activePlace,
+    targetSession?: string,
   ): Promise<any> {
     if (this.stopping) return Promise.reject(new Error("bridge is stopping"));
+    if (targetSession !== undefined && (!targetSession || !this.localPlugins().some(plugin =>
+      plugin.sessionId === targetSession && plugin.context === ctx && placeMatches(plugin.place, targetPlace)))) {
+      return Promise.reject(new Error("Reviewed Studio target is missing, stale, or outside the active place filter"));
+    }
     const id = "c" + ++this.seq;
-    const cmd: Cmd = { id, action, args, targetPlace, targetCtx: ctx };
+    const cmd: Cmd = { id, action, args, targetPlace, targetCtx: ctx, ...(targetSession === undefined ? {} : { targetSession }) };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -347,7 +405,7 @@ export class Bridge {
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       // hand straight to a matching idle poller if one is waiting, else queue it.
-      const wi = this.waiters.findIndex((w) => w.ctx === ctx && placeMatches(w.place, cmd.targetPlace));
+      const wi = this.waiters.findIndex((w) => w.ctx === ctx && placeMatches(w.place, cmd.targetPlace) && (!cmd.targetSession || w.sessionId === cmd.targetSession));
       if (wi >= 0) {
         const [w] = this.waiters.splice(wi, 1);
         w.fn(cmd);
@@ -365,10 +423,11 @@ export class Bridge {
     args: unknown,
     timeoutMs: number,
     ctx: string,
+    targetSession?: string,
     attempt = 0
   ): Promise<any> {
     if (this.stopping) throw new Error("bridge is stopping");
-    const body = { action, args, ctx, timeoutMs, targetPlace: this.activePlace };
+    const body = { action, args, ctx, timeoutMs, targetPlace: this.activePlace, targetSession };
     try {
       const r = await this.httpJson("POST", "/submit", body, timeoutMs + 5000);
       if (this.stopping) throw new Error("bridge is stopping");
@@ -379,8 +438,8 @@ export class Bridge {
     } catch (e: any) {
       const gone = e && (e.code === "ECONNREFUSED" || e.code === "ECONNRESET");
       if (!this.stopping && gone && attempt < 3) {
-        if (await this.tryPromote()) return this.sendLocal(action, args, timeoutMs, ctx);
-        return this.submitRemote(action, args, timeoutMs, ctx, attempt + 1);
+        if (await this.tryPromote()) return this.sendLocal(action, args, timeoutMs, ctx, this.activePlace, targetSession);
+        return this.submitRemote(action, args, timeoutMs, ctx, targetSession, attempt + 1);
       }
       throw e;
     }
@@ -453,8 +512,8 @@ export class Bridge {
   }
 
   // Pop the first queued command this poller (place + ctx) is allowed to run.
-  private takeFor(place: string, ctx: string): Cmd | undefined {
-    const i = this.queue.findIndex((c) => c.targetCtx === ctx && placeMatches(place, c.targetPlace));
+  private takeFor(place: string, ctx: string, sessionId: string | null): Cmd | undefined {
+    const i = this.queue.findIndex((c) => c.targetCtx === ctx && placeMatches(place, c.targetPlace) && (!c.targetSession || c.targetSession === sessionId));
     if (i < 0) return undefined;
     return this.queue.splice(i, 1)[0];
   }
@@ -476,6 +535,12 @@ export class Bridge {
       return;
     }
     const url = req.url || "";
+    if (req.method === "GET" && url === "/status") {
+      if (this.rejectBrowser(req, res) || !this.requireToken(req, res)) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(this.localStatus()));
+      return;
+    }
     if (req.method === "POST" && url === "/telemetry/ingest") {
       if (this.rejectBrowser(req, res) || !this.requireToken(req, res) || !this.requireJson(req, res)) return;
       if (!this.telemetryHandler) { res.writeHead(503); res.end("telemetry unavailable"); return; }
@@ -489,11 +554,20 @@ export class Bridge {
       const place = params.get("place") || "";
       const ctx = params.get("ctx") || "edit";
       if (place) (ctx === "runtime" ? this.runtimePlaces : this.places).set(place, Date.now());
+      let identity: any = null;
+      const header = req.headers["x-buildkit-plugin"];
+      if (typeof header === "string" && header.length <= 4096) {
+        try { identity = JSON.parse(header); } catch { /* legacy/invalid metadata remains unknown */ }
+      }
+      const sessionId = typeof identity?.sessionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(identity.sessionId) ? identity.sessionId : null;
+      if (place) this.plugins.set(`${ctx}:${sessionId ?? `legacy:${place}`}`, {
+        sessionId, place, context: ctx, lastSeenAt: new Date().toISOString(), build: parseBuildInfo(identity?.build),
+      });
       // Echo a positive auth signal back so the plugin can confirm this is the real server
       // before it pushes secrets. Header-only: the poll body stays a command (or empty).
       const headers = { "Content-Type": "application/json", "X-BuildKit-Auth": this.token ? "ok" : "" };
 
-      const cmd = this.takeFor(place, ctx);
+      const cmd = this.takeFor(place, ctx, sessionId);
       if (cmd) {
         res.writeHead(200, headers);
         res.end(JSON.stringify(cmd));
@@ -507,7 +581,7 @@ export class Bridge {
         res.writeHead(200, headers);
         res.end(c ? JSON.stringify(c) : "");
       };
-      const waiter: Waiter = { fn, place, ctx };
+      const waiter: Waiter = { fn, place, ctx, sessionId };
       this.waiters.push(waiter);
       const t = setTimeout(() => {
         if (done) return;
@@ -612,7 +686,7 @@ export class Bridge {
           return;
         }
         const tmo = typeof d.timeoutMs === "number" ? d.timeoutMs : 30_000;
-        this.sendLocal(d.action, d.args ?? {}, tmo, d.ctx || "edit", d.targetPlace ?? null)
+        this.sendLocal(d.action, d.args ?? {}, tmo, d.ctx || "edit", d.targetPlace ?? null, d.targetSession)
           .then((result) => this.endSubmit(res, { ok: true, result }))
           .catch((err: Error) => this.endSubmit(res, { ok: false, error: String(err?.message || err) }));
       });

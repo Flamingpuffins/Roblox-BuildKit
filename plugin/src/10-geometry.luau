@@ -576,6 +576,17 @@ local function sceneDump(inst, cap, includePart, precise)
 		if precise then
 			entry.cframe = { p.CFrame:GetComponents() }
 			entry.exactSize = { p.Size.X, p.Size.Y, p.Size.Z }
+			-- Raw native Color3 channels; `color` above remains rounded 0..255
+			-- display serialization. Do not infer native quantization from it.
+			entry.colorNormalized = { p.Color.R, p.Color.G, p.Color.B }
+			entry.canQuery = p.CanQuery
+			entry.canCollide = p.CanCollide
+			entry.canTouch = p.CanTouch
+			entry.inWorkspace = p:IsDescendantOf(workspace)
+			-- DataModelMesh children (including SpecialMesh, BlockMesh and
+			-- CylinderMesh) can replace, scale or offset a Part's visible surface.
+			-- Texture asset lists do not describe their geometry eligibility.
+			entry.hasGeometryOverride = p:FindFirstChildWhichIsA("DataModelMesh") ~= nil
 		end
 		if p.Transparency > 0 then
 			entry.transparency = r1(p.Transparency)

@@ -24,6 +24,8 @@ local TerrainStream = require(script.Parent.TerrainStream)
 -- because only the poll loop needs it.)
 local function reqHeaders()
 	local h = { ["Content-Type"] = "application/json" }
+	local Ctx = require(script.Parent.Ctx)
+	h["X-BuildKit-Plugin"] = HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build })
 	if BRIDGE_TOKEN ~= "" then
 		h["X-BuildKit-Token"] = BRIDGE_TOKEN
 	end

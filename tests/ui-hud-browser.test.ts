@@ -572,7 +572,10 @@ async function wirePoint(page: Page, selector: string, fraction = 0.5) {
 
 async function connectionPortPoint(page: Page, panelId: string, side: "source" | "target") {
   // Query and measure in one browser task: a redraw can detach a $eval handle between calls.
-  return page.evaluate(({ panelId, side }) => {
+  return page.evaluate(async ({ panelId, side }) => {
+    // Commits queue a wire/port redraw on the next frame. Measure its replacement
+    // nodes, not a port that can disappear between pointerdown and pointerup.
+    await new Promise(requestAnimationFrame);
     const element = document.querySelector(`[data-connection-port="${side}"][data-panel-id="${CSS.escape(panelId)}"]`);
     if (!element) throw new Error(`Missing ${side} port for ${panelId}`);
     const box = element.getBoundingClientRect();
@@ -1953,6 +1956,7 @@ describe("HUD Workbench real-browser checks", () => {
       expect(actualSourcePoint.hitPort).toBe("source");
       expect(actualSourcePoint.hitPanel).toBe("shop");
       await page.mouse.click(actualSourcePoint.x, actualSourcePoint.y);
+      await page.waitForFunction(() => document.documentElement.classList.contains("connection-linking"));
       expect(await page.$eval("html", (element) => getComputedStyle(element).cursor)).toBe("crosshair");
       expect(await page.$eval("html", (element) => element.classList.contains("connection-linking"))).toBe(true);
       await page.waitForFunction(() => document.querySelector('[data-connection-port="source"][data-panel-id="shop"]')?.classList.contains("selected") === true);
@@ -1974,6 +1978,7 @@ describe("HUD Workbench real-browser checks", () => {
       expect(secondSourcePoint.hitPort).toBe("source");
       expect(secondSourcePoint.hitPanel).toBe("shop");
       await page.mouse.click(secondSourcePoint.x, secondSourcePoint.y);
+      await page.waitForFunction(() => document.documentElement.classList.contains("connection-linking"));
       expect(await page.$eval("html", (element) => getComputedStyle(element).cursor)).toBe("crosshair");
       const secondTargetPoint = await connectionPortPoint(page, "quests", "target");
       await expectPhysicalHit(page, '[data-connection-port="target"][data-panel-id="quests"]', secondTargetPoint);

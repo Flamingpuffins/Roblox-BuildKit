@@ -11,7 +11,14 @@ let browser: Browser, server: Server, base: string;
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
-    if (url.pathname === "/director/defaults") { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, scene: { camera: { position: [18, 12, 18], target: [0, 4, 0], fov: 45, aspect: "16:9" }, lighting: { background: "0b0f17", transparent: false, ground: false, grid: false }, cast: [], props: [] } })); return; }
+    if (url.pathname === "/director-inspector-fixture.html") {
+      // Use production markup/CSS, but only one inspector owns the panels.
+      // The full Director's async defaults/avatar refresh must not overwrite this fixture.
+      const html = await readFile(path.join(viewer, "director.html"), "utf8");
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html.replace('<script type="module" src="./director.js"></script>', ""));
+      return;
+    }
     const file = path.resolve(viewer, `.${decodeURIComponent(url.pathname)}`);
     if (path.relative(viewer, file).startsWith("..")) { res.writeHead(403); res.end(); return; }
     try { const bytes = await readFile(file); res.writeHead(200, { "content-type": file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript" }); res.end(bytes); }
@@ -29,20 +36,19 @@ describe("Director inspector", () => {
     const page = await browser.newPage();
     try {
       await page.setViewport({ width: 1280, height: 900 });
-      await page.goto(`${base}/director.html`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => Boolean((window as any).__buildkitDirectorReady));
+      await page.goto(`${base}/director-inspector-fixture.html`, { waitUntil: "load" });
       const result = await page.evaluate(async () => {
-        const api = (window as any).__buildkitDirectorReady;
         const THREE = await globalThis.eval('import("three")');
         const { mountDirectorInspector } = await globalThis.eval('import("./director-inspector.js")');
+        const api = { scene: { cast: [] as any[], props: [] as any[] }, avatars: new THREE.Group(), root: new THREE.Group(), camera: new THREE.PerspectiveCamera() };
         api.scene.cast = [{ name: "Hero", position: [0, 0, 0], facing: 0, pose: "idle", scale: 1 }];
         api.scene.props = [{ name: "Crate", position: [0, 0, 0], rotation: [0, 0, 0], scale: 1, colour: "336699", source: "library" }];
         api.avatars.clear(); api.root.clear();
         const avatar = new THREE.Group(); const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshBasicMaterial()); mesh.userData.avatarPartName = "Torso"; avatar.add(mesh);
         avatar.userData.joints = [{ name: "UpperTorso", part1: "Torso", pose: { position: [0, 0, 0], rotation: [0, 0, 0] } }]; api.avatars.add(avatar);
         api.root.add(new THREE.Group());
-        const changes: any[] = [], canvas = document.querySelector("#director-viewport canvas");
-        if (!canvas) throw new Error("director canvas missing");
+        const changes: any[] = [], canvas = document.createElement("canvas");
+        document.querySelector("#director-viewport")!.append(canvas);
         const controls = { target: new THREE.Vector3(), update() {} };
         const inspector = mountDirectorInspector({ THREE, sceneState: api.scene, avatars: api.avatars, root: api.root, camera: api.camera, controls, canvas, onChange: (change: any) => changes.push(change) });
         inspector.refresh();

@@ -1,5 +1,6 @@
 import type { StageOp } from "./stage-state.js";
 import { validateStageOps } from "./stage-share.js";
+import { createHash, randomUUID } from "node:crypto";
 
 export const STAGE_COMMIT_MODES = ["append", "update-existing"] as const;
 export type StageCommitMode = (typeof STAGE_COMMIT_MODES)[number];
@@ -8,6 +9,7 @@ export type StageCommitOptions = {
   mode: StageCommitMode;
   buildId: string;
   rootName?: string;
+  expectedExisting?: boolean;
 };
 
 export type StageCommitRequest = StageCommitOptions & {
@@ -39,7 +41,10 @@ export function validateStageCommitOptions(value: unknown): StageCommitOptions {
     }
   }
 
-  return { mode: value.mode as StageCommitMode, buildId: value.buildId, ...(rootName ? { rootName } : {}) };
+  if (value.expectedExisting !== undefined && value.expectedExisting !== (value.mode === "update-existing")) {
+    throw new Error("expectedExisting must be true for update-existing and false for append");
+  }
+  return { mode: value.mode as StageCommitMode, buildId: value.buildId, ...(rootName ? { rootName } : {}), ...(value.expectedExisting === undefined ? {} : { expectedExisting: value.expectedExisting as boolean }) };
 }
 
 export function prepareStageCommit(ops: unknown, options: unknown): StageCommitRequest {
@@ -58,4 +63,48 @@ export function prepareStageCommit(ops: unknown, options: unknown): StageCommitR
 export function validateStageCommitRequest(value: unknown): StageCommitRequest {
   if (!isRecord(value)) throw new Error("stage commit request must be an object");
   return prepareStageCommit(value.ops, value);
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+}
+
+export function stageCommitDigest(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
+}
+
+export type StageCommitReview = {
+  session: string;
+  reviewToken: string;
+  instanceEpoch: string;
+  expectedRevision: number;
+  payloadDigest: string;
+  target: { sessionId: string; place: string };
+  targetToken: string;
+  request: StageCommitRequest;
+  generators: string[];
+};
+
+export class StageCommitReviews {
+  private readonly reviews = new Map<string, StageCommitReview>();
+
+  create(input: Omit<StageCommitReview, "reviewToken" | "payloadDigest">): StageCommitReview {
+    const review = structuredClone({ ...input, reviewToken: randomUUID(), payloadDigest: stageCommitDigest({ request: input.request, generators: input.generators }) });
+    if (this.reviews.size >= 100) this.reviews.delete(this.reviews.keys().next().value!);
+    this.reviews.set(review.reviewToken, review);
+    return structuredClone(review);
+  }
+
+  consume(token: unknown, current: { session: string; instanceEpoch: string; expectedRevision: number; request: StageCommitRequest; generators: string[]; target: StageCommitReview["target"] }): StageCommitReview {
+    const review = typeof token === "string" ? this.reviews.get(token) : undefined;
+    if (!review) throw new Error("A current commit preview reviewToken is required; preview and review the exact replacement scope first");
+    if (review.session !== current.session) throw new Error("Commit review belongs to a different Stage session");
+    if (review.instanceEpoch !== current.instanceEpoch || review.expectedRevision !== current.expectedRevision) throw new Error("Stage changed since review: preview the current instance and revision again");
+    if (review.target.sessionId !== current.target.sessionId || review.target.place !== current.target.place) throw new Error("Studio target changed since review");
+    if (review.payloadDigest !== stageCommitDigest({ request: current.request, generators: current.generators })) throw new Error("Commit payload or enabled generator set changed since review");
+    this.reviews.delete(review.reviewToken);
+    return structuredClone(review);
+  }
 }
