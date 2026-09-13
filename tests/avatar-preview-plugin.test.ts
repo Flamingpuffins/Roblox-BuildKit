@@ -3,13 +3,31 @@ import { describe, expect, it } from "vitest";
 
 const source = (name: string) => readFileSync(new URL(`../plugin/src/${name}.luau`, import.meta.url), "utf8");
 describe("avatar Stage/Mirror plugin contract", () => {
-  it("compiles the changed plugin modules in the vendored Luau runtime", async () => {
+  it("resolves full avatar destination paths and rejects missing destinations", async () => {
     const { LuauState } = await import("../viewer/vendor/luau-web/src/index.js?runtime=asyncify");
     const state = await LuauState.createAsync();
+    const adopt = source('20-detail').split('local function adoptModel(model, parentName)')[1].split('--#region exports')[0];
+    const resolver = source('20-detail').split('local function resolveBuildParent(parentName)')[1].split('local function getOrMakeModel')[0];
     try {
       for (const name of ["10-geometry", "20-detail", "100-handlers", "150-avatar-preview"]) {
-        expect(typeof state.loadstring(source(name), name, true)).toBe("function");
+        expect(typeof state.loadstring(source(name), name, true), name).toBe("function");
       }
+      const run = await state.loadstring(`
+        local Detail = {}
+        local function node(kind, children)
+          return {IsA=function(_, name) return name == kind end, FindFirstChild=function(_, name) return (children or {})[name] end}
+        end
+        local folder=node('Folder'); local workspace=node('Workspace',{Audit=folder})
+        local function resolveBuildParent(parentName) ${resolver}
+        local function adoptModel(model,parentName) ${adopt}
+        local model=node('Model')
+        adoptModel(model,'Workspace.Audit'); assert(model.Parent == folder)
+        adoptModel(model,'game.Workspace.Audit'); assert(model.Parent == folder)
+        local ok=pcall(adoptModel,model,'Workspace.Missing'); assert(not ok); assert(model.Parent == folder)
+        adoptModel(model,nil); assert(model.Parent == workspace)
+        return true
+      `, 'avatar-parent-test', true);
+      expect(await run()).toEqual([true]);
     } finally { state.destroy(); }
   });
   it("binds the private inserter before the build handler and preserves outfit identity", () => {

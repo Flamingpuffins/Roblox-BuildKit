@@ -1,6 +1,9 @@
 import * as THREE from "three";
-import { createLibraryCard, libraryDeleteButton } from './library-card.js';
-import { avatarThumbnail, clearAvatarThumbnails } from './avatar-thumbnail.js';
+import { createLibraryCard, libraryDeleteButton, replaceLibraryCards } from './library-card.js';
+import { libraryThumbnail } from './library-thumbnail.js';
+import { confirmDialog } from './confirm-dialog.js';
+import { emptyAnimationProject, animationOntoAvatar } from './animation-library.js';
+import { avatarThumbnail } from './avatar-thumbnail.js';
 import { retargetAnimation } from './animation-retarget.js';
 import { animationQuality } from './animation-quality.js';
 import { initScene, addPart } from "./shared.js";
@@ -49,10 +52,10 @@ async function loadPropPresets() {
   $('animation-prop-preset').replaceChildren(...propPresets.map((preset, index) => new Option(preset.name || preset.file, String(index)))); $('animation-prop-add').disabled = !propPresets.length;
   let cards = $('animation-prop-library-cards');
   if (!cards) { cards = document.createElement('div'); cards.id = 'animation-prop-library-cards'; $('animation-prop-add').after(cards); }
-  cards.replaceChildren(...propPresets.map((preset, index) => {
+  replaceLibraryCards(cards,propPresets.map((preset, index) => {
     const add = document.createElement('button'); add.textContent = 'Add to scene';
     add.onclick = () => { $('animation-prop-preset').value = String(index); $('animation-prop-add').click(); };
-    return createLibraryCard(preset.name || preset.file, 'Stage / Mirror preset', [add, ...(preset.file ? [libraryDeleteButton(preset.name || preset.file, '/library', loadPropPresets, {action:'delete',filename:preset.file})] : [])]);
+    return createLibraryCard(preset.name || preset.file, 'Stage / Mirror preset', [add, ...(preset.file ? [libraryDeleteButton(preset.name || preset.file, '/library', loadPropPresets, {action:'delete',filename:preset.file})] : [])],libraryThumbnail({ops:preset.ops,preview:preset.preview},preset.name));
   }));
 }
 $('animation-prop-refresh').onclick = async () => { try { await loadPropPresets(); } catch (error) { status.textContent = error.message; } };
@@ -159,8 +162,7 @@ function updateReplacement() {
 function renderAvatarCards() {
   const query = $('avatar-library-search').value.trim().toLocaleLowerCase();
   const choices = avatarChoices().filter(item => item.name.toLocaleLowerCase().includes(query));
-  clearAvatarThumbnails($('animation-avatar-library-cards'));
-  $('animation-avatar-library-cards').replaceChildren(...choices.map(item => {
+  replaceLibraryCards($('animation-avatar-library-cards'), choices.map(item => {
     const card = document.createElement('button'); card.type = 'button'; card.className = 'bk-library-card avatar-preset-card'; card.dataset.avatarPreset = item.id;
     const title = document.createElement('strong'); title.className = 'bk-library-title'; title.textContent = item.name;
     card.append(avatarThumbnail(item.outfit, item.name), title);
@@ -237,6 +239,9 @@ function refreshSelection() {
 }
 function selectTrack(id, joint) { pause(); actorId = id; selected = joint; wholeAvatarSelected = joint === null; draft = null; renderActor(); renderTimeline(); renderPose(); }
 function renderActor() {
+  const loadTarget = $('animation-load-target'), previousTarget = loadTarget.value;
+  loadTarget.replaceChildren(new Option('Choose destination avatar…',''), ...project.actors.map(item=>new Option(item.name,item.id)));
+  loadTarget.value = project.actors.some(item=>item.id===previousTarget) ? previousTarget : '';
   const item = actor(); actorId = item.id;
   if (selected !== null && selected !== "Camera" && !RIG_JOINTS[item.rig].includes(selected)) selected = RIG_JOINTS[item.rig][0];
   $("actor").replaceChildren(...project.actors.map(item => new Option(item.name, item.id))); $("actor").value = actorId;
@@ -336,6 +341,7 @@ function setProject(input, resetHistory = true) {
   const next = toAnimationProject(input);
   if (input.version === 1 && currentOutfit()) next.actors[0].outfit = { ...currentOutfit(), rigType: next.actors[0].rig };
   pause(); $("camera-preview").checked = false; cameraPreview(false); project = next; draft = null; time = 0;
+  if (next.editorCamera) {camera.position.fromArray(next.editorCamera.position);controls.target.fromArray(next.editorCamera.target);camera.fov=next.editorCamera.fov;camera.updateProjectionMatrix();controls.update();}
   $("name").value = project.name; $("duration").value = $("timeline-duration").value = project.duration; $("fps").value = project.fps; $("looping").checked = project.looping; playhead.max = project.duration; playhead.step = "any"; playhead.value = 0;
   if (resetHistory) history.reset(project); renderActor(); renderTimeline(); updateHistory(); vfx.refresh(); renderQuality(); void syncCharacters();
 }
@@ -408,7 +414,7 @@ for (const [id, delta] of [["undo", -1], ["redo", 1]]) $(id).onclick = () => { c
 async function request(url, body) { const response = await fetch(url, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); const result = await response.json(); if (!response.ok || result.ok === false) throw new Error(result.error || `Request failed (${response.status})`); return result; }
 $("save").onclick = report(async () => { const result = await request("/animation/saved", { document: validateProject(project) }); localStorage.setItem("buildkit.animation", JSON.stringify(project)); status.textContent = `Saved project: ${result.directory}`; });
 $("export").onclick = report(async () => { const button = $("export"); button.disabled = true; try { const result = await request("/animation/action", { action: "export", document: validateProject(project) }); status.textContent = `Roblox assets exported: ${result.saved.directory} · publish in Studio for asset IDs`; status.title = status.textContent; } finally { button.disabled = false; } });
-$("insert").onclick = report(async () => { const button = $("insert"); button.disabled = true; try { await request("/animation/insert", { document: validateProject(project), parent: "ReplicatedStorage" }); status.textContent = `Inserted animations for ${project.actors.length} avatar(s) into Studio`; } finally { button.disabled = false; } });
+$("insert").onclick = report(async () => { const button = $("insert"); button.disabled = true; try { await request("/animation/insert", { document: validateProject(project) }); status.textContent = `Inserted full scene with ${project.actors.length} avatar(s); approach the avatar in Play and choose Play animation`; } finally { button.disabled = false; } });
 $("import").onclick = () => $("file").click(); $("file").onchange = report(async event => { const file = event.target.files[0]; if (!file) return; if (file.size > 8 * 1024 * 1024) throw new Error("Project file exceeds 8 MiB"); setProject(JSON.parse(await file.text())); event.target.value = ""; status.textContent = "Imported animation project"; });
 
 const raycaster = new THREE.Raycaster(); let pointerStart;
@@ -433,22 +439,54 @@ catch (error) { setProject(project); status.textContent = `Could not load saved 
 void loadOutfits();
 async function loadAnimationLibrary() {
   const data = await request('/animation/library');
-  $('animation-library-list').replaceChildren(...data.entries.map(entry => {
-    const button = document.createElement('button'); button.textContent = 'Load animation';
-    button.onclick = report(() => {
-      if (!confirm(`Load ${entry.name}? The current project will remain in this session's History.`)) return;
+  replaceLibraryCards($('animation-library-list'),data.entries.map(entry => {
+    const button = document.createElement('button'); button.textContent = 'Load All';
+    button.onclick = report(async () => {
+      if (!await confirmDialog(`Load all of ${entry.name}? This replaces the entire current project: avatars, animation, scene props, effects and camera tracks. Undo can restore your current project. Saved library entries are unchanged.`, 'Load All')) return;
       setProject(entry.document, false); record(`Load ${entry.name}`);
-    }); return createLibraryCard(entry.name, `${entry.document.duration}s · ${entry.document.actors?.length || 1} avatars`, [button, libraryDeleteButton(entry.name, '/animation/library?id='+encodeURIComponent(entry.id), loadAnimationLibrary)]);
+    });
+    const source = toAnimationProject(entry.document), sourceChoice = document.createElement('select');
+    sourceChoice.setAttribute('aria-label', `Animation actor from ${entry.name}`);
+    sourceChoice.replaceChildren(...source.actors.map(item => new Option(item.name,item.id)));
+    sourceChoice.hidden = source.actors.length === 1;
+    const motion = document.createElement('button'); motion.textContent = 'Load Animation onto Avatar';
+    motion.onclick = report(async () => {
+      const targetId = $('animation-load-target').value, target = project.actors.find(item => item.id === targetId);
+      if (!target) throw Error('Select a destination avatar above the animation cards first');
+      if (!await confirmDialog(`Load ${entry.name} onto ${target.name}? Replaces that avatar’s motion and attached cues, adds the saved scene props and world effects, and loads its camera track if present. Outfit, placement and other avatars stay unchanged. Cross-rig conversion is approximate. Undo restores the current project.`, 'Load Animation')) return;
+      const next = animationOntoAvatar(project, entry.document, targetId, sourceChoice.value);
+      setProject(next, false); record(`Load motion onto ${target.name}`);
+    });
+    const preview = entry.preview ? libraryThumbnail({preview:entry.preview},entry.name) : avatarThumbnail(source.actors[0].outfit || baseOutfit(source.actors[0].rig), entry.name);
+    const card = createLibraryCard(entry.name, `${entry.document.duration}s · ${source.actors.length} avatars`, [button,motion,libraryDeleteButton(entry.name, '/animation/library?id='+encodeURIComponent(entry.id), loadAnimationLibrary)], preview);
+    card.append(sourceChoice); return card;
   }));
 }
 $('animation-library-refresh').onclick = report(loadAnimationLibrary);
 $('animation-library-save').onclick = report(async () => {
   const button = $('animation-library-save'); button.disabled = true;
-  try { await request('/animation/library', { name:$('animation-library-name').value.trim() || project.name, document:clone(project) }); await loadAnimationLibrary(); status.textContent = 'Animation saved to library'; }
+  try {
+    pause();
+    if (project.actors.some(item => !characters.get(item.id)?.model)) throw Error('Wait for all avatars to load before saving a preview');
+    await view.ready(); await vfx.ready();
+    const saved = clone(project);
+    for (const item of saved.actors) item.outfit ||= baseOutfit(item.rig);
+    saved.editorCamera = {position:camera.position.toArray(),target:controls.target.toArray(),fov:camera.fov};
+    const oldSelected = selected, oldWhole = wholeAvatarSelected;
+    let preview;
+    try { selected = null; wholeAvatarSelected = false; renderPose(); preview = view.capture({width:320,height:180}).dataUrl; }
+    finally { selected = oldSelected; wholeAvatarSelected = oldWhole; renderPose(); }
+    await request('/animation/library', { name:$('animation-library-name').value.trim() || project.name, document:saved, preview }); await loadAnimationLibrary(); status.textContent = 'Saved full animation project: avatars, scene props, VFX, camera tracks and notes';
+  }
   finally { button.disabled = false; }
 });
 void loadAnimationLibrary().catch(error => { $('animation-library-list').textContent = error.message; });
 void loadPropPresets().catch(error => { $('animation-prop-preset').replaceChildren(new Option(error.message, '')); $('animation-prop-add').disabled = true; });
+const resetScene = document.createElement('button'); resetScene.textContent = 'Reset scene'; resetScene.id = 'animation-reset'; resetScene.style.marginLeft = 'auto'; $('toolbar').append(resetScene);
+resetScene.onclick = report(() => {
+  if (!confirm('Clear avatars, props, VFX and animation keys? A blank base avatar remains ready for authoring. Undo restores this project; saved library entries are unchanged.')) return;
+  setProject(emptyAnimationProject(), false); record('Reset scene');
+});
 globalThis.__buildkitAnimation = {
   getQualityReport: () => animationQuality(project),
   readyVfx: () => vfx.ready(),

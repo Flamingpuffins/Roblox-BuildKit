@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
+<link rel="icon" type="image/png" href="./buildkit-hammer.png">
 <meta charset="utf-8" />
 <title>buildkit live stage</title>
 <style>
@@ -1397,7 +1398,7 @@ function renderMirrorDump(dump) {
     const hideProxies = () => avatarRoot.userData.mirrorProxies.forEach(node => { node.material.visible = false; node.children.forEach(child => { child.visible = false; }); });
     if (avatarRoot.children.length) hideProxies();
     if (retained) continue;
-    loadStageAvatar(avatar.outfit, avatar.pose).then(({ object, rootCFrame }) => {
+    loadStageAvatar(avatar.outfit, stagePoseToRadians(avatar.pose)).then(({ object, rootCFrame }) => {
       if (avatarRoot.userData.avatarDisposed) { disposeStageAvatar(object); return; }
       try {
         const scale = Number(avatar.scale) || 1;
@@ -1411,7 +1412,7 @@ function renderMirrorDump(dump) {
       if (avatarRoot.userData.avatarDisposed) return;
       avatarRoot.userData.mirrorAvatarWarning = error.message;
       proxies.forEach(node => { node.material.wireframe = false; });
-      setStatus("Mirror avatar: using Studio body-part geometry; uncached meshes/textures are approximate");
+      setStatus(`Mirror avatar: ${error.message}. Using approximate Studio body-part geometry.`, 'error');
       view.invalidate();
     });
   }
@@ -4316,9 +4317,7 @@ async function forceSync() {
   setStatus("forcing sync...");
   try {
     if (mirrorMode) {
-      const response = await fetch(`./scene.json?sync=${Date.now()}`, { headers: { accept: "application/json" }, cache: "no-store" });
-      if (!response.ok) throw new Error(`mirror snapshot HTTP ${response.status}`);
-      const dump = await response.json();
+      const { dump } = await postStage("/mirror/refresh", {}, "Studio refresh");
       if (!isDump(dump)) throw new Error("invalid mirror snapshot");
       if (!acceptMirrorDump(dump)) throw new Error("mirror snapshot is older than the current client state");
       markSynced();

@@ -55,6 +55,14 @@ afterEach(async () => {
 });
 
 describe("UiService: exportReact action", () => {
+  it('retains the public cookie status without exposing the cookie through settings', async () => {
+    const {service}=await createService();
+    const cookie='TEST_ONLY_COOKIE_'.repeat(4);
+    const result=await service.updateSettings({robloSecurity:cookie});
+    expect(result.robloSecuritySet).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(cookie);
+    expect((await service.updateSettings({robloSecurity:''})).robloSecuritySet).toBe(false);
+  });
   it("includes default HUD guidance in model state and supports explicit placement checks", async () => {
     const { service } = await createService();
     expect((await service.action({ action: "state" })).hudLayout.avoidDefaultHud).toBe(true);
@@ -178,6 +186,6 @@ describe("UiService: export settings (separate from openCloud/creator settings)"
     const { service } = await createService();
     await service.action({ action: "updateExportSettings", defaultExportFormat: "react" });
     const openCloudSettings = await service.settings();
-    expect(openCloudSettings).toEqual({ openCloudKeySet: false, creatorId: null, creatorType: null, autoUploadImages: false, comfyUrl: null, hunyuanUrl: null, bridgeTokenSet: false, autoQA: true });
+    expect(openCloudSettings).toEqual({ openCloudKeySet: false, robloSecuritySet: false, creatorId: null, creatorType: null, autoUploadImages: false, comfyUrl: null, hunyuanUrl: null, bridgeTokenSet: false, autoQA: true });
   });
 });

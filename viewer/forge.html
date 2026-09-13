@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><head>
+<link rel="icon" type="image/png" href="./buildkit-hammer.png"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BuildKit Forge</title>
+<link rel="icon" href="data:"><link rel="stylesheet" href="./panel-layout.css"><link rel="stylesheet" href="./toolbar.css"><link rel="stylesheet" href="./animation.css">
+<style>
+#photo-image-library{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}.photo-image-preview{width:100%;height:130px;object-fit:contain;background:repeating-conic-gradient(#252c38 0% 25%,#19202b 0% 50%) 0 0/20px 20px}#photo-image-library .bk-library-card:has(input:checked){border-color:var(--select)}
+#viewport.photo-checker{background:repeating-conic-gradient(#252c38 0% 25%,#19202b 0% 50%) 0 0/24px 24px}#photo-capture label,#photo-effects label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:9px 0}#photo-effects input{max-width:55%;min-width:0}#photo-capture button{width:100%}
+#photo-models button,#photo-library button{display:block;width:100%;text-align:left;margin-bottom:6px;overflow-wrap:anywhere}#photo-models [aria-pressed=true]{border-color:var(--select);color:var(--select)}
+#photo-art label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}#photo-art input:not([type=checkbox]),#photo-art select{max-width:55%;min-width:0}#photo-art input[type=number]{width:80px}#photo-warning{color:var(--warn);line-height:1.5}button:disabled{opacity:.5;cursor:default}#photo-library-name{width:100%}
+#photo-library{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
+#viewport>canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);outline:1px solid #75adff;box-shadow:0 0 0 1px #142338}
+#photo-finish-preview{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;outline:1px solid #75adff}
+#photo-layer-effects label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0}#photo-layer-effects input{max-width:110px}
+.photo-batch-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}#photo-batch>input,#photo-batch>select{margin:4px;max-width:220px}
+.panel :is(button,input,select,textarea,label,small){font-size:var(--photo-control-font,12px)}
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/","three-bvh-csg":"https://unpkg.com/three-bvh-csg@0.0.17/build/index.module.js","three-mesh-bvh":"https://unpkg.com/three-mesh-bvh@0.9.1/build/index.module.js"}}</script></head>
+<body><header id="toolbar"><div class="brand-lockup"><span class="toolbar-title">Forge</span></div><nav><details class="toolbar-menu"><summary class="mode-button">Panels</summary><div class="toolbar-menu-popover" id="panel-menu-list"></div></details><details class="toolbar-menu"><summary class="mode-button">Options</summary><div class="toolbar-menu-popover"><label><input id="photo-reset-keep" type="checkbox" checked> Keep settings on scene reset</label><label><input id="photo-auto-refresh" type="checkbox"> Auto-refresh Studio transfers</label><small>New transfers update matching geometry and preserve each model’s appearance edits.</small></div></details></nav><span id="status" role="status">Select objects in Studio, then send copies from Forge.</span><button id="photo-import">Load Studio copy</button><button id="photo-prev" aria-label="Previous model" title="Previous model" disabled>←</button><span id="photo-scene-count" role="status" aria-label="Current scene" style="white-space:nowrap">0/0 Scenes sent</span><button id="photo-next" aria-label="Next model" title="Next model" disabled>→</button><button id="photo-undo" disabled>Undo appearance</button><button id="photo-export">Export PNG</button><button id="photo-reset" title="Clear this scene without deleting saved library items" style="margin-left:auto">Reset scene</button></header>
+<main id="viewport" aria-label="Isolated Forge viewport"></main>
+<aside id="photo-history" class="panel" aria-label="History"><div class="panel-title">History</div><div class="panel-body"><div id="photo-history-actions"><button id="photo-redo" disabled>Redo</button></div><small id="photo-history-position"></small><div id="photo-history-list"></div></div></aside>
+<style>#photo-history-list{display:grid;gap:4px}#photo-history-list button{text-align:left}#photo-history-list [aria-current=step]{border-color:var(--select);color:var(--select)}</style>
+<aside id="photo-explorer" class="panel" aria-label="Explorer"><div class="panel-title">Explorer</div><div class="panel-body"><p>One model at a time. Studio originals are never edited.</p><div id="photo-models"></div></div></aside>
+<aside id="photo-properties" class="panel" aria-label="Properties"><div class="panel-title">Properties</div><div class="panel-body">
+<details id="photo-capture" class="panel-section" open><summary>Capture</summary><div class="panel-section-body">
+<label><span>Selected model only</span><input id="photo-isolate" type="checkbox" checked></label>
+<button id="photo-focus" disabled title="Re-center and fit the current object inside the capture border">Frame</button>
+<label>Auto fit <input id="photo-auto-fit" type="checkbox" checked></label>
+<label>Camera center <input id="photo-camera-center" type="checkbox" checked></label>
+<label><span>Bulk editing</span><input id="photo-bulk" type="checkbox"></label><small id="photo-scope">Select one model.</small>
+<small id="photo-export-progress" role="status" aria-live="polite"></small>
+<label>Frame padding % <input id="photo-padding" type="number" min="0" max="20" value="12"></label>
+<label>Field of view <input id="photo-fov" type="number" min="5" max="120" value="60"></label>
+<label>Camera roll ° <input id="photo-roll" type="number" min="-180" max="180" step="1" value="0"></label>
+<label>UI scale % <input id="photo-ui-scale" type="number" min="80" max="140" step="5" value="100"></label>
+<label>Particles <select id="photo-particles"><option value="freeze">Frozen sample</option><option value="animate">Animated preview</option><option value="hide">Hidden</option></select></label>
+<label>Particle time (s) <input id="photo-particle-time" type="number" min="0" max="10" step=".1" value="2"></label>
+<small>PNG uses the selected sample time, including during animated preview. Up to 8 emitters per transfer; particle shading and advanced emitter features are approximate.</small>
+<label>Include terrain <input id="photo-terrain" type="checkbox" checked></label>
+<label>Terrain min x,y,z <input id="photo-terrain-min" value="-128,-32,-128"></label>
+<label>Terrain max x,y,z <input id="photo-terrain-max" value="128,96,128"></label>
+<button id="photo-full-scene">Copy entire Studio scene</button><small>Copies Workspace geometry and the selected terrain region as one scene; up to 20,000 parts and 1,048,576 sampled terrain voxels. Scripts stay in Studio. Terrain is a smooth preview approximation.</small>
+<label>Crop zoom <input id="photo-crop" type="range" min="1" max="4" step=".05" value="1"></label>
+<label>Crop X <input id="photo-crop-x" type="range" min="-1" max="1" step=".01" value="0"></label>
+<label>Crop Y <input id="photo-crop-y" type="range" min="-1" max="1" step=".01" value="0"></label>
+<label>Camera angle <select id="photo-angle"><option value="current">Current</option><option value="front">Front</option><option value="back">Back</option><option value="left">Left</option><option value="right">Right</option><option value="top">Top</option><option value="iso">Isometric</option></select></label>
+<label><span>Transparent background</span><input id="photo-transparent" type="checkbox" checked></label>
+<label>PNG size <input id="photo-resolution" type="number" min="16" max="4096" step="1" value="1024"></label>
+<small>Checkerboard is preview-only. Camera center keeps model-centered orbiting. Turn it off for WASD movement, Q/E height and Shift boost. Right-drag orbits; Frame fits the selection.</small>
+</div></details>
+<details id="photo-effects" class="panel-section"><summary>Post-processing</summary><div class="panel-section-body">
+<label>Key light <input id="photo-key" type="range" min="0" max="6" step=".05" value="1"></label>
+<label>Fill light <input id="photo-fill" type="range" min="0" max="6" step=".05" value=".3"></label>
+<label>Ambient light <input id="photo-ambient" type="range" min="0" max="6" step=".05" value="1"></label>
+<label>Exposure <input id="photo-exposure" type="range" min="0.1" max="3" step="0.05" value="1"></label>
+<label>Brightness <input id="photo-brightness" type="range" min="-1" max="1" step="0.01" value="0"></label>
+<label>Contrast <input id="photo-contrast" type="range" min="-1" max="1" step="0.01" value="0"></label>
+<label>Saturation <input id="photo-saturation" type="range" min="-1" max="1" step="0.01" value="0"></label>
+<label>Tint <input id="photo-tint" type="color" value="#ffffff"></label>
+<button id="photo-effects-reset">Reset effects</button>
+</div></details>
+<details class="panel-section"><summary>Image effects</summary><div id="photo-layer-effects" class="panel-section-body"></div><small>Effects follow the object silhouette and update during camera movement. Size is measured at 1024px; transparent margins keep glow and shadow inside the frame.</small></details>
+<details class="panel-section" open><summary>Appearance</summary><fieldset id="photo-art" disabled>
+<label>Color <input id="photo-color" type="color" value="#c8c8c8"></label>
+<label>Material <select id="photo-material"><option>Plastic</option><option>SmoothPlastic</option><option>Metal</option><option>Wood</option><option>Glass</option><option>Neon</option><option>Concrete</option><option>Fabric</option></select></label>
+<label>Transparency <input id="photo-transparency" type="number" min="0" max="1" step="0.05" value="0"></label>
+<label>Reflectance <input id="photo-reflectance" type="number" min="0" max="1" step="0.05" value="0"></label>
+<label>Cast shadows <input id="photo-shadow" type="checkbox" checked></label>
+</fieldset></details><small>Appearance changes apply to every part of the selected model, or all models in Bulk editing. Position, size and rotation are preserved.</small>
+<p id="photo-warning" role="status"></p>
+<details class="panel-section"><summary>Import models / characters</summary><div class="panel-section-body">
+<label>Source <select id="photo-import-kind"><option value="asset">Roblox model asset IDs</option><option value="mesh">Roblox mesh IDs</option><option value="user">Roblox usernames / user IDs</option></select></label>
+<textarea id="photo-import-ids" aria-label="Model IDs or characters" placeholder="One per line, or comma-separated" rows="3"></textarea><button id="photo-import-assets">Import copies</button>
+<small>Model/mesh imports need connected Studio and permission to read the assets. Characters use the existing Avatar renderer. Sources stay unchanged; nothing is uploaded.</small>
+<button id="photo-import-avatars">Refresh Avatar Library</button><div id="photo-avatar-library"></div>
+<label>Local FBX files <input id="photo-local-mesh" type="file" accept=".fbx" multiple></label>
+</div></details>
+<details id="photo-stage-section" class="panel-section"><summary>Import Stage / Mirror library</summary><div class="panel-section-body"><input id="photo-library-search" type="search" aria-label="Search Stage / Mirror library" placeholder="Search built presets"><button id="photo-library-refresh">Refresh library</button><p>Import independent copies for asset art and PNG capture. Saved sources stay unchanged.</p><div id="photo-stage-library"></div></div></details>
+ </div></aside>
+<aside id="photo-images-panel" class="panel" aria-label="Library"><div class="panel-title">Library</div><div class="panel-body">
+<details class="panel-section"><summary>Capture presets / batch</summary><div id="photo-batch" class="panel-section-body"></div></details>
+<details class="panel-section" open><summary>Scenes</summary><div class="panel-section-body"><input id="photo-library-name" aria-label="Forge scene name" maxlength="80" placeholder="Scene name"><button id="photo-save">Save scene</button><div id="photo-library"></div></div></details>
+<details class="panel-section" open><summary>Images</summary><div class="panel-section-body">
+<input id="photo-image-name" maxlength="80" aria-label="Saved image name" placeholder="Screenshot name"><button id="photo-save-image">Take screenshot → Save to library</button>
+<input id="photo-image-folder" maxlength="80" aria-label="Image folder" placeholder="Folder (optional)"><input id="photo-image-search" type="search" aria-label="Search images" placeholder="Search name, folder, asset ID">
+<div class="row"><label><input id="photo-image-bulk" type="checkbox"> Bulk select</label><button id="photo-image-all">Select all</button><button id="photo-image-clear">Clear</button><button id="photo-image-refresh">Refresh</button></div>
+<small id="photo-image-selection" role="status">No images selected.</small><small>With multiple images selected, any card action applies to that selection. Downloads may require your browser’s multiple-download permission.</small>
+<p id="photo-upload-owner" role="status">Roblox exports use your configured Open Cloud creator.</p>
+<div id="photo-image-library"></div>
+</div></details>
+</div></aside><script type="module" src="./forge.js"></script></body></html>

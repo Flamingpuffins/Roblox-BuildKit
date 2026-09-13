@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer';
 import { expect, test } from 'vitest';
 
-test('Photobooth preserves rotations, saves dedicated scenes and imports independent Stage / Mirror copies', async () => {
+test('Forge preserves rotations, saves dedicated scenes and imports independent Stage / Mirror copies', async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const scene = { models: ['one', 'two'].map((id, i) => ({ id, name: `Model ${id}`, parts: [{ shape: 'box', pos: [i * 5, 2, 0], rot: [i * .7, .5, .3], size: [2, 3, 2], color: [200, 200, 200] }] })) };
   const entries: any[] = [], errors: string[] = [];
@@ -14,14 +14,18 @@ test('Photobooth preserves rotations, saves dedicated scenes and imports indepen
     try {
       const route = new URL(req.url!, 'http://localhost').pathname;
       res.setHeader('content-type', 'application/json');
-      if (route === '/photobooth/upload') {
+      if (route === '/buildkit-hammer.png') {
+        res.setHeader('content-type','image/png'); res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64')); return;
+      }
+      if (route === '/forge/upload') {
         if(req.method === 'GET') res.end(JSON.stringify({openCloudKeySet:true,creatorId:'123',creatorType:'group'}));
-        else { let body='';for await(const chunk of req)body+=chunk;const data=JSON.parse(body);uploads.push(data);res.end(JSON.stringify({result:data.operationPath ? {status:'ready',assetId:'456'} : {status:'pending',operationPath:'operations/test-upload'}})); }
+        else { let body='';for await(const chunk of req)body+=chunk;const data=JSON.parse(body);uploads.push(data);const entry=entries.find(entry=>entry.id===data.entryId);if(!entry?.image)throw Error('Missing saved image');entry.upload=entry.upload ? {status:'ready',assetId:'456'} : {status:'pending',operationPath:'operations/test-upload'};res.end(JSON.stringify({result:entry.upload})); }
         return;
       }
       if (route === '/library') { res.end(JSON.stringify({ presets: [{ name: 'Stage lamp', ops: [{ args: { center: [3,0,0], parts: [{ pos:[1,2,0], rot:[0,90,0], size:[1,3,1], color:[255,180,80] }] } }] }], sources: [{ name: 'Mirror chest', ops: [{ args: { parts: [{ pos:[0,1,0], rot:[0,0,0], size:[2,2,2], color:[180,120,40] }] } }] }] })); return; }
-      if (route === '/photobooth/selection') { res.end(JSON.stringify({ capture: { scene } })); return; }
-      if (route === '/photobooth/library') {
+      if (route === '/forge/selection') { res.end(JSON.stringify({ capture: { scene } })); return; }
+      if (route === '/avatar/library') { res.end('{"outfits":[]}'); return; }
+      if (route === '/forge/library') {
         if (req.method === 'DELETE') { const id=new URL(req.url!,'http://localhost').searchParams.get('id');const index=entries.findIndex(entry=>entry.id===id);if(index>=0)entries.splice(index,1);res.end('{"ok":true}'); }
         else if (req.method === 'POST') { let body = ''; for await (const chunk of req) body += chunk; entries.push({...JSON.parse(body),id:crypto.randomUUID(),savedAt:new Date().toISOString()}); res.end('{"ok":true}'); }
         else res.end(JSON.stringify({ entries }));
@@ -43,7 +47,8 @@ test('Photobooth preserves rotations, saves dedicated scenes and imports indepen
     const pending = new Set<string>();
     page.on('request', request => pending.add(request.url()));
     page.on('requestfinished', request => pending.delete(request.url()));
-    page.on('requestfailed', request => { pending.delete(request.url()); errors.push(`${request.failure()?.errorText}: ${request.url()}`); });
+    const missingTexture = (url:string) => /^\/(?:asset\/|react\/content\/|mirror\/texture\/)/.test(new URL(url).pathname);
+    page.on('requestfailed', request => { pending.delete(request.url()); if(!missingTexture(request.url())) errors.push(`${request.failure()?.errorText}: ${request.url()}`); });
     await page.setRequestInterception(true);
     page.on('request', request => { void (async () => {
       if (new URL(request.url()).hostname !== 'unpkg.com') return request.continue();
@@ -51,10 +56,10 @@ test('Photobooth preserves rotations, saves dedicated scenes and imports indepen
       await request.respond({ status: response.status, contentType: 'text/javascript', headers: { 'access-control-allow-origin': '*' }, body: await response.text() });
     })().catch(async error => { errors.push(String(error)); await request.abort(); }); });
     // Texture endpoints are intentionally absent in this UI fixture; the shared renderer has a fallback.
-    page.on('response', response => { if (response.status() >= 400 && !new URL(response.url()).pathname.startsWith('/asset/')) errors.push(`${response.status()} ${response.url()}`); });
+    page.on('response', response => { if (response.status() >= 400 && !missingTexture(response.url())) errors.push(`${response.status()} ${response.url()}`); });
     // Keep real 1024px exports; a smaller live preview reduces software-GPU work on CI.
     await page.setViewport({ width: 960, height: 720 });
-    await page.goto(`http://127.0.0.1:${(server.address() as any).port}/photobooth.html`).catch(error => { throw new Error(`${error.message}; pending: ${[...pending].join(', ')}; ${errors.join('; ')}`); });
+    await page.goto(`http://127.0.0.1:${(server.address() as any).port}/forge.html`).catch(error => { throw new Error(`${error.message}; pending: ${[...pending].join(', ')}; ${errors.join('; ')}`); });
     await page.waitForSelector('#photo-properties .panel-close').catch(error => { throw new Error(`${error.message}; ${errors.join('; ')}`); });
     await page.click('#photo-import'); await page.waitForSelector('[data-model="two"]');
     expect(await page.evaluate(async () => {
@@ -69,16 +74,17 @@ test('Photobooth preserves rotations, saves dedicated scenes and imports indepen
     })).toEqual({idle:0,updated:true});
     expect(await page.$eval('#photo-bulk', el => (el as HTMLInputElement).checked)).toBe(false);
     await page.select('#photo-material', 'Metal');
-    let result = await page.evaluate(() => (window as any).__buildkitPhotobooth.getScene());
+    let result = await page.evaluate(() => (window as any).__buildkitForge.getScene());
     expect(result.models[0].parts[0].material).toBe('Metal'); expect(result.models[1]).toEqual(scene.models[1]);
     await page.click('#photo-bulk'); await page.select('#photo-material', 'Wood');
-    result = await page.evaluate(() => (window as any).__buildkitPhotobooth.getScene());
+    result = await page.evaluate(() => (window as any).__buildkitForge.getScene());
     result.models.forEach((model: any, i: number) => { expect(model.parts[0].material).toBe('Wood'); expect(model.parts[0].rot).toEqual(scene.models[i].parts[0].rot); });
     await page.type('#photo-library-name', 'Wood copies'); await page.click('#photo-save');
-    await page.waitForSelector('#photo-library button'); expect(entries[0].scene).toEqual(result);
+    await page.waitForSelector('#photo-library button'); expect(entries[0].scene.models).toEqual(result.models);
+    expect(entries[0].scene.settings).toMatchObject({controls:expect.any(Object),styles:[],camera:{position:expect.any(Array),target:expect.any(Array)}});
     await page.click('#photo-bulk'); await page.click('[data-model="two"]'); await page.select('#photo-material', 'Glass');
     await page.click('#photo-undo');
-    expect(await page.evaluate(() => (window as any).__buildkitPhotobooth.getScene())).toEqual(result);
+    expect(await page.evaluate(() => (window as any).__buildkitForge.getScene())).toEqual(result);
     page.on('dialog', dialog => void dialog.accept()); await page.click('#photo-library button');
     expect(await page.$eval('#photo-bulk', el => (el as HTMLInputElement).checked)).toBe(false);
     await mkdir(path.join(root, 'output/playwright'), { recursive: true });
@@ -88,16 +94,16 @@ test('Photobooth preserves rotations, saves dedicated scenes and imports indepen
     await page.type('#photo-library-search', 'lamp');
     expect(await page.$$eval('#photo-stage-library button', buttons => buttons.length)).toBe(1);
     await page.click('#photo-stage-library button');
-    await page.waitForFunction(() => (window as any).__buildkitPhotobooth.getScene().models.length === 3);
-    const imported = await page.evaluate(() => (window as any).__buildkitPhotobooth.getScene());
+    await page.waitForFunction(() => (window as any).__buildkitForge.getScene().models.length === 3);
+    const imported = await page.evaluate(() => (window as any).__buildkitForge.getScene());
     expect(imported.models.slice(0,2)).toEqual(result.models);
     expect(imported.models[2].parts[0].pos).toEqual([4,2,0]);
     expect(imported.models[2].parts[0].rot[1]).toBeCloseTo(Math.PI/2);
     await page.select('#photo-material', 'Metal');
-    expect(entries[0].scene).toEqual(result);
+    expect(entries[0].scene.models).toEqual(result.models);
     await page.click('#photo-stage-library button');
-    await page.waitForFunction(() => (window as any).__buildkitPhotobooth.getScene().models.length === 4);
-    const copies = await page.evaluate(() => (window as any).__buildkitPhotobooth.getScene().models);
+    await page.waitForFunction(() => (window as any).__buildkitForge.getScene().models.length === 4);
+    const copies = await page.evaluate(() => (window as any).__buildkitForge.getScene().models);
     expect(copies[3].parts[0].material).toBeUndefined();
     expect(new Set(copies.map((model: any) => model.id)).size).toBe(4);
     await page.click('#photo-focus');
@@ -141,20 +147,20 @@ test('Photobooth preserves rotations, saves dedicated scenes and imports indepen
     await bulkAction('Download');
     expect(await page.evaluate(()=>(window as any).downloads.length)).toBe(3);
     await bulkAction('Export to Roblox');
-    expect(uploads).toHaveLength(2);expect(uploads[0].dataBase64).toBe(entries[1].image.split(',')[1]);
+    expect(uploads).toHaveLength(2);expect(uploads[0]).toEqual({entryId:entries[1].id});
     await bulkAction('Export to Roblox');
-    expect(uploads).toHaveLength(4);expect(uploads[2]).toEqual({operationPath:'operations/test-upload'});
+    expect(uploads).toHaveLength(4);expect(uploads[2]).toEqual({entryId:entries[1].id});
     expect(await page.$$eval('#photo-image-library a',items=>items.length)).toBe(2);
-    await page.screenshot({path:path.join(root,'output/playwright/photobooth-image-library.png')});
+    await page.screenshot({path:path.join(root,'output/playwright/forge-image-library.png')});
     await bulkAction('Delete');
     await page.waitForFunction(()=>!document.querySelector('#photo-image-library img'));
     expect(entries).toHaveLength(1);
-    await page.screenshot({ path: path.join(root, 'output/playwright/photobooth-desktop.png') });
+    await page.screenshot({ path: path.join(root, 'output/playwright/forge-desktop.png') });
     await page.setViewport({ width: 390, height: 844 }); await page.reload();
     await page.waitForSelector('#photo-properties .panel-close'); await page.click('#photo-import');
     await page.waitForSelector('[data-model="two"]');
     expect(await page.$eval('#viewport', el => { const r = el.getBoundingClientRect(); return r.width > 100 && r.height > 100 && r.left >= 0 && r.right <= innerWidth; })).toBe(true);
-    await page.screenshot({ path: path.join(root, 'output/playwright/photobooth-narrow.png') });
+    await page.screenshot({ path: path.join(root, 'output/playwright/forge-narrow.png') });
     expect(errors).toEqual([]);
   } finally { await browser.close(); await new Promise<void>(resolve => server.close(() => resolve())); }
 }, 150_000);

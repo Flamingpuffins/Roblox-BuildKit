@@ -163,8 +163,8 @@ const ui = Object.fromEntries([
   "status-indicator", "status-message", "status-detail", "apply-document-button", "apply-state-button", "new-ui-button", "starter-template-button", "refresh-button", "toolbar-undo", "toolbar-redo", "discard-button", "reset-button",
   "publish-button", "save-name", "include-preview-state", "save-button", "list-button", "library-select", "load-button", "export-button",
   "export-format", "react-export-results", "react-export-diagnostics", "react-export-files",
-  "import-file", "image-file", "image-guidance", "image-list", "settings-card", "settings-status", "open-cloud-key", "creator-type",
-  "creator-id", "auto-upload-images", "comfy-url", "hunyuan-url", "bridge-token", "bridge-token-status", "auto-qa", "save-settings-button", "settings-help", "preview-mode-edit", "preview-mode-try", "viewport-preset",
+  "import-file", "image-file", "image-guidance", "image-list", "creator-type",
+  "preview-mode-edit", "preview-mode-try", "viewport-preset",
   "data-menu", "data-menu-button", "connections-view", "connection-wires", "interaction-wires", "interaction-port-layer", "interaction-editor", "interaction-form", "interaction-source", "interaction-target", "interaction-property", "interaction-operation", "interaction-value", "interaction-key", "interaction-save", "interaction-delete", "interaction-cancel", "interaction-errors", "connection-form", "connection-source",
   "connection-target", "connection-trigger", "connection-hide-starting", "connection-save-button", "connection-delete-button", "connection-clear-button", "connection-errors",
   "positioning-view", "positioning-status", "positioning-overlay-topbar", "positioning-overlay-chat", "positioning-overlay-player-list", "positioning-overlay-backpack", "positioning-overlay-hotbar", "positioning-overlay-touchpad",
@@ -1791,80 +1791,6 @@ async function uploadImage(imageId) {
     imageUploadStatus.set(imageId, "rejected");
     renderImages(serverDocument);
   }
-}
-
-async function loadSettings() {
-  try {
-    const data = await requestJson(`./ui/settings?read=${Date.now()}`);
-    const settings = data.settings ?? data;
-    if (settings.creatorType === "user" || settings.creatorType === "group") ui.creatorType.value = settings.creatorType;
-    if (settings.creatorId !== undefined) ui.creatorId.value = String(settings.creatorId || "");
-    ui.autoUploadImages.checked = settings.autoUploadImages === true;
-    if (settings.comfyUrl !== undefined) ui.comfyUrl.value = settings.comfyUrl || "";
-    if (settings.hunyuanUrl !== undefined) ui.hunyuanUrl.value = settings.hunyuanUrl || "";
-    ui.autoQa.checked = settings.autoQA !== false;
-    ui.bridgeTokenStatus.textContent = settings.bridgeTokenSet ? "set" : "not set";
-    ui.settingsStatus.textContent = settings.openCloudKeySet ? "Key is set" : "No key set";
-    ui.settingsHelp.textContent = "Keys are write-only";
-  } catch (error) {
-    ui.settingsStatus.textContent = "Unavailable";
-    setStatus(`Settings unavailable: ${error instanceof Error ? error.message : String(error)}`, "error");
-  }
-}
-
-async function performSaveSettings() {
-  const creatorId = ui.creatorId.value.trim();
-  if (!creatorId) return setStatus("Creator ID is required", "error");
-  const payload = {
-    creatorType: ui.creatorType.value, creatorId, autoUploadImages: ui.autoUploadImages.checked,
-    comfyUrl: ui.comfyUrl.value.trim(), hunyuanUrl: ui.hunyuanUrl.value.trim(), autoQA: ui.autoQa.checked,
-  };
-  if (ui.openCloudKey.value) payload.openCloudKey = ui.openCloudKey.value;
-  const bridgeToken = ui.bridgeToken.value;
-  if (bridgeToken) payload.bridgeToken = bridgeToken;
-  ui.saveSettingsButton.disabled = true;
-  setStatus("Saving settings…");
-  try {
-    const data = await requestJson("./ui/settings", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const settings = data.settings ?? data;
-    if (settings.snapshot) acceptSnapshot(settings.snapshot, { source: "action" });
-    ui.openCloudKey.value = "";
-    ui.bridgeToken.value = "";
-    ui.settingsStatus.textContent = settings.openCloudKeySet ? "Key is set" : "Saved";
-    ui.bridgeTokenStatus.textContent = settings.bridgeTokenSet ? "set" : "not set";
-    // Push plugin-local keys to the connected Studio plugin (best-effort: it may be offline).
-    const pluginPushes = [];
-    if (bridgeToken) pluginPushes.push(["bridgeToken", bridgeToken]);
-    pluginPushes.push(["autoQA", ui.autoQa.checked]);
-    let pluginNote = "";
-    for (const [key, value] of pluginPushes) {
-      try {
-        await requestJson("./plugin/settings", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ key, value }),
-        });
-      } catch {
-        pluginNote = " (Studio plugin offline — reconnect Studio to apply)";
-        break;
-      }
-    }
-    setStatus(`Settings saved${pluginNote}`, pluginNote ? "error" : "ok");
-  } catch (error) {
-    setStatus(`Settings failed: ${error instanceof Error ? error.message : String(error)}`, "error");
-  } finally {
-    ui.saveSettingsButton.disabled = false;
-  }
-}
-
-function saveSettings() {
-  const promise = mutationTail.then(() => performSaveSettings());
-  mutationTail = promise.catch(() => {});
-  return promise;
 }
 
 async function refreshLibrary() {
@@ -5783,7 +5709,7 @@ function bindControls() {
     const target = event.target instanceof Element ? event.target.closest("button[data-image-id]") : null;
     if (target?.dataset.imageId) void uploadImage(target.dataset.imageId);
   });
-  ui.saveSettingsButton.addEventListener("click", () => void saveSettings());
+
 }
 
 async function init() {
@@ -5801,7 +5727,7 @@ async function init() {
   renderPreview();
   try { await getState("initial"); }
   catch (error) { setConnection(false, "Offline"); setStatus(`Simulation unavailable: ${error instanceof Error ? error.message : String(error)}`, "error"); }
-  await Promise.allSettled([loadSettings(), refreshLibrary(), refreshReusableImages()]);
+  await Promise.allSettled([refreshLibrary(), refreshReusableImages()]);
   window.addEventListener("focus", () => { void refreshLibrary(); void refreshReusableImages(); });
   updateUi();
   publishReady();
@@ -5842,9 +5768,6 @@ const previewHeaderObserver = typeof ResizeObserver === "function" && previewHea
 previewHeaderObserver?.observe(previewHeader);
 syncPreviewHeaderHeight();
 
-ui.settingsCard?.querySelector("summary")?.addEventListener("pointerdown", (event) => {
-  if (!(event.target instanceof Element) || !event.target.closest("button")) event.stopImmediatePropagation();
-}, true);
 
 panelLayoutController = setupPanelLayout({
   panels: workbenchPanels,
@@ -5867,7 +5790,7 @@ panelLayoutController = setupPanelLayout({
 
 let savedPanelLayout = null;
 try { savedPanelLayout = JSON.parse(localStorage.getItem(PANEL_LAYOUT_KEY) || "null"); } catch {}
-for (const panel of workbenchPanels.filter((item) => ["library", "settings"].includes(item.dataset.panel))) {
+for (const panel of workbenchPanels.filter((item) => item.dataset.panel === "library")) {
   if (savedPanelLayout?.panels?.[panel.id]) continue;
   panel.dataset.open = "false";
   panel.hidden = true;
@@ -5910,3 +5833,5 @@ document.querySelectorAll("a[data-mode-link], a[data-hud-mode-link]").forEach((l
 window.__buildkitUiReady = false;
 window.__buildkitUi = { validateDocument, scrollAxis, renderPreview, get revision() { return serverRevision; } };
 void init();
+
+document.addEventListener("buildkit-settings-saved", event => { if(event.detail.snapshot) acceptSnapshot(event.detail.snapshot,{source:"action"}); });

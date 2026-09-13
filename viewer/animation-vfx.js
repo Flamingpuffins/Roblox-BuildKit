@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { createLibraryCard, libraryDeleteButton } from './library-card.js';
+import { createLibraryCard, libraryDeleteButton, replaceLibraryCards } from './library-card.js';
+import { libraryThumbnail } from './library-thumbnail.js';
 import { RIG_JOINTS } from "./animation-model.js";
 import { snapTime } from "./animation-project.js";
 import { toVfxProject } from "./vfx-model.js";
@@ -16,10 +17,10 @@ export function createAnimationVfx({ view, getProject, getTime, edit, seek, reso
     catch (error) { library = []; $("vfx-library").replaceChildren(new Option(error.message, "")); $("vfx-add").disabled = true; }
     let cards = $('vfx-library-cards');
     if (!cards) { cards = document.createElement('div'); cards.id = 'vfx-library-cards'; $('vfx-add').after(cards); }
-    cards.replaceChildren(...library.map(entry => {
+    replaceLibraryCards(cards, library.map(entry => {
       const add = document.createElement('button'); add.textContent = 'Add at current frame';
       add.onclick = () => { $('vfx-library').value = entry.id; $('vfx-add').click(); };
-      return createLibraryCard(entry.name, 'VFX preset · editable copy', [add, libraryDeleteButton(entry.name, '/vfx/presets?id='+encodeURIComponent(entry.id), loadLibrary)]);
+      return createLibraryCard(entry.name, 'VFX preset · editable copy', [add, libraryDeleteButton(entry.name, '/vfx/presets?id='+encodeURIComponent(entry.id), loadLibrary)],libraryThumbnail({effect:entry.effect},entry.name));
     }));
   }
   $("vfx-refresh").onclick = loadLibrary;

@@ -1,4 +1,5 @@
 import type { Bridge } from "./bridge.js";
+import { avatarCookie } from './avatar-assets.js';
 
 export type UiImageMimeType = "image/png" | "image/jpeg";
 export type UiImage = {
@@ -11,6 +12,7 @@ export type UiImage = {
 
 export type UiSettings = {
   openCloudKeySet: boolean;
+  robloSecuritySet: boolean;
   creatorId: string | null;
   creatorType: "user" | "group" | null;
   autoUploadImages: boolean;
@@ -22,6 +24,7 @@ export type UiSettings = {
 
 export type UiSettingsInput = {
   openCloudKey?: string;
+  robloSecurity?: string;
   creatorId?: string;
   creatorType?: "user" | "group";
   autoUploadImages?: boolean;
@@ -59,7 +62,7 @@ const MAX_IMAGE_DIMENSION = 8000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const DEFAULT_MAX_POLLS = 4;
-const SETTINGS_KEYS = new Set(["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "autoQA"]);
+const SETTINGS_KEYS = new Set(["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "autoQA", "robloSecurity"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -94,6 +97,7 @@ export function readUiSettings(bridge: UiReadBridge): UiSettings {
   const token = config.bridgeToken;
   return {
     openCloudKeySet: typeof key === "string" && key.trim().length > 0,
+    robloSecuritySet: typeof config.robloSecurity === 'string' && config.robloSecurity.length > 0,
     creatorId: positiveCreatorId(config.creatorId),
     creatorType: normalizeCreatorType(config.creatorType),
     autoUploadImages: config.autoUploadImages === true,
@@ -108,6 +112,10 @@ function validateUiSettings(input: unknown): UiSettingsInput {
   if (!isRecord(input)) throw new Error("UI settings must be an object");
   if (Object.keys(input).some((key) => !SETTINGS_KEYS.has(key))) throw new Error("unknown UI settings field");
   const out: UiSettingsInput = {};
+  if ('robloSecurity' in input) {
+    if (typeof input.robloSecurity !== 'string') throw Error('Roblox cookie must be a string');
+    out.robloSecurity = input.robloSecurity === '' ? '' : avatarCookie(input.robloSecurity) ?? '';
+  }
   if ("openCloudKey" in input) {
     if (typeof input.openCloudKey !== "string" || input.openCloudKey.length > 16 * 1024 || (input.openCloudKey !== "" && input.openCloudKey.trim() !== input.openCloudKey)) {
       throw new Error("openCloudKey must be a string");
@@ -220,7 +228,7 @@ function uploadOptions(options: UiImageUploadOptions | undefined) {
   return { fetcher, timeoutMs, pollIntervalMs, maxPolls };
 }
 
-async function request(fetcher: UiFetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; body: unknown }> {
+async function request(fetcher: UiFetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown }> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelBody: (() => void) | undefined;
@@ -260,7 +268,7 @@ async function request(fetcher: UiFetch, url: string, init: RequestInit, timeout
           throw new Error("response JSON is invalid");
         }
       }
-      return { ok: response.ok, body };
+      return { ok: response.ok, status: response.status, body };
     } finally {
       cancelBody = undefined;
     }
@@ -288,15 +296,16 @@ function completedOperation(body: any, path: string, assetType: "Decal" | "Model
   const asset = body.response;
   const moderation = asset?.moderationResult?.moderationState;
   const expectedType = assetType === "Model" ? "ASSET_TYPE_MODEL" : "ASSET_TYPE_DECAL";
-  if (moderation === "MODERATION_STATE_APPROVED" && asset?.assetType === expectedType) {
+  const typeMatches = asset?.assetType === expectedType || asset?.assetType === assetType;
+  if ((moderation === "MODERATION_STATE_APPROVED" || moderation === "Approved") && typeMatches) {
     const assetId = validAssetId(asset.assetId);
     if (assetId) return { status: "ready", assetId, operationPath: path };
     return { status: "rejected", operationPath: path, reason: "Roblox approved the image without an asset ID" };
   }
-  if (typeof asset?.assetType === "string" && asset.assetType !== expectedType) {
+  if (typeof asset?.assetType === "string" && !typeMatches) {
     return { status: "rejected", operationPath: path, reason: `Roblox returned a non-${assetType.toLowerCase()} asset` };
   }
-  if (typeof moderation === "string" && /(REJECT|ERROR|FAIL|DENY|DECLIN)/.test(moderation)) {
+  if (typeof moderation === "string" && /(REJECT|ERROR|FAIL|DENY|DECLIN)/i.test(moderation)) {
     return { status: "rejected", operationPath: path, reason: "Roblox did not approve the image" };
   }
   return { status: "pending", operationPath: path };
@@ -368,7 +377,7 @@ async function uploadOpenCloudAsset(bridge: UiReadBridge, asset: { name: string;
   form.append("fileContent", new Blob([new Uint8Array(asset.bytes)], { type: asset.mimeType }), asset.name);
   try {
     const result = await request(fetcher, ROBLOX_ASSETS_URL, { method: "POST", headers: { "x-api-key": key }, body: form }, timeoutMs);
-    if (!result.ok) return { status: "rejected", reason: "Roblox rejected the image upload" };
+    if (!result.ok) return { status: "rejected", reason: result.status === 401 ? "Roblox rejected the API key. Update it in BuildKit Settings." : result.status === 403 ? "Roblox denied asset creation. Check the API key's asset permissions and creator owner." : "Roblox rejected the asset upload" };
     const path = operationPath(isRecord(result.body) ? result.body.path : undefined);
     if (!path) return { status: "rejected", reason: "Roblox returned an invalid operation" };
     const initial = completedOperation(result.body, path, asset.assetType);

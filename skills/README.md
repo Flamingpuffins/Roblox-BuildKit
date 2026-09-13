@@ -52,7 +52,7 @@ are BuildKit-specific and standalone; no external skill collection is required.
 | Mirror | `buildkit-mirror` |
 | Avatar / Animator | `buildkit-character-animation`; `buildkit-animation-craft` for motion quality |
 | Director | `buildkit-director` |
-| Photobooth / isolated model images | `buildkit-director` and its Photobooth reference |
+| Forge / isolated model images | [`buildkit-forge`](buildkit-forge/SKILL.md) |
 | VFX | `buildkit-vfx` |
 | Connections / Positioning | `roblox-gui` Workbench reference; `buildkit-ui-design` for composition |
 | React | `buildkit-react` |
@@ -116,7 +116,7 @@ Setup neither starts Studio nor installs the separate official Studio MCP.
 
 After rebuilding, repeat setup with the same flags. `npm run setup -- --print`
 previews without writes or client CLI calls. Reconnect MCP, reload skills, and restart
-Studio to load the installed plugin. The separate **Photobooth** button opens the
+Studio to load the installed plugin. The separate **Forge** button opens the
 selection-copy window; the main **BuildKit** button still toggles bridge polling.
 
 A development skill junction/symlink pointing to its exact packaged source folder
@@ -130,6 +130,6 @@ Studio. The plugin long-polls it and auto-reconnects, so order of launch doesn't
 
 Credentials are **never** committed. The Open Cloud key (for asset upload) lives only in
 your user-local `~/.buildkit/config.json` (or `BUILDKIT_CONFIG_DIR`) — set it via
-the BuildKit website's **Settings**, not a Studio plugin settings panel. Runtime
+**BUILDKIT → Universal Settings** on any Workbench page, not a Studio plugin settings panel. Runtime
 data defaults to the checkout's ignored `.buildkit/`; 3D presets use `library/`.
 Worktrees do not automatically share those stores. Never include credentials in exports.

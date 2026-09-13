@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="icon" type="image/png" href="./buildkit-hammer.png">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BuildKit Avatar Builder</title>
@@ -229,8 +230,8 @@
       <div class="row"><input id="import-query" type="text" placeholder="Username, user id, or profile link" autocomplete="off"><button id="import">Import</button></div>
       <details id="auth">
         <summary id="auth-summary">Roblox sign-in: not signed in</summary>
-        <p class="note">Roblox serves some catalog items (dynamic heads especially) only to signed-in requests. Paste your account's <code>.ROBLOSECURITY</code> cookie to preview them — quotes, whitespace, a leading <code>.ROBLOSECURITY=</code> and trailing cookie attributes are trimmed for you. It is stored locally in your BuildKit config and sent only to Roblox asset requests. Anyone with this cookie can use your Roblox account; clear it when you are done.</p>
-        <div class="row"><input id="cookie" type="password" placeholder=".ROBLOSECURITY cookie" autocomplete="off"><button id="cookie-save">Save</button><button id="cookie-clear">Clear</button></div>
+        <p class="note">Manage Roblox sign-in in BUILDKIT → Universal Settings. Some permitted catalog previews require a saved cookie.</p>
+        <button id="account-settings" type="button">Universal Settings</button>
       </details>
     </div>
   </aside>

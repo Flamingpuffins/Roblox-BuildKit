@@ -118,6 +118,20 @@ local function privateParent(parentName)
 	return current
 end
 
+local function resolveBuildParent(parentName)
+	if not parentName then return workspace end
+	local path = tostring(parentName):gsub("^game%.Workspace%.", ""):gsub("^[Ww]orkspace%.", "")
+	if path == "Workspace" or path == "workspace" or path == "game.Workspace" then return workspace end
+	local found = workspace
+	if not tostring(parentName):find(".",1,true) then
+		found = workspace:FindFirstChild(path,true)
+	else
+		for segment in path:gmatch("[^%.]+") do found = found and found:FindFirstChild(segment) end
+	end
+	assert(found and (found:IsA("Model") or found:IsA("Folder")), "Build parent must resolve to a Workspace Model or Folder: " .. tostring(parentName))
+	return found
+end
+
 local function getOrMakeModel(parentName, name)
 	if Detail._buildParent then
 		if Detail._buildThread ~= coroutine.running() then
@@ -133,13 +147,7 @@ local function getOrMakeModel(parentName, name)
 	if Detail._regenTarget then
 		return Detail._regenTarget
 	end
-	local parent = workspace
-	if parentName then
-		local found = workspace:FindFirstChild(parentName, true)
-		if found and found:IsA("Model") then
-			parent = found
-		end
-	end
+	local parent = resolveBuildParent(parentName)
 	local m = Instance.new("Model")
 	m.Name = name
 	m.Parent = parent
@@ -161,11 +169,7 @@ local function adoptModel(model, parentName)
 		if Detail._buildCreated then table.insert(Detail._buildCreated, model) end
 		return model
 	end
-	local parent = workspace
-	if parentName then
-		local found = workspace:FindFirstChild(parentName, true)
-		if found and found:IsA("Model") then parent = found end
-	end
+	local parent = resolveBuildParent(parentName)
 	model.Parent = parent
 	return model
 end

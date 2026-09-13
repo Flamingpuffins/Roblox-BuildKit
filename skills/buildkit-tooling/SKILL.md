@@ -66,7 +66,7 @@ include the source project in a handoff that needs portability. HUD JSON export 
 the portable document route. Keep generated React companion modules beside their
 component and distinguish generated files from handwritten source before regeneration.
 
-Avatar, VFX, Animator, Director, Photobooth, UI libraries, and test telemetry are local
+Avatar, VFX, Animator, Director, Forge, UI libraries, and test telemetry are local
 BuildKit state, not repository source. Use their model save/export operations and
 returned artifact paths; don't edit private JSON stores as a shortcut. Exporting
 source or images does not install or publish them. Preserve unsaved browser drafts
@@ -76,7 +76,7 @@ Runtime data defaults to the checkout's `.buildkit/`; 3D presets default to its
 `library/`. Worktrees do not automatically share them. Inspect `BUILDKIT_DATA_DIR`,
 `BUILDKIT_LIBRARY_DIR`, and `BUILDKIT_UI_DIR` before diagnosing missing saved assets.
 An installed plugin file is not loaded Studio code: restart/reload Studio only
-when authorized, then verify its reported revision. The Photobooth toolbar opens
+when authorized, then verify its reported revision. The Forge toolbar opens
 a read-only selection-copy workflow; it does not transfer ownership of live instances.
 
 For portability changes, scan tracked files and intended new files for personal

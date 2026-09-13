@@ -7,6 +7,17 @@ export type MirrorTransform = {
   size: number[];
 };
 
+export async function refreshStudioMirror(
+  bridge: { sendCommand(action: string, args: unknown, timeoutMs: number): Promise<any> },
+  publish: (dump: unknown) => Promise<unknown>,
+) {
+  const { scope } = await getMirrorOptions(bridge);
+  const dump = await bridge.sendCommand("scene_dump", scope, 30_000);
+  if (!dump || !Array.isArray(dump.parts)) throw new Error("invalid Studio scene dump");
+  await publish(dump);
+  return dump;
+}
+
 export async function applyStudioMirrorTransforms(
   bridge: { sendCommand(action: string, args: unknown, timeoutMs: number): Promise<any> },
   transforms: readonly MirrorTransform[],
@@ -17,10 +28,7 @@ export async function applyStudioMirrorTransforms(
     ? await bridge.sendCommand("edit", ops[0].args, 60_000)
     : await bridge.sendCommand("batch", { ops }, 120_000);
   try {
-    const { scope } = await getMirrorOptions(bridge);
-    const dump = await bridge.sendCommand("scene_dump", scope, 30_000);
-    if (!dump || !Array.isArray(dump.parts)) throw new Error("invalid Studio scene dump");
-    await publish(dump);
+    await refreshStudioMirror(bridge, publish);
   } catch (error) {
     throw new Error(`Studio edit applied, but Mirror refresh failed: ${error instanceof Error ? error.message : String(error)}`);
   }

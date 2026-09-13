@@ -61,6 +61,11 @@ export function validateProject(input) {
   keys(input.camera.keyframes, "Camera", true);
   check(count <= ANIMATION_LIMITS.totalKeys, "Project exceeds the total keyframe budget");
   const result = clone(input);
+  if (input.editorCamera !== undefined) {
+    check(object(input.editorCamera), 'Invalid editor camera');
+    vector(input.editorCamera.position,3,'Editor camera position'); vector(input.editorCamera.target,3,'Editor camera target');
+    check(Number.isFinite(input.editorCamera.fov) && input.editorCamera.fov>=10 && input.editorCamera.fov<=120,'Invalid editor camera FOV');
+  }
   if (input.props !== undefined) {
     check(Array.isArray(input.props) && input.props.length <= 64, 'Animator supports at most 64 scene props');
     check(JSON.stringify(input.props).length <= 2 * 1024 * 1024, 'Animator scene props exceed 2 MiB');

@@ -1,5 +1,7 @@
 import * as THREE from "three";
-import { createLibraryCard, libraryDeleteButton } from './library-card.js';
+import { createLibraryCard, libraryDeleteButton, replaceLibraryCards } from './library-card.js';
+import { libraryThumbnail } from './library-thumbnail.js';
+import { avatarThumbnail } from './avatar-thumbnail.js';
 import { addPart, addPlaceholder, initScene } from "./shared.js";
 import { STUDIO_LIGHTING, applyStudioLighting, disposeObject } from "./viewport.js";
 import { validateTerrain } from './terrain-data.js';
@@ -14,6 +16,7 @@ import { setupDirectorTransform } from "./director-transform.js";
 import { createDirectorHistory } from "./director-history.js";
 import { createDirectorVfx } from './director-vfx.js';
 import { validateDirectorVfx } from './director-vfx-model.js';
+import { artEffectsPanel } from './art-effects.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -31,6 +34,19 @@ const textureLoader = new THREE.TextureLoader();
 const view = await initScene({ container: $("director-viewport"), alpha: true, studio: true, renderOnDemand: true, aspect: () => ratios[sceneState.camera.aspect] || ratios["16:9"] });
 await view.setBloom({ strength:.25, threshold:1 });
 const { scene, camera, renderer, controls, grid } = view;
+const effectSection = document.createElement('details'); effectSection.className = 'panel-section';
+const effectTitle = document.createElement('summary'); effectTitle.textContent = 'Post-processing'; effectSection.append(effectTitle);
+$('lighting').querySelector('.panel-body').append(effectSection);
+const artEffects = artEffectsPanel(effectSection, 'director-effect', () => { sceneState.postEffects = artEffects.values(); void applyArtEffects(); queueHistory(); });
+const resetEffects = document.createElement('button'); resetEffects.textContent = 'Reset effects'; effectSection.append(resetEffects);
+resetEffects.onclick = () => { delete sceneState.postEffects; artEffects.set(); void applyArtEffects(); queueHistory(); };
+function applyArtEffects() {
+  const extra = sceneState.postEffects;
+  return Promise.all([
+    view.setColorCorrection(extra ? {...sceneState.environment?.colorCorrection,...extra} : sceneState.environment?.colorCorrection),
+    view.setBloom(extra ? {strength:extra.bloom,radius:extra.bloomRadius,threshold:extra.bloomThreshold} : sceneState.environment?.bloom || {strength:.25,threshold:1})
+  ]).catch(error => setStatus(error.message,true));
+}
 renderer.domElement.setAttribute("aria-label", "Director camera viewport");
 const propTextures = new Map();
 let avatarPreview, inspector, editing, restoring = false, sceneRevision = 0, avatarPresets = [];
@@ -187,10 +203,11 @@ function draw() {
   if (sceneState.environment) {
     usingEnvironment = true;
     const bounds = new THREE.Box3().setFromObject(root).union(new THREE.Box3().setFromObject(terrainRoot));
-    view.setEnvironment(sceneState.environment,bounds).catch(error=>setStatus(error.message,true));
+    view.setEnvironment(sceneState.environment,bounds).then(applyArtEffects).catch(error=>setStatus(error.message,true));
   } else {
-    if (usingEnvironment) { view.setEnvironment(undefined).then(()=>{if(!sceneState.environment){updateBackground();applyStudioLighting(view,sceneState.lighting);}}).catch(error=>setStatus(error.message,true)); usingEnvironment = false; }
+    if (usingEnvironment) { view.setEnvironment(undefined).then(()=>{if(!sceneState.environment){updateBackground();applyStudioLighting(view,sceneState.lighting);void applyArtEffects();}}).catch(error=>setStatus(error.message,true)); usingEnvironment = false; }
     updateBackground(); applyStudioLighting(view, lighting);
+    void applyArtEffects();
   }
   $('environment-remove').disabled = !sceneState.environment;
   if (captureMode) { document.documentElement.style.background = "transparent"; document.body.style.background = "transparent"; $("director-viewport").style.background = "transparent"; }
@@ -213,6 +230,7 @@ function applyCamera() {
   finally { restoring = false; }
 }
 function syncControls() {
+  artEffects.set(sceneState.postEffects);
   const l = sceneState.lighting;
   for (const name of ["key", "fill", "rim", "ambient"]) {
     const data = l[name] || fallback.lighting[name];
@@ -262,13 +280,29 @@ async function loadPropLibrary() {
       }
       button.onclick = () => { sceneState.props.push({ source:'library', ...(preset.file ? { presetId:preset.file } : {}), name:preset.name, ops:structuredClone(preset.ops), position:[0,0,0], rotation:[0,0,0], scale:1, size:[2,2,2], colour:'7aa2d8' }); draw(); setStatus(`Added ${preset.name || preset.file}`); };
       const preview = button.querySelector('img'); if (preview) preview.remove(); button.textContent = 'Add to scene';
-      return createLibraryCard(preset.name || preset.file, `${origin === 'ai' ? 'AI' : 'My'} Library · scene prop`, [button, ...(preset.file ? [libraryDeleteButton(preset.name || preset.file, '/library', loadPropLibrary, {action:'delete',filename:preset.file})] : [])], preview);
+      return createLibraryCard(preset.name || preset.file, `${origin === 'ai' ? 'AI' : 'My'} Library · scene prop`, [button, ...(preset.file ? [libraryDeleteButton(preset.name || preset.file, '/library', loadPropLibrary, {action:'delete',filename:preset.file})] : [])], preview || libraryThumbnail({ops:preset.ops},preset.name));
     });
     if (!buttons.length) { const empty = document.createElement('small'); empty.textContent = `No ${origin === 'ai' ? 'AI' : 'user'} props saved yet.`; buttons.push(empty); }
-    $(`${origin}-presets`).replaceChildren(...buttons);
+    replaceLibraryCards($(`${origin}-presets`), buttons);
   }
 }
-async function loadSources() { if (captureMode) return; try { avatarPresets = (await (await fetch("/avatar/library")).json()).outfits || []; for (const item of avatarPresets) $("cast-outfit").append(new Option(item.name, item.id)); inspector?.refresh(); await loadPropLibrary(); } catch (error) { setStatus(`Sources unavailable: ${error.message}`, true); } }
+async function loadSources() {
+  if (captureMode) return;
+  try {
+    avatarPresets = (await (await fetch('/avatar/library')).json()).outfits || [];
+    const select = $('cast-outfit'), selected = select.value;
+    select.replaceChildren(new Option('Base avatar', ''), ...avatarPresets.map(item => new Option(item.name,item.id)));
+    select.value = avatarPresets.some(item => item.id === selected) ? selected : '';
+    let cards = $('director-avatar-library');
+    if (!cards) { cards = document.createElement('div'); cards.id = 'director-avatar-library'; $('add-cast').after(cards); }
+    replaceLibraryCards(cards, avatarPresets.map(item => {
+      const add = document.createElement('button'); add.textContent = 'Add to scene';
+      add.onclick = () => { select.value = item.id; $('cast-name').value = item.name; $('add-cast').click(); };
+      return createLibraryCard(item.name, 'Avatar preset', [add, libraryDeleteButton(item.name,'/avatar/library?id='+encodeURIComponent(item.id),loadSources)],avatarThumbnail(item.outfit,item.name));
+    }));
+    inspector?.refresh(); await loadPropLibrary();
+  } catch (error) { setStatus(`Sources unavailable: ${error.message}`, true); }
+}
 $("add-cast").onclick = () => { if (sceneState.cast.length >= 4) return setStatus("Cast limit is four", true); sceneState.cast.push({ name: $("cast-name").value.trim() || `Avatar ${sceneState.cast.length + 1}`, outfitId: $("cast-outfit").value || undefined, position: [sceneState.cast.length * 2, 0, 0], facing: 180, pose: "idle", scale: 1 }); $("cast-name").value = ""; draw(); scheduleAvatars(); };
 $("import-cast").onclick = async () => { try { const query = $("cast-user").value.trim(); if (!query) throw new Error("Enter a Roblox username"); const body = await (await fetch(`/avatar/catalog/user?${new URLSearchParams({ query })}`)).json(); if (!body.ok) throw new Error(body.error); if (sceneState.cast.length >= 4) throw new Error("Cast limit is four"); const avatar = body.avatar; sceneState.cast.push({ name: avatar.username || query, outfit: { assets: avatar.assets, bodyColors: avatar.bodyColors, scales: avatar.scales, rigType: avatar.rigType }, position: [sceneState.cast.length * 2, 0, 0], facing: 180, pose: "idle", scale: 1 }); $("cast-user").value = ""; draw(); await refreshAvatars(); } catch (error) { setStatus(error.message, true); } };
 $("add-prop").onclick = async () => { const assetId = Number($("prop-asset").value); if (!Number.isSafeInteger(assetId) || assetId < 1) return setStatus("Enter a positive asset id", true); try { const response = await fetch(`/asset/${assetId}`); if (!response.ok) throw new Error(`asset fetch failed (HTTP ${response.status})`); const type = response.headers.get("content-type") || ""; if (!type.startsWith("image/")) throw new Error("This asset is not a supported image; use the library or FBX import for model props"); sceneState.props.push({ source: "asset", assetId, image: `/asset/${assetId}`, position: [0, 1, 0], rotation: [0, 0, 0], scale: 1, size: [2, 2, 2], colour: "7aa2d8" }); $("prop-asset").value = ""; draw(); setStatus(`Loaded asset ${assetId}`); } catch (error) { setStatus(error.message, true); } };
@@ -358,6 +392,7 @@ async function restoreScene(nextScene) {
   delete sceneState.terrain;
   environmentRequest++;
   delete sceneState.environment;
+  delete sceneState.postEffects;
   Object.assign(sceneState, structuredClone(nextScene), { vfx }); applyCamera(); syncControls(); resize(); draw();
   inspector?.clearSelection(); await backgroundPending;
   await Promise.all(sceneState.props.filter(entry => entry.image).map(entry => propTexture(entry.image)));

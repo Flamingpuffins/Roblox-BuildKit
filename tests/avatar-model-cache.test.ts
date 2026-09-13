@@ -2,6 +2,19 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { expect, it } from 'vitest';
 
+it('loads permitted missing assets in Mirror while preserving explicit cache-only mode',async()=>{
+  const source=readFileSync(new URL('../viewer/avatar-model.js',import.meta.url),'utf8');
+  const body=source.slice(source.indexOf('async function openAssembler('),source.indexOf('export async function parseAvatarModel'));
+  for(const offline of [false,true]){
+    const requests:string[]=[];
+    const frame:any={style:{},setAttribute(){},contentWindow:{__buildkitAvatarExportModel(){},__buildkitAvatarReady:true},remove(){}};
+    const context:any={URLSearchParams,location:{search:offline?'?mirror=1&localOnly=1':'?mirror=1'},document:{createElement:()=>frame,body:{append(){}}},performance:{now:()=>0},avatarOutfitQuery:()=>'',fetch:async(url:string)=>{requests.push(url);return{ok:true,json:async()=>({localOnly:true})};}};
+    runInNewContext(body,context);await context.openAssembler();
+    expect(frame.src.includes('localOnly=1')).toBe(offline);
+    expect(requests).toEqual(offline?['./avatar/local-only']:[]);
+  }
+});
+
 it('bounds serialized avatar bytes, coalesces pending loads, and renders uncached oversized models', async () => {
   const source = readFileSync(new URL('../viewer/avatar-model.js',import.meta.url),'utf8');
   const body = source.slice(source.indexOf('const MODEL_CACHE_BYTES'),source.indexOf('export async function loadLiveAvatar')).replaceAll('export ','');

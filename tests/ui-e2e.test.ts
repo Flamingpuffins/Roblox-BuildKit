@@ -240,6 +240,6 @@ describe("real UiService + UiWorkbench compatibility", () => {
     expect(maximumActive).toBe(1);
     expect(config).toMatchObject({ creatorId: "101", creatorType: "user", autoUploadImages: true });
     expect(results[1]).toMatchObject({ autoUploadImages: true, creatorId: "101", creatorType: "user" });
-    await expect(settingsService.settings()).resolves.toEqual({ openCloudKeySet: true, creatorId: "101", creatorType: "user", autoUploadImages: true, comfyUrl: null, hunyuanUrl: null, bridgeTokenSet: false, autoQA: true });
+    await expect(settingsService.settings()).resolves.toEqual({ openCloudKeySet: true, robloSecuritySet: false, creatorId: "101", creatorType: "user", autoUploadImages: true, comfyUrl: null, hunyuanUrl: null, bridgeTokenSet: false, autoQA: true });
   });
 });

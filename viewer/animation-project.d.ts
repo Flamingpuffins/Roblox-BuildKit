@@ -4,7 +4,7 @@ export type JointKey = Pose & { time: number; comment?: string };
 export type CameraKey = { time: number; position: Vec3; quaternion: [number, number, number, number]; fov: number; easing?: Easing; comment?: string; cut?: boolean };
 export type AnimationActor = { id: string; name: string; rig: RigType; priority: "Core" | "Idle" | "Movement" | "Action" | "Action2" | "Action3" | "Action4"; position: Vec3; rotation: Vec3; outfit?: Record<string, unknown>; tracks: Record<string, JointKey[]> };
 export type AnimationVfxCue = { id: string; name: string; time: number; enabled: boolean; actorId: string | null; joint: string; follow: boolean; position: Vec3; rotation: Vec3; scale: number; libraryId?: string; comment?: string; effect: VfxProject };
-export type AnimationProject = { version: 2; name: string; duration: number; fps: number; looping: boolean; actors: AnimationActor[]; camera: { keyframes: CameraKey[] }; vfx?: AnimationVfxCue[]; props?: import('../src/director.js').DirectorScene['props'] };
+export type AnimationProject = { version: 2; name: string; duration: number; fps: number; looping: boolean; actors: AnimationActor[]; camera: { keyframes: CameraKey[] }; editorCamera?: {position:Vec3;target:Vec3;fov:number}; vfx?: AnimationVfxCue[]; props?: import('../src/director.js').DirectorScene['props'] };
 export const ANIMATION_LIMITS: { actors: number; duration: number; keysPerTrack: number; totalKeys: number; comment: number };
 export const EASING_STYLES: string[];
 export const EASING_DIRECTIONS: string[];

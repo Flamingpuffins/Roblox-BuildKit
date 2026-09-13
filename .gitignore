@@ -139,3 +139,27 @@ secrets.json
 /scripts/check-renderer-fidelity.mjs
 /scripts/check-material-textures.mjs
 /scripts/check-playtest-live.mjs
+
+# Personal Director / animation authoring sessions and their inspection helpers.
+# Keep reusable product checks above tracked; these scripts recreate private scenes.
+/scripts/blue-flame-conjure.mjs
+/scripts/check-blue-flame-conjure.mjs
+/scripts/conjure-lantern-shot.mjs
+/scripts/revise-conjure.mjs
+/scripts/director-discovery*.mjs
+/scripts/director-dungeon-lighting.mjs
+/scripts/save-director-*.mjs
+/scripts/check-director-discovery.mjs
+/scripts/check-director-faces.mjs
+/scripts/check-avatar-hide-face.mjs
+/scripts/inspect-avatar-face-geometry.mjs
+/scripts/restore-director-default-heads.mjs
+
+# Runtime stores/captures remain private even when copied below an allowed folder.
+avatar-library.json
+vfx-library.json
+forge-library.json
+photobooth-library.json
+stage-visibility.json
+mesh-imports.json
+captures/

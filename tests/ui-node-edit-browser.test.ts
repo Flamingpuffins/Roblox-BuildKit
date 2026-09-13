@@ -118,7 +118,7 @@ async function openUi(): Promise<Resource> {
       return;
     }
     try {
-      if (["/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) return request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
+      if (["/ui-library-thumbnail.js", "/react-dom.js", "/react-visuals.js", "/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) return request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
       if (url.pathname === "/ui.html") return await request.respond({ status: 200, contentType: "text/html", body: html });
       if (url.pathname === "/ui.css") return await request.respond({ status: 200, contentType: "text/css", body: css });
       if (url.pathname === "/panel-layout.css") return await request.respond({ status: 200, contentType: "text/css", body: panelLayoutCss });

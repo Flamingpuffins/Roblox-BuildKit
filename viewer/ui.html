@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="icon" type="image/png" href="./buildkit-hammer.png">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark" />
@@ -425,43 +426,6 @@
           <div id="shared-ui-library"></div>
         </section>
 
-        <details class="card settings-card workbench-panel" id="settings-card" data-panel="settings" aria-label="Settings">
-          <summary>
-            <span><span class="eyebrow">ROBLOX CLOUD</span><strong>Upload settings</strong></span>
-            <span id="settings-status" class="muted-readout">Not loaded</span>
-          </summary>
-          <div class="settings-body">
-            <label for="open-cloud-key">OpenCloud API key</label>
-            <input id="open-cloud-key" type="password" autocomplete="new-password" placeholder="Write-only; never shown again" />
-            <p class="field-help">The key is sent only to the local BuildKit backend and is never placed in a document or export.</p>
-            <div class="settings-grid">
-              <div>
-                <label for="creator-type">Creator type</label>
-                <select id="creator-type">
-                  <option value="user">User</option>
-                  <option value="group">Group</option>
-                </select>
-              </div>
-              <div>
-                <label for="creator-id">Creator ID</label>
-                <input id="creator-id" type="text" inputmode="numeric" autocomplete="off" placeholder="Roblox ID" />
-              </div>
-            </div>
-            <label class="check-row"><input id="auto-upload-images" type="checkbox" /> auto-upload embedded images on publish</label>
-            <label for="comfy-url">ComfyUI server URL</label>
-            <input id="comfy-url" type="text" inputmode="url" autocomplete="off" placeholder="http://127.0.0.1:8000" />
-            <label for="hunyuan-url">Hunyuan3D endpoint (optional)</label>
-            <input id="hunyuan-url" type="text" inputmode="url" autocomplete="off" placeholder="optional" />
-            <label for="bridge-token">Bridge token <span id="bridge-token-status" class="muted-readout"></span></label>
-            <input id="bridge-token" type="password" autocomplete="new-password" placeholder="Write-only; needs server + Studio restart" />
-            <p class="field-help">The token is saved to the local config and pushed to the connected Studio plugin. Changing it requires restarting the server and Studio.</p>
-            <label class="check-row"><input id="auto-qa" type="checkbox" /> auto-QA every build (report only)</label>
-            <div class="card-actions">
-              <button id="save-settings-button" class="button-primary" type="button">Save settings</button>
-              <span id="settings-help" class="muted-readout">Key is write-only</span>
-            </div>
-          </div>
-        </details>
       </aside>
     </div>
 

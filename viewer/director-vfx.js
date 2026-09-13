@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { createVfxRenderer } from './vfx-renderer.js';
 import { validateDirectorVfx } from './director-vfx-model.js';
-import { createLibraryCard, libraryDeleteButton } from './library-card.js';
+import { createLibraryCard, libraryDeleteButton, replaceLibraryCards } from './library-card.js';
+import { libraryThumbnail } from './library-thumbnail.js';
 import { toVfxProject } from './vfx-model.js';
 
 export function createDirectorVfx({ view, getScene, container, onChange, onWarning }) {
@@ -19,7 +20,8 @@ export function createDirectorVfx({ view, getScene, container, onChange, onWarni
       preview.renderer.sample(entry.time, { origin });
       if (preview.renderer.getStats().clipped) onWarning(`${entry.name}: particle preview clipped`);
     }
-    const bloom = entries.filter(e => e.enabled).reduce((value, e) => e.effect.bloom.strength > value.strength ? e.effect.bloom : value, getScene().environment?.bloom || { strength: .25, radius: .4, threshold: 1 });
+    const art = getScene().postEffects;
+    const bloom = art ? {strength:art.bloom,radius:art.bloomRadius,threshold:art.bloomThreshold} : entries.filter(e => e.enabled).reduce((value, e) => e.effect.bloom.strength > value.strength ? e.effect.bloom : value, getScene().environment?.bloom || { strength: .25, radius: .4, threshold: 1 });
     const key = JSON.stringify([bloom, getScene().environment]);
     if (key !== bloomKey) { bloomKey = key; bloomPending = view.setBloom(bloom); bloomPending.catch(error => onWarning(error.message)); }
   }
@@ -52,10 +54,10 @@ export function createDirectorVfx({ view, getScene, container, onChange, onWarni
     try {
       const response = await fetch('/vfx/presets'), data = await response.json();
       if (!response.ok || !data.ok) throw Error(data.error || 'VFX library unavailable');
-      library.replaceChildren(...data.presets.map(preset => {
+      replaceLibraryCards(library, data.presets.map(preset => {
         const add = document.createElement('button'); add.textContent = 'Add to shot';
         add.onclick = () => edit(items => { const effect = toVfxProject(preset.effect); items.push({ id: `vfx-${crypto.randomUUID().slice(0,8)}`, name: preset.name, effect, time: Math.min(.5, effect.duration / 2), position: [0,3,0], rotation: [0,0,0], scale: 1, enabled: true }); });
-        return createLibraryCard(preset.name, 'VFX · editable snapshot', [add, libraryDeleteButton(preset.name, '/vfx/presets?id='+encodeURIComponent(preset.id), loadLibrary)]);
+        return createLibraryCard(preset.name, 'VFX · editable snapshot', [add, libraryDeleteButton(preset.name, '/vfx/presets?id='+encodeURIComponent(preset.id), loadLibrary)],libraryThumbnail({effect:preset.effect},preset.name));
       }));
       if (!data.presets.length) library.textContent = 'Save a preset in VFX Studio first.';
     } catch (error) { onWarning(error.message); }

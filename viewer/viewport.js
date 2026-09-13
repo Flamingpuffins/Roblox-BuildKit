@@ -90,6 +90,10 @@ export function createViewport({ container = document.body, canvas, alpha = fals
       const samples = Math.min(2, renderer.capabilities.maxSamples);
       composer.renderTarget1.samples = samples; composer.renderTarget2.samples = samples;
       composer.addPass(new RenderPass(scene, camera)); bloomPass = new UnrealBloomPass(renderer.getSize(new THREE.Vector2()), 0, .35, .8); bloomPass.enabled = false; composer.addPass(bloomPass);
+      // r169's bloom has opaque alpha even where no glow exists. Derive coverage
+      // from the glow so transparent item captures retain transparent corners.
+      bloomPass.blendMaterial.fragmentShader = bloomPass.blendMaterial.fragmentShader.replace(/}\s*$/, 'gl_FragColor.a=clamp(max(gl_FragColor.r,max(gl_FragColor.g,gl_FragColor.b)),0.0,1.0); }');
+      Object.assign(bloomPass.blendMaterial,{blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneMinusSrcAlphaFactor});
       const output = new OutputPass();
       // The pinned browser Three r169 OutputPass predates CustomToneMapping support.
       if(!output.material.fragmentShader.includes('CUSTOM_TONE_MAPPING')){
@@ -200,14 +204,26 @@ export function createViewport({ container = document.body, canvas, alpha = fals
       if (!data) { if (colorPass) colorPass.enabled = false; invalidate(false); return; }
       if (!colorLoad) colorLoad = Promise.all([ensureComposer(), import('three/addons/postprocessing/ShaderPass.js')]).then(([, { ShaderPass }]) => {
         if (disposed) return;
-        colorPass = new ShaderPass({ uniforms:{ tDiffuse:{ value:null }, brightness:{ value:0 }, contrast:{ value:0 }, saturation:{ value:0 }, tint:{ value:new THREE.Vector3(1,1,1) } },
+        colorPass = new ShaderPass({ uniforms:{ tDiffuse:{ value:null }, brightness:{ value:0 }, contrast:{ value:0 }, saturation:{ value:0 }, shadows:{value:0}, highlights:{value:0}, temperature:{value:0}, vibrance:{value:0}, vignette:{value:0}, tint:{ value:new THREE.Vector3(1,1,1) } },
           vertexShader:'varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-          fragmentShader:'uniform sampler2D tDiffuse; uniform float brightness,contrast,saturation; uniform vec3 tint; varying vec2 vUv; void main(){vec4 c=texture2D(tDiffuse,vUv);float gray=dot(c.rgb,vec3(.2126,.7152,.0722));c.rgb=mix(vec3(gray),c.rgb,1.0+saturation);c.rgb=((c.rgb-.5)*(1.0+contrast)+.5+brightness)*tint;gl_FragColor=vec4(max(c.rgb,vec3(0.0)),c.a);}' });
+          fragmentShader:`uniform sampler2D tDiffuse; uniform float brightness,contrast,saturation,shadows,highlights,temperature,vibrance,vignette; uniform vec3 tint; varying vec2 vUv;
+            void main(){
+              vec4 c=texture2D(tDiffuse,vUv); float gray=dot(c.rgb,vec3(.2126,.7152,.0722));
+              float low=1.0-smoothstep(0.0,.65,gray), high=smoothstep(.35,1.0,gray);
+              c.rgb+=vec3(shadows*low*.35+highlights*high*.35);
+              c.rgb*=vec3(1.0+temperature*.2,1.0,1.0-temperature*.2);
+              gray=dot(c.rgb,vec3(.2126,.7152,.0722));
+              float spread=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
+              c.rgb=mix(vec3(gray),c.rgb,1.0+saturation+vibrance*(1.0-clamp(spread,0.0,1.0)));
+              c.rgb=((c.rgb-.5)*(1.0+contrast)+.5+brightness)*tint;
+              c.rgb*=1.0-vignette*smoothstep(.18,.72,length(vUv-.5));
+              gl_FragColor=vec4(max(c.rgb,vec3(0.0)),c.a);
+            }` });
         composer.insertPass(colorPass,composer.passes.length-1);
       }).catch(error => { colorLoad = null; throw error; });
       await colorLoad; if (disposed) return;
       const bounded = value => Number.isFinite(value) ? Math.max(-1,Math.min(1,value)) : 0;
-      for (const name of ['brightness','contrast','saturation']) colorPass.uniforms[name].value = bounded(data[name]);
+      for (const name of ['brightness','contrast','saturation','shadows','highlights','temperature','vibrance','vignette']) colorPass.uniforms[name].value = bounded(data[name]);
       colorPass.uniforms.tint.value.fromArray(Array.isArray(data.tint) && data.tint.length === 3 ? data.tint.map(value => Number.isFinite(value) ? Math.max(0,Math.min(255,value))/255 : 1) : [1,1,1]);
       colorPass.enabled = correctionEnabled;
       invalidate(false);

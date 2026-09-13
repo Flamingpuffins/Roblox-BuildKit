@@ -9,6 +9,12 @@ import {
 
 const cwd = process.cwd();
 
+it("restarts detached servers independently of stdin and the MCP parent", () => {
+  const plan = command();
+  expect(plan.start.args).toEqual([plan.entrypoint, "--standalone"]);
+  expect(() => validateDetachedRestartCommand({...plan,start:{...plan.start,args:[plan.entrypoint]}})).toThrow();
+});
+
 function command() {
   return buildDetachedRestartCommand({
     cwd,

@@ -137,6 +137,7 @@ function publicSettings(value: unknown): Record<string, unknown> {
   const settings = record(value) ?? {};
   return {
     openCloudKeySet: settings.openCloudKeySet === true,
+    robloSecuritySet: settings.robloSecuritySet === true,
     creatorId: typeof settings.creatorId === "string" ? settings.creatorId : null,
     creatorType: settings.creatorType === "user" || settings.creatorType === "group" ? settings.creatorType : null,
     autoUploadImages: settings.autoUploadImages === true,
@@ -161,6 +162,14 @@ function replaceImageRefs(node: any, images: Map<string, any>): any {
   if (Array.isArray(out.children)) out.children = out.children.map((child: any) => replaceImageRefs(child, images));
   if (out.texture?.kind === "image") out.texture = { ...out.texture, image: replaceImageRefs({ image: out.texture.image }, images).image };
   return out;
+}
+
+// Preparing a saved HUD for Studio must not replace the user's active editor document.
+export function savedUiInsert(document: UiDocument) {
+  const root = replaceImageRefs(document.root,new Map(document.images.map(image=>[image.id,image])));
+  const runtime = compileUiRuntime(document);
+  return {...normalizeGuiSpec({name:document.name,theme:document.theme,root}),documentId:document.id,
+    initialState:runtime.initialState,interactions:runtime.interactions,bindings:runtime.bindings};
 }
 
 function hydrateRetainedImageSources(value: unknown, current: UiSnapshot, expectedRevision: number): unknown {

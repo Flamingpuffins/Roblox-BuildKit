@@ -10,6 +10,18 @@ vi.mock("../src/config.js", async () => {
 import { Bridge } from "../src/bridge.js";
 
 describe("Bridge UI settings persistence", () => {
+  it('clears optional endpoints and cookies in owner and client caches but preserves blank keys', async () => {
+    for (const client of [false,true]) {
+      const bridge=new Bridge();
+      await bridge.persistConfig({robloSecurity:'test-cookie',comfyUrl:'http://localhost:8188',openCloudKey:'test-key'});
+      if(client) {
+        (bridge as any).mode='client';
+        vi.spyOn(bridge as any,'httpJson').mockResolvedValue({ok:true});
+      }
+      await expect(bridge.persistConfig({robloSecurity:'',comfyUrl:'',openCloudKey:''})).resolves.toBe(true);
+      expect(bridge.getConfig()).toEqual({openCloudKey:'test-key'});
+    }
+  });
   beforeEach(() => {
     saveConfig.mockReset();
     saveConfig.mockResolvedValue(undefined);

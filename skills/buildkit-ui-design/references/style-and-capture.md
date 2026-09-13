@@ -21,17 +21,17 @@ texture subordinate to captions and reserve the loudest accent for the primary
 action. These are reference-dependent choices, not the default for every Roblox HUD.
 Verify the rendered font weight; a requested font name may fall back to thin text.
 
-## Stage → Photobooth → editable image node
+## Stage → Forge → editable image node
 
 Use the current BuildKit building guidance and live schemas for Stage authoring,
-and discover the current Photobooth workflow rather than guessing actions or ports.
+and discover the current Forge workflow rather than guessing actions or ports.
 Preserve existing scenes and drafts; use a separate scene/session for a study.
 
 1. Build each reusable object as real Stage geometry. Favor recognizable silhouettes,
    intentional proportions and coherent materials. Inspect joins, end caps and
    intersections before capture; tiny decorative parts cannot rescue a weak outline.
-2. Save the accepted model snapshot and import a copy into Photobooth through its
-   supported model/library flow. Keep the Stage source and Photobooth scene editable.
+2. Save the accepted model snapshot and import a copy into Forge through its
+   supported model/library flow. Keep the Stage source and Forge scene editable.
 3. Frame the complete object with a suitable camera angle and consistent visual scale.
    Adjust key/fill/rim lighting, exposure, material and supported post-processing for
    readable volume; avoid blown highlights and dark silhouettes. Capture a transparent

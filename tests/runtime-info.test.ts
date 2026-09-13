@@ -51,7 +51,9 @@ describe("artifact provenance", () => {
     expect(pluginBuildInfo(root, "changed template", sources).revision).not.toBe(one.revision);
     expect(pluginBuildInfo(root, "entry template", [{ ...sources[0], source: "return { changed = true }\n" }]).revision).not.toBe(one.revision);
     const poll = readFileSync(new URL("../plugin/src/110-poll.luau", import.meta.url), "utf8");
-    expect(poll).toContain('h["X-BuildKit-Plugin"] = HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build })');
+    expect(poll).toContain('HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build }):gsub(".", function(c)');
+    expect(poll).toContain('string.format("%02x", string.byte(c))');
+    expect(poll).toContain('[BuildKit] Studio connection failed:');
     const ping = readFileSync(new URL("../plugin/src/100-handlers.luau", import.meta.url), "utf8");
     expect(ping).toContain("sessionId = Ctx.sessionId, build = Ctx.build");
   });

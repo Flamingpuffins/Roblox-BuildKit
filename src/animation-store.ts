@@ -6,8 +6,9 @@ import { writeAtomicFile } from "./atomic-file.js";
 import { saveGeneratedFiles } from "./generated-files.js";
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { validateUiImage } from './ui-images.js';
 
-const animationEntry = z.object({ id:z.string().uuid(), name:z.string().trim().min(1).max(80), savedAt:z.string(), document:z.unknown().transform(value => validateAnimation(value)) });
+const animationEntry = z.object({ id:z.string().uuid(), name:z.string().trim().min(1).max(80), savedAt:z.string(), document:z.unknown().transform(value => validateAnimation(value)), preview:z.string().max(1024*1024).optional() });
 let libraryTail: Promise<unknown> = Promise.resolve();
 async function readLibrary(root: string) {
   try { return z.array(animationEntry).max(100).parse(JSON.parse(await readFile(path.join(root, 'animation', 'library.json'), 'utf8'))); }
@@ -24,7 +25,11 @@ export function deleteAnimationLibrary(id: string, root = DATA_DIR) {
   libraryTail = run.then(() => undefined, () => undefined); return run;
 }
 export function saveAnimationLibrary(input: unknown, root = DATA_DIR) {
-  const request = animationEntry.pick({name:true, document:true}).strict().parse(input);
+  const request = animationEntry.pick({name:true, document:true, preview:true}).strict().parse(input);
+  if (request.preview !== undefined) {
+    if (!request.preview.startsWith('data:image/png;base64,')) throw Error('Expected a PNG preview');
+    validateUiImage({id:'preview',name:request.name,mimeType:'image/png',dataBase64:request.preview.slice(22)});
+  }
   const run = libraryTail.then(async () => {
     const entries = await readLibrary(root);
     if (entries.length >= 100) throw new Error('Animation library is full (100 entries)');

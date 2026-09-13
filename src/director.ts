@@ -74,7 +74,13 @@ const directorVfxSchema = z.unknown().transform((value, ctx) => {
   try { return validateDirectorVfx(value); }
   catch (error) { ctx.addIssue({ code: 'custom', message: String(error) }); return z.NEVER; }
 });
-export const directorSceneSchema = z.object({ camera, lighting, cast: z.array(cast).max(4), props: z.array(prop).max(64), vfx: directorVfxSchema.optional(), terrain: terrainSchema.optional(), environment:environmentSchema.optional() }).strict();
+const postEffects = z.object({
+  shadows:z.number().finite().min(-1).max(1).default(0), highlights:z.number().finite().min(-1).max(1).default(0),
+  temperature:z.number().finite().min(-1).max(1).default(0), vibrance:z.number().finite().min(-1).max(1).default(0),
+  vignette:z.number().finite().min(0).max(1).default(0), bloom:z.number().finite().min(0).max(3).default(0),
+  bloomRadius:z.number().finite().min(0).max(1).default(.35), bloomThreshold:z.number().finite().min(0).max(4).default(1)
+}).strict();
+export const directorSceneSchema = z.object({ camera, lighting, cast: z.array(cast).max(4), props: z.array(prop).max(64), vfx: directorVfxSchema.optional(), terrain: terrainSchema.optional(), environment:environmentSchema.optional(), postEffects:postEffects.optional() }).strict();
 export type DirectorScene = z.infer<typeof directorSceneSchema>;
 
 const shotSchema = z.object({ id: z.string().regex(/^[a-z0-9-]{8,80}$/), name: z.string().min(1).max(80), capturedAt: z.string().max(40), image: z.string().regex(/^shots\/[a-z0-9-]{8,80}\.png$/), width: z.number().int().positive(), height: z.number().int().positive(), scene: directorSceneSchema });

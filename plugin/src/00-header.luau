@@ -13,7 +13,10 @@ local Lighting = game:GetService("Lighting")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 
 local BASE = "http://127.0.0.1:44760"
-local PLACE = tostring(game.Name)
+local function PLACE()
+	local name = tostring(game.Name)
+	return game.PlaceId > 0 and (name .. " [" .. tostring(game.PlaceId) .. "]") or name
+end
 local Core = {}
 Core.RUNNING = true
 
@@ -37,7 +40,10 @@ local RUNTIME_SOURCE = [==[
 -- BuildKitRuntime (installed by rbx_runtime). Runs in the PLAY datamodel.
 local HttpService = game:GetService("HttpService")
 local BASE = "http://127.0.0.1:44760"
-local PLACE = tostring(game.Name)
+local function PLACE()
+	local name = tostring(game.Name)
+	return game.PlaceId > 0 and (name .. " [" .. tostring(game.PlaceId) .. "]") or name
+end
 local BRIDGE_TOKEN = "__BRIDGE_TOKEN__"
 
 local function reqHeaders()
@@ -105,7 +111,7 @@ task.spawn(function()
 	while true do
 		local ok, res = pcall(function()
 			return HttpService:RequestAsync({
-				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE) .. "&ctx=runtime",
+				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE()) .. "&ctx=runtime",
 				Method = "GET",
 				Headers = reqHeaders(),
 			})

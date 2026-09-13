@@ -25,7 +25,10 @@ local TerrainStream = require(script.Parent.TerrainStream)
 local function reqHeaders()
 	local h = { ["Content-Type"] = "application/json" }
 	local Ctx = require(script.Parent.Ctx)
-	h["X-BuildKit-Plugin"] = HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build })
+	-- Studio rejects JSON punctuation (and URL-encoding percent signs) in headers.
+	h["X-BuildKit-Plugin"] = (HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build }):gsub(".", function(c)
+		return string.format("%02x", string.byte(c))
+	end))
 	if BRIDGE_TOKEN ~= "" then
 		h["X-BuildKit-Token"] = BRIDGE_TOKEN
 	end
@@ -423,7 +426,7 @@ local function pushMirror()
 	local okJson, json = pcall(function() return HttpService:JSONEncode(dump) end)
 	if not okJson then return false end
 	if json == mirrorJson then return true end
-	if post("/mirror", { place = PLACE, dump = dump }) then
+	if post("/mirror", { place = PLACE(), dump = dump }) then
 		mirrorJson = json
 		return true
 	end
@@ -458,7 +461,7 @@ task.spawn(function()
 		end
 		local ok, res = pcall(function()
 			return HttpService:RequestAsync({
-				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE),
+				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE()),
 				Method = "GET",
 				Headers = reqHeaders(),
 			})
@@ -494,7 +497,13 @@ task.spawn(function()
 				task.wait(0.1)
 			end
 		else
-			-- Server down: back off exponentially to avoid hammering.
+			-- Report the first failure in each retry cycle, without exposing auth tokens.
+			if backoff == 1.0 then
+				local message = ok and ("HTTP " .. tostring(res and res.StatusCode)) or tostring(res)
+				if BRIDGE_TOKEN ~= "" then message = table.concat(string.split(message, BRIDGE_TOKEN), "[redacted]") end
+				warn("[BuildKit] Studio connection failed: " .. string.sub(message, 1, 500) .. "; retrying " .. BASE)
+			end
+			-- Server down: back off exponentially to avoid forge.
 			task.wait(backoff)
 			backoff = math.min(backoff * 2, 10)
 		end

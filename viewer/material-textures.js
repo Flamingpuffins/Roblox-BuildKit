@@ -19,6 +19,7 @@ function textureSize(texture) {
 }
 const textureLoader=new THREE.TextureLoader();
 export const localStudioTexturesOnly = typeof location!=='undefined' && new URLSearchParams(location.search).get('mirror')==='1';
+export const useStudioMaterialTextures = localStudioTexturesOnly || (typeof location !== 'undefined' && /\/forge\.html$/.test(location.pathname));
 export function loadAssetTexture(id) {
   const native=typeof id==='string'&&/^native:([1-9][0-9]{0,15}):([012])$/.exec(id);
   if(!native&&!['WaterNormal','Moon','Sun','PlasticColor','PlasticNormal'].includes(id)&&(!Number.isSafeInteger(id)||id<=0))return Promise.resolve(null);
@@ -58,9 +59,9 @@ export function textureOwner(material) {
 }
 
 // Shared originals, per-material owned clones. Captures await the same pending set.
-export function applyBuiltinTextures(material,name,{version=localStudioTexturesOnly?0:2014,terrain=false,repeat=1,clone=textureOwner(material)}={}) {
-  const installedPlastic=localStudioTexturesOnly&&name==='Plastic';
-  const maps=installedPlastic?{top:['PlasticColor','PlasticNormal',0,0]}:(localStudioTexturesOnly&&nativeMaterialMaps(name,version,terrain))||builtinMaterialMaps(name,version,terrain);
+export function applyBuiltinTextures(material,name,{version=useStudioMaterialTextures?0:2014,terrain=false,repeat=1,clone=textureOwner(material)}={}) {
+  const installedPlastic=useStudioMaterialTextures&&name==='Plastic';
+  const maps=installedPlastic?{top:['PlasticColor','PlasticNormal',0,0]}:(useStudioMaterialTextures&&nativeMaterialMaps(name,version,terrain))||builtinMaterialMaps(name,version,terrain);
   material.userData.materialName=name;
   if(typeof document==='undefined')return;
   let disposed=false;material.addEventListener('dispose',()=>{disposed=true;});

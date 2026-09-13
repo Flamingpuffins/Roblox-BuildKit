@@ -114,13 +114,14 @@ export function createVfxRenderer(view, { parent = view.scene, onWarning = () =>
         const tail = e.kind === "trail" ? e.lifetime[1] : 0; object.visible = time >= layer.start && time < layer.start + layer.duration + tail;
         if (!object.visible) continue;
         const points = layerPoints(layer, time), a = new THREE.Vector3(...points.a), b = new THREE.Vector3(...points.b), axis = new THREE.Vector3(1, 0, 0).applyEuler(new THREE.Euler(...layer.orientation.map(v => v * Math.PI / 180)));
-        const curve = new THREE.CubicBezierCurve3(a, a.clone().addScaledVector(axis, e.curve0), b.clone().addScaledVector(axis, -e.curve1), b), attributes = object.geometry.attributes;
+        const curve = new THREE.CubicBezierCurve3(a, e.control0 ? new THREE.Vector3(...e.control0) : a.clone().addScaledVector(axis, e.curve0), e.control1 ? new THREE.Vector3(...e.control1) : b.clone().addScaledVector(axis, -e.curve1), b), attributes = object.geometry.attributes;
         for (let i = 0; i <= 64; i++) {
           const t = i / 64; let left, right;
           if (e.kind === "beam") {
             const center = curve.getPoint(t), tangent = curve.getTangent(t), side = new THREE.Vector3().crossVectors(tangent, cameraLocal.clone().sub(center)).normalize().multiplyScalar((e.width + (e.width1 - e.width) * t) / 2);
             left = center.clone().sub(side); right = center.clone().add(side);
           } else { const historyTime = time - t * e.lifetime[1], p = layerPoints(layer, historyTime); left = new THREE.Vector3(...p.a); right = new THREE.Vector3(...p.b); const center = left.clone().add(right).multiplyScalar(.5); left.lerp(center, 1 - Math.min(1, e.width)); right.lerp(center, 1 - Math.min(1, e.width)); }
+          if(e.kind==='trail' && e.trailSamples) { const center=left.clone().add(right).multiplyScalar(.5),scale=Math.max(0,sampleCurve(e.size,t).value);left.sub(center).multiplyScalar(scale).add(center);right.sub(center).multiplyScalar(scale).add(center); }
           const c = linearColor(sampleCurve(e.colors, t).color), color = [c.r, c.g, c.b]; let opacity = 1 - sampleCurve(e.transparency, t).value;
           if (e.kind === "trail" && (time - t * e.lifetime[1] < layer.start || time - t * e.lifetime[1] > layer.start + layer.duration)) opacity = 0;
           attributes.position.setXYZ(i * 2, ...left.toArray()); attributes.position.setXYZ(i * 2 + 1, ...right.toArray());

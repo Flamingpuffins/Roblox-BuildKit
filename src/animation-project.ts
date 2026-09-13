@@ -3,6 +3,9 @@ import { validateAnimationDocument, type RobloxNode } from "./animation.js";
 import { avatarInsertRequest } from "./avatar-catalog.js";
 import { animationVfxFiles } from "./animation-vfx.js";
 import { directorSceneSchema } from './director.js';
+import { toRobloxInsert } from './vfx.js';
+import { scaleVfxProject } from '../viewer/vfx-model.js';
+import {readFileSync} from 'node:fs';
 // @ts-expect-error shared anatomy module
 import { RIG_JOINTS, RIG_PARENTS } from "../viewer/animation-model.js";
 
@@ -126,4 +129,13 @@ export function animationProjectFiles(input: unknown) {
   }
   if (files.reduce((sum, file) => sum + Buffer.byteLength(file.source), 0) > 32 * 1024 * 1024) throw new Error("Animation export exceeds 32 MiB; reduce duration or FPS");
   return files;
+}
+
+export function animationSceneInsert(input: unknown) {
+  const exported = exportAnimationProject(input);
+  return {...exported,
+    files:[...animationProjectFiles(exported.project).filter(file=>!file.name.endsWith('.rbxmx')),
+      {name:'ScenePlayback.client.luau',source:readFileSync(new URL('../viewer/animation-scene-player.client.luau',import.meta.url),'utf8')}],
+    effects:(exported.project.vfx || []).map(cue=>({cue,request:toRobloxInsert(scaleVfxProject(cue.effect,cue.scale),'Workspace')})),
+  };
 }

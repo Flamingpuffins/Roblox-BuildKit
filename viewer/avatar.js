@@ -2,8 +2,8 @@
 // Avatar renderer integration. RoAvatar Renderer: https://github.com/steinann/RoAvatar-Renderer
 import { API, CFrame, FLAGS, Instance, RBXRenderer, Outfit, OutfitRenderer, Authentication, Vector3 } from "./avatar/vendor/renderer.js";
 import { setupPanelLayout } from "./panel-layout.js";
-import { formatLibraryCard } from './library-card.js';
-import { avatarThumbnail, clearAvatarThumbnails } from './avatar-thumbnail.js';
+import { formatLibraryCard, replaceLibraryCards } from './library-card.js';
+import { avatarThumbnail } from './avatar-thumbnail.js';
 import { applyWorkbenchNavigation } from "./workbench-nav.js";
 import * as THREE from "three";
 import { createViewport } from "./viewport.js";
@@ -764,13 +764,12 @@ function currentOutfitPayload() {
 
 function showOutfits(entries) {
   const list = $("outfit-list");
-  clearAvatarThumbnails(list);
-  list.replaceChildren();
+  const cards = [];
   if (!entries.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
     empty.textContent = "No saved outfits yet.";
-    list.append(empty);
+    replaceLibraryCards(list,[empty]);
     return;
   }
   for (const entry of entries) {
@@ -801,8 +800,9 @@ function showOutfits(entries) {
     };
     row.append(avatarThumbnail(entry.outfit, entry.name), name, when, load, remove);
     formatLibraryCard(row);
-    list.append(row);
+    cards.push(row);
   }
+  replaceLibraryCards(list,cards);
 }
 
 function loadOutfit(entry) {
@@ -842,25 +842,11 @@ async function saveOutfit() {
 // asset requests. It is never read back into the page.
 function setSignedIn(signedIn) {
   $("auth-summary").textContent = `Roblox sign-in: ${signedIn ? "signed in" : "not signed in"}`;
-  $("cookie").value = "";
 }
 
-async function saveCookie(cookie) {
-  $("cookie-save").disabled = true;
-  $("cookie-clear").disabled = true;
-  try {
-    const response = await fetch("/avatar/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cookie }) });
-    const body = await response.json();
-    if (!body.ok) throw new Error(body.error);
-    setSignedIn(body.signedIn);
-    report(body.signedIn ? "Signed in to Roblox; re-equip items to load account-only parts" : "Signed out of Roblox");
-  } catch (error) {
-    report(`Sign-in failed: ${error.message}`, true);
-  } finally {
-    $("cookie-save").disabled = false;
-    $("cookie-clear").disabled = false;
-  }
-}
+document.addEventListener('buildkit-settings-saved', event => {
+  setSignedIn(event.detail.robloSecuritySet);
+});
 
 /* ---------- send to Studio ---------- */
 // Roblox rebuilds the outfit from these ids, so only the description crosses over - no meshes are copied.
@@ -1114,8 +1100,7 @@ $("outfit-save").onclick = () => saveOutfit();
 $("outfit-name").onkeydown = (event) => { if (event.key === "Enter") saveOutfit(); };
 $("import").onclick = () => importAvatar();
 $("import-query").onkeydown = (event) => { if (event.key === "Enter") importAvatar(); };
-$("cookie-save").onclick = () => saveCookie($("cookie").value.trim());
-$("cookie-clear").onclick = () => saveCookie("");
+$("account-settings").onclick = () => document.querySelector('#buildkit-menu button').click();
 $("insert").onclick = () => insertIntoStudio();
 $("send-stage").onclick = () => {
   const bytes = new TextEncoder().encode(JSON.stringify(currentOutfitPayload()));

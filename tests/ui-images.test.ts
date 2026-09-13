@@ -22,9 +22,18 @@ function bridge(config: Record<string, unknown> = {}) {
 }
 
 describe("UI settings", () => {
+  it('shares the existing cookie store without returning credentials and clears only explicitly', async () => {
+    const b = bridge({robloSecurity:'private-cookie',openCloudKey:key});
+    expect(readUiSettings(b)).toMatchObject({robloSecuritySet:true,openCloudKeySet:true});
+    expect(JSON.stringify(readUiSettings(b))).not.toContain('private-cookie');
+    await updateUiSettings(b,{autoQA:false});
+    expect(b.getConfig().robloSecurity).toBe('private-cookie');
+    await updateUiSettings(b,{robloSecurity:''});
+    expect(readUiSettings(b)).toMatchObject({robloSecuritySet:false,openCloudKeySet:true});
+  });
   it("redacts the key and normalizes legacy plugin creator casing", () => {
     const settings = readUiSettings(bridge({ openCloudKey: key, creatorId: "123", creatorType: "User", autoUploadImages: true }));
-    expect(settings).toEqual({ openCloudKeySet: true, creatorId: "123", creatorType: "user", autoUploadImages: true, comfyUrl: null, hunyuanUrl: null, bridgeTokenSet: false, autoQA: true });
+    expect(settings).toEqual({ openCloudKeySet: true, robloSecuritySet: false, creatorId: "123", creatorType: "user", autoUploadImages: true, comfyUrl: null, hunyuanUrl: null, bridgeTokenSet: false, autoQA: true });
     expect(JSON.stringify(settings)).not.toContain(key);
   });
 
@@ -58,6 +67,13 @@ describe("UI settings", () => {
 });
 
 describe("Open Cloud UI image uploads", () => {
+  it('accepts live Roblox response names and reports credential failures without echoing them',async()=>{
+    const b=bridge({openCloudKey:key,creatorId:'123',creatorType:'user'});
+    const result=await uploadUiImage(b,image(),{fetch:async()=>new Response(JSON.stringify({path:'operations/live',done:true,response:{assetId:'133372503483393',assetType:'Decal',moderationResult:{moderationState:'Approved'}}}))});
+    expect(result).toMatchObject({status:'ready',assetId:'133372503483393'});
+    const denied=await uploadUiImage(b,image(),{fetch:async()=>new Response(JSON.stringify({message:key}),{status:401})});
+    expect(denied.reason).toContain('API key');expect(JSON.stringify(denied)).not.toContain(key);
+  });
   it("uploads a Decal and returns its asset ID only after approved moderation", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetcher = vi.fn(async (url: string | URL, init?: RequestInit) => {

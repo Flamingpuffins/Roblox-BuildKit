@@ -40,6 +40,7 @@ export async function fillStageAvatar(proxy, avatar, size) {
 }
 
 export function stagePoseToRadians(pose) {
+  if (!pose || Object.keys(pose).length === 0) return undefined;
   return pose && { poses: Object.fromEntries(Object.entries(pose).map(([name, value]) => [name, invertPose({
     position: value.position || [0, 0, 0], rotation: (value.rotation || [0, 0, 0]).map(THREE.MathUtils.degToRad),
   })])) };

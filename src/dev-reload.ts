@@ -167,7 +167,7 @@ export function validateDetachedRestartCommand(command: DetachedRestartCommand):
   if (basenameAny(command.build.file) !== expectedBuildFile || !sameArgs(command.build.args, expectedBuildArgs)) {
     throw new Error("restart must rebuild with npm run build before replacing the process");
   }
-  if (command.start.file !== command.nodeExecutable || !sameArgs(command.start.args, [command.entrypoint])) {
+  if (command.start.file !== command.nodeExecutable || !sameArgs(command.start.args, [command.entrypoint, "--standalone"])) {
     throw new Error("restart must start the validated BuildKit entrypoint with Node");
   }
   if (command.start.detached !== true || command.start.stdio !== "ignore") {
@@ -216,7 +216,7 @@ export function buildDetachedRestartCommand(options: DetachedRestartOptions): De
     terminate: { pid: decision.stalePid },
     start: {
       file: nodeExecutable,
-      args: [entrypoint],
+      args: [entrypoint, "--standalone"],
       cwd,
       shell: false,
       windowsHide: true,

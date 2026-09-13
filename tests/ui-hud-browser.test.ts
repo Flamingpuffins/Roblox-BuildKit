@@ -419,7 +419,7 @@ async function openHud(options: HudOptions = { mode: "connections" }) {
   page.on("request", (request) => void (async () => {
     const url = new URL(request.url());
     if (url.hostname !== "ui.test") return request.abort();
-    if (["/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) return request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
+    if (["/ui-library-thumbnail.js", "/react-dom.js", "/react-visuals.js", "/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) return request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
     if (url.pathname === "/ui.html") return request.respond({ status: 200, contentType: "text/html", body: html });
     if (url.pathname === "/ui.css") return request.respond({ status: 200, contentType: "text/css", body: css });
     if (url.pathname === "/panel-layout.css") return request.respond({ status: 200, contentType: "text/css", body: panelLayoutCss });
@@ -781,7 +781,8 @@ describe("HUD Workbench real-browser checks", () => {
         activeLeft: [...document.querySelectorAll<HTMLElement>('.dock-stack[data-slot="left"] .workbench-panel')].find((panel) => !panel.hidden)?.id || null,
         idCounts: [...document.querySelectorAll("[id]")].reduce<Record<string, number>>((counts, element) => { counts[element.id] = (counts[element.id] || 0) + 1; return counts; }, {}),
       }));
-       expect(structure.panels).toHaveLength(5);
+       expect(structure.panels).toHaveLength(4);
+       expect(structure.panels).not.toContain('settings');
        expect(structure.panels).toContain("explorer");
        expect(structure.panels).not.toContain("connections");
        expect(structure.panels).not.toContain("images");

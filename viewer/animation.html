@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="icon" type="image/png" href="./buildkit-hammer.png">
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BuildKit Animator</title>
   <link rel="icon" href="data:">
@@ -22,6 +23,7 @@
     </div>
   </aside>
   <aside id="animation-library" class="panel" aria-label="Animator library"><div class="panel-title">Library</div><div class="panel-body">
+    <label>Load motion onto <select id="animation-load-target" aria-label="Destination avatar for animation"><option value="">Choose destination avatar…</option></select></label>
     <details class="panel-section" open><summary>Animations</summary><div class="panel-section-body"><input id="animation-library-name" aria-label="Saved animation name" maxlength="80" placeholder="Animation name"><button id="animation-library-save">Save animation to library</button><button id="animation-library-refresh">Refresh animations</button><div id="animation-library-list"></div></div></details>
     <details class="panel-section" open><summary>Avatar Library</summary><div class="panel-section-body">
       <label>Avatar to replace<select id="avatar-replace-target"><option value="">Choose an avatar…</option></select></label>

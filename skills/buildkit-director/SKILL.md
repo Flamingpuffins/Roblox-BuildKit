@@ -10,7 +10,7 @@ running installation's Director page rather than assuming a port. This is a
 composition workspace, not a Studio camera controller or a cinematic timeline.
 
 For isolated model art and transparent item icons, use the separate
-[Photobooth workflow](references/photobooth.md). It has browser/bridge controls,
+[Forge workflow](references/forge.md). It has browser/bridge controls,
 not Director scene fields or a dedicated MCP authoring tool.
 
 Director's purpose is to establish the shot: who is where, what each character is

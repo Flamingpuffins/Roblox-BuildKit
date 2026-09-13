@@ -27,7 +27,7 @@ Windows tooling for building Roblox scenes with an AI agent. The repository cont
 - a Roblox Studio plugin;
 - a browser Stage editor and read-only Studio Mirror;
 - a browser Avatar builder that previews outfits and inserts character rigs;
-- Director shot composition, multi-avatar Animator, layered VFX, and isolated Photobooth workbenches;
+- Director shot composition, multi-avatar Animator, layered VFX, and isolated Forge workbenches;
 - a browser UI Creator with Connections, Positioning, and a personal UI/image library;
 - React-Lua story previews and Insights for local Studio test-session telemetry;
 - generator files, reusable library presets, and agent skills.
@@ -108,8 +108,8 @@ On macOS it uses `~/Documents/Roblox/Plugins`; other hosts must supply `--plugin
 install the plugin on their Studio machine. Setup does not install the separate official Studio MCP.
 
 Restart Studio after the first build. The **BuildKit** toolbar button starts enabled; its
-highlighted state means the plugin is polling. A separate **Photobooth** button opens a
-selection list with **Send copies to Photobooth**; it does not move or delete Studio objects.
+highlighted state means the plugin is polling. A separate **Forge** button opens a
+selection list with **Send copies to Forge**; it does not move or delete Studio objects.
 The plugin and MCP server may start in
 either order and reconnect automatically.
 
@@ -200,7 +200,7 @@ Open [Stage](http://localhost:8642/stage.html) while the MCP server is running.
 
 The colored dot at the upper left shows the connection state. Use **Builder** to
 switch between **Stage**, **Mirror**, **Avatar**, **Director**, **VFX creator**, and
-**Animator**, and **Photobooth**. **HUD** contains **Connections**, **Positioning**, and
+**Animator**. **HUD** contains **Forge**, **Connections**, **Positioning**, and
 **React stories**; **Insights** opens **Test-session analytics**. The Stage/Mirror toolbar
 has separate **Options**, **Panels**, and **Force sync** controls.
 
@@ -465,6 +465,14 @@ and camera key comments preserve authoring notes. The Animator Library saves reu
 projects and imports avatar, Stage/Mirror prop, and VFX snapshots. Its project-library
 actions are browser controls; `rbx_animation save` saves the current project, not a named library entry.
 
+Saved projects include avatar outfits, scene props, VFX, camera tracks, notes, the
+editor camera, and a still preview. **Load All** replaces the current project after
+a centered confirmation; Undo restores it. **Load Animation onto Avatar** requires
+an explicit destination (and source actor for multi-avatar saves), preserves its
+outfit/placement, retargets motion and attached effects, and also copies saved props,
+world effects, and camera tracks. **Reset scene** clears the project to one blank
+base avatar and is undoable. These library actions do not publish Roblox assets.
+
 ### Director and VFX
 
 Choose **Builder > Director** to compose shots with avatars, poses, props, camera,
@@ -480,10 +488,14 @@ lights, and shadow settings can support enclosed shots; a wall does not block gl
 ambient light. Hide Face can remove recognized default-head facial geometry as well
 as face textures; custom head meshes may need asset-specific handling.
 
-### Photobooth
+Director and Forge share shadows/highlights, temperature, vibrance, vignette,
+and bloom strength/radius/threshold controls. These affect browser captures, not
+the source Studio objects. Transparent captures retain alpha with bloom enabled.
 
-Select Models or parts in Studio, click **Plugins > BuildKit > Photobooth**, review
-the selection, and click **Send copies to Photobooth**. Open the browser Photobooth
+### Forge
+
+Select Models or parts in Studio, click **Plugins > BuildKit > Forge**, review
+the selection, and click **Send copies to Forge**. Open the browser Forge
 page and click **Load Studio copy**. The bridge transfers geometry snapshots, not
 live instances or scripts; originals stay untouched. Nested selections are deduplicated,
 with limits of 100 models and 20,000 parts. A stale installed plugin needs updating
@@ -497,7 +509,50 @@ The scene library retains editable models. **Take screenshot → Save to library
 the image library; its cards offer Delete, Download, and Export to Roblox. Bulk
 selection applies the chosen card action to selected images. PNG export never uploads
 automatically. Roblox export requires the configured Open Cloud key/creator and may
-remain pending moderation. Photobooth currently has browser/bridge routes, not a dedicated MCP tool.
+remain pending moderation. Forge currently has browser/bridge routes, not a dedicated MCP tool.
+
+Capture has an inset square border, **Frame**, Auto fit, padding, FOV, angle and crop
+controls. **Camera center** keeps model-centered orbiting; switch it off for WASD,
+Q/E movement and Shift boost. With **Bulk editing** on, Export PNG requests one
+download per model and reports progress; the browser may require multiple-download
+permission. Export restores the previous selection/camera and never saves or uploads
+images implicitly. Image effects include Stroke, Outer/Inner glow, Drop/Inner shadow,
+Color/Gradient overlay and Bevel. Their preview updates during camera movement.
+
+Import accepts model/mesh asset IDs, Roblox users, Avatar Library outfits and local
+FBX geometry. Asset permissions still apply; unsupported meshes report a failure
+instead of claiming exact fidelity. FBX import does not preserve every material or
+texture. Capture presets and a bounded batch queue support dry run, keep/skip,
+reframe/recapture and Save approved. This is not a claim of complete PixelForge parity.
+
+### Studio Library
+
+The plugin's **LIBRARY** button opens **Stage**, **Avatar**, **Animator**, **VFX**,
+**HUD / React**, and **Images**. Images combines Director, Forge and saved HUD
+images, not Director/Forge scenes. PNG capture cards use their actual saved
+pixels when Studio's EditableImage API is available; published assets also have
+Roblox thumbnails. No image is uploaded just to show a preview.
+
+Applicable cards have **INSERT**, and published items show an asset ID with
+**COPY ID** (one-click clipboard on Windows; selected-text fallback elsewhere).
+HUD insertion requires approved image assets. React workspace references retain
+their existing React export/sync workflow. Animator inserts an independent scene
+package: saved outfits, placed props, KeyframeSequences, VFX and camera companions,
+and editable source JSON. The Animator webpage inserts the same complete scene.
+In Play, approach the first avatar and use **Play animation** (E, gamepad or touch)
+to start saved poses, timed VFX and camera tracks together. Use **Stop animation**
+to interrupt; completion restores the actors and allows replay. Nothing plays on
+spawn by default. No animation upload is required; Motor6D and AnimationConstraint
+rigs are supported. Set **AutoPlay** to true to opt in to automatic playback, or
+**AutoPlayCamera** to false to keep the player's camera. This is client visual
+presentation, not gameplay authority.
+**Undo/Redo** use Studio's
+global edit history, not a separate saved-library history, and do not erase library files.
+
+History and Undo/Redo cover scene, appearance, camera, and capture settings for the
+current browser session. Drafts preserve each model's edits across Studio refresh
+and browser reload; the history stack itself starts fresh after a browser reload.
+The Options menu controls auto-refresh and whether scene reset keeps settings.
 
 ### Insights
 
@@ -841,15 +896,20 @@ This is browser-preview footage, not native Roblox runtime verification.
 
 ## Settings and local files
 
-The website settings UI stores accepted server configuration in
+Open **BUILDKIT → Universal Settings** at the top left of any Workbench page.
+The centered modal takes priority over the page and replaces the old HUD Settings
+panel and Avatar cookie-entry controls. Existing configuration is reused, including
+the Open Cloud key, creator, `.ROBLOSECURITY`, generation endpoints and bridge settings.
+Credentials are write-only: blank password fields retain them, and clearing the
+cookie requires the explicit checkbox. The website stores accepted configuration in
 `~/.buildkit/config.json`; override that directory with `BUILDKIT_CONFIG_DIR`. Open Cloud
 keys are never written into a place file. Creator ID and local generation endpoints are
 user settings and have no machine-specific account defaults. The Studio plugin itself
-has no credentials settings UI; its buttons toggle the bridge connection and open the Photobooth selection window.
+has no credentials settings UI; its buttons toggle the bridge connection and open the Forge selection and shared Library windows.
 
 Generated data defaults to the checkout's Git-ignored `.buildkit/` directory, separate
 from private configuration: avatar/VFX libraries, Director shots, UI documents, saved
-animations, Photobooth scenes/images, telemetry, exports, and captures. Generators and existing asset/library
+animations, Forge scenes/images, telemetry, exports, and captures. Generators and existing asset/library
 folders remain inside the checkout. `BUILDKIT_DATA_DIR` explicitly overrides the data
 root; `BUILDKIT_UI_DIR` can relocate the UI workspace. On first startup, known legacy
 stores are copied from the private config directory without overwriting existing data;
@@ -893,6 +953,7 @@ exact paths. The skills do not require a personal checkout path.
 | `buildkit-character-animation` | Avatar outfits, joint/camera tracks, project export, and sequence insertion. |
 | `buildkit-animation-craft` | Fluid motion, rig-aware bending, pose advisories, props, and attached/world VFX. |
 | `buildkit-director` | Cast, poses, props, shot composition, and image capture. |
+| `buildkit-forge` | Isolated model icons, camera framing, image effects, batch review and image-library exports. |
 | `buildkit-vfx` | Emitter/Beam/Trail presets, curves, export, and integration. |
 | `buildkit-react` | Workspace/HUD stories, linked library entries, and preview limits. |
 | `buildkit-testing` | Input QA, bounded Studio tests, telemetry, and release evidence. |

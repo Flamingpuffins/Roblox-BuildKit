@@ -85,7 +85,7 @@ local function childPath(root, value)
 	value = tostring(value):gsub("^game%.Workspace%.", ""):gsub("^Workspace%.", ""):gsub("^workspace%.", "")
 	local current = root
 	for segment in tostring(value):gmatch("[^%.]+") do
-		if segment == "" or #segment > 120 or segment:find("[^%w_ %-]" ) then error("parent contains an invalid path segment") end
+		if segment == "" or #segment > 512 or segment:find("[%c]") then error("parent contains an invalid path segment") end
 		current = current:FindFirstChild(segment)
 		if not current then error("parent not found: " .. tostring(value)) end
 	end

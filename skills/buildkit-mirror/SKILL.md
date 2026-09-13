@@ -69,6 +69,11 @@ state when the bridge is disconnected.
 
 ## Fidelity and editing boundaries
 
+Avatar previews may fetch missing permitted Roblox assets through the local server,
+using the saved credentials where required. Add `localOnly=1` to the viewer query
+to require cached assets only; missing assets then retain an explicitly approximate
+body-part fallback. A successful scene dump does not certify avatar asset loading.
+
 Terrain can be captured as bounded occupancy voxels or streamed tiles and rendered
 as a smooth browser approximation. Inspect returned terrain bounds, resolution,
 coverage/error fields and loading warnings; part coverage does not certify terrain

@@ -129,7 +129,7 @@ async function openUi(options: { capture?: boolean; width?: number; height?: num
       await request.abort();
       return;
     }
-    if (["/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) {
+    if (["/ui-library-thumbnail.js", "/react-dom.js", "/react-visuals.js", "/library-card.js", "/ui-effects.js", "/ui-effects-renderer.js", "/ui-effects-editor.js", "/ui-effects-editor.css", "/ui-motion.js", "/ui-library-panel.js", "/ui-library-panel.css", "/ui-positioning.js", "/ui-positioning.css"].includes(url.pathname)) {
       await request.respond({ status: 200, contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: readFileSync(new URL(url.pathname.slice(1), viewer), 'utf8') });
     } else if (url.pathname === "/ui.html") {
       await request.respond({ status: 200, contentType: "text/html", body: html });
@@ -476,23 +476,24 @@ describe("UI Workbench real-browser smoke", () => {
     const { page, runtime, pageErrors } = await openUi();
     try {
       await showDocument(page);
-      await showPanel(page, "settings");
-      expect(await page.$eval("#creator-id", (element) => (element as HTMLInputElement).value)).toBe("1");
-      expect(await page.$eval("#settings-status", (element) => element.textContent)).toBe("No key set");
       await page.evaluate(() => {
         const editor = document.getElementById("document-editor") as HTMLTextAreaElement;
         editor.value += " ";
         editor.dispatchEvent(new Event("input", { bubbles: true }));
       });
       await page.waitForFunction(() => document.getElementById("document-dirty")?.hidden === false);
-      await page.click("#settings-card > summary");
-      await page.$eval("#creator-id", (element) => { (element as HTMLInputElement).value = "2"; });
-      await page.click("#save-settings-button");
-      await page.waitForFunction(() => document.getElementById("status-message")?.textContent === "Settings saved");
-      expect(runtime.settingsWrites).toEqual([{ creatorType: "user", creatorId: "2", autoUploadImages: false, comfyUrl: "", hunyuanUrl: "", autoQA: true }]);
+      await page.click('#buildkit-menu summary');await page.click('#buildkit-menu button');
+      await page.waitForFunction(()=>!(document.querySelector('#universal-settings [type=submit]') as HTMLButtonElement).disabled);
+      expect(await page.$eval('#universal-settings [name=creatorId]',el=>(el as HTMLInputElement).value)).toBe('1');
+      expect(await page.$('#settings-card')).toBeNull();
+      await page.$eval('#universal-settings [name=creatorId]',el=>{(el as HTMLInputElement).value='2';});
+      await page.click('#universal-settings [type=submit]');
+      await page.waitForFunction(()=>document.querySelector('#universal-settings [role=status]')?.textContent==='Settings saved');
+      expect(runtime.settingsWrites).toEqual([{creatorId:'2'}]);
       expect(runtime.revision).toBe(2);
       expect(await page.$eval("#document-editor", (element) => (element as HTMLTextAreaElement).value.endsWith(" "))).toBe(true);
       expect(pageErrors).toEqual([]);
+      await page.click('#universal-settings [data-close]');
       await page.click("#discard-button");
       expect(await page.$eval('[data-image-id="coin"]', (element) => (element as HTMLButtonElement).textContent)).toBe("Upload");
     } finally { await page.close(); }
@@ -524,6 +525,19 @@ describe("UI Workbench real-browser smoke", () => {
   it("pans the rendered UI only from the outer preview surface and preserves interactions", async () => {
     const { page, runtime, pageErrors } = await openUi({ clearLayout: true });
     try {
+      // Try mode changes the header/dock geometry; let ResizeObserver refits settle
+      // before measuring the drag, rather than counting layout movement as panning.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        let previous = '', stable = 0;
+        for (let frame = 0; frame < 120 && stable < 3; frame++) {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          const rect = document.querySelector('#preview-root')!.getBoundingClientRect();
+          const current = JSON.stringify([rect.x, rect.y, rect.width, rect.height]);
+          stable = current === previous ? stable + 1 : 0; previous = current;
+        }
+        if (stable < 3) throw new Error('Preview layout did not settle before panning');
+      });
        const before = await page.$eval("#preview-root", (element) => { const box = element.getBoundingClientRect(); return { left: box.left, top: box.top }; });
       const surface = await page.$eval("#preview-viewport", (element) => { const box = element.getBoundingClientRect(); return { x: box.left + 3, y: box.top + 3 }; });
       await page.mouse.move(surface.x, surface.y);
@@ -583,8 +597,10 @@ describe("UI Workbench real-browser smoke", () => {
       expect(result.overflow).toBe(false);
       expect(result.viewport.width).toBeGreaterThan(0);
       expect(result.viewport.height).toBeGreaterThan(0);
-       expect(result.panels).toHaveLength(5);
-       expect(result.panelCount).toBe(5);
+       expect(result.panels).toHaveLength(4);
+       expect(result.panelCount).toBe(4);
+       expect(await page.$('.settings-card')).toBeNull();
+       expect(await page.$('#universal-settings')).not.toBeNull();
       expect(result.imagesDock).toBeNull();
       expect(result.connectionsDock).toBeNull();
       expect(result.connectionsParent).toBe("preview-viewport");
@@ -594,7 +610,7 @@ describe("UI Workbench real-browser smoke", () => {
       expect(result.panelMenuParent).toBe("panels-menu");
        expect(result.toolbar.every((control) => control.left >= 0 && control.top >= 0 && control.right <= 900 && control.bottom <= 700), JSON.stringify(result.toolbar)).toBe(true);
       expect(await page.$$eval(".workbench-panel", (panels) => panels.every((panel) => getComputedStyle(panel).resize === "none"))).toBe(true);
-       expect((await page.$$eval(".panel-resize", (handles) => handles)).length).toBe(25);
+       expect((await page.$$eval(".panel-resize", (handles) => handles)).length).toBe(20);
       await page.click("#hud-menu > summary");
       const hudMenu = await page.$eval("#hud-menu", (element) => {
         const summary = element.querySelector("summary")!.getBoundingClientRect();
@@ -694,7 +710,8 @@ describe("UI Workbench real-browser smoke", () => {
   it("guards dirty navigation and exposes Stage and Mirror mode links", async () => {
     const { page } = await openUi({ clearLayout: true });
     try {
-      expect(await page.$$eval("a[data-mode-link]", (links) => links.map((link) => link.getAttribute("href")))).toEqual(["./stage.html", "./stage.html?mirror=1", "./avatar.html", "./director.html", "./vfx.html", "./animation.html", "./photobooth.html", "./analytics.html"]);
+      expect(await page.$$eval("a[data-mode-link]", (links) => links.map((link) => link.getAttribute("href")))).toEqual(["./stage.html", "./stage.html?mirror=1", "./avatar.html", "./director.html", "./vfx.html", "./animation.html", "./analytics.html"]);
+      expect(await page.$eval("#hud-menu #mode-forge", el => el.getAttribute("href"))).toBe("./forge.html");
       const navigationColors = await page.evaluate(() => {
         const color = (selector: string) => getComputedStyle(document.querySelector(selector)!).color;
         const state = (selector: string) => ({ active: document.querySelector(selector)!.classList.contains("active"), current: document.querySelector(selector)!.getAttribute("aria-current"), color: color(selector) });

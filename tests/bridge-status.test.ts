@@ -31,7 +31,7 @@ function request(value: number, route: string, init: RequestInit = {}) {
 }
 function poll(value: number, sessionId?: string, place = "Same Place", signal?: AbortSignal) {
   return request(value, `/poll?place=${encodeURIComponent(place)}`, { signal,
-    headers: sessionId ? { "X-BuildKit-Plugin": JSON.stringify({ sessionId, build: { ...build, revision: "c".repeat(64) } }) } : {} });
+    headers: sessionId ? { "X-BuildKit-Plugin": Buffer.from(JSON.stringify({ sessionId, build: { ...build, revision: "c".repeat(64) } })).toString("hex") } : {} });
 }
 async function answer(value: number, response: Response) {
   const cmd = await response.json() as any;
@@ -45,6 +45,17 @@ async function announce(value: number, bridge: Bridge, sessionId?: string, place
 }
 
 describe("runtime bridge status and exact Studio identities", () => {
+  it("accepts legacy JSON while leaving malformed or oversized encoded metadata unknown", async () => {
+    const value = await port();
+    const owner = await start(value, 101);
+    for (const [header, expected] of [[JSON.stringify({ sessionId: "legacy" }), "legacy"], ["7bzz", null], ["ab".repeat(2049), null]] as const) {
+      const command = owner.sendCommand("ping", {}, 1000);
+      const response = await request(value, "/poll?place=Fixture", { headers: { "X-BuildKit-Plugin": header } });
+      await answer(value, response);
+      await command;
+      expect((await owner.getStatus()).plugins.some(plugin => plugin.sessionId === expected)).toBe(true);
+    }
+  });
   it("reports owner provenance and actual poll metadata through shared clients", async () => {
     const value = await port();
     const owner = await start(value, 101);

@@ -38,6 +38,9 @@ export function normalizeEffect(raw = {}) {
     colors: normalizeCurve(raw.colors ?? [{ time: 0, color: [255, 255, 255] }, { time: 1, color: [255, 255, 255] }], "colors", { color: true }),
     texture: typeof raw.texture === "string" ? raw.texture.slice(0, 512) : "", width: legacyNumber(raw.width, .2, .001, 100),
     attachment0: vector(raw.attachment0, [0, 0, 0]), attachment1: vector(raw.attachment1, [0, 2, 0]),
+    ...(raw.control0 === undefined ? {} : {control0:vector(raw.control0,[0,0,0])}),
+    ...(raw.control1 === undefined ? {} : {control1:vector(raw.control1,[0,0,0])}),
+    ...(raw.trailSamples === undefined ? {} : {trailSamples:normalizeTrailSamples(raw.trailSamples)}),
     direction: choice(raw.direction, Object.keys(DIRECTIONS), "Top", "emission direction"), spread: vector(raw.spread, [15, 15], 2, 180).map(v => number(v, 15, 0, 180, "Spread")),
     acceleration: vector(raw.acceleration, [0, 0, 0], 3, 1000), drag: number(raw.drag, 0, 0, 100, "Drag"),
     rotation: range(raw.rotation, [0, 0], -360, 360, "Rotation"), rotSpeed: range(raw.rotSpeed, [0, 0], -1080, 1080, "Rotation speed"),
@@ -85,9 +88,23 @@ export function motionOffset(layer, time) {
   return layer.motion === "line" ? layer.travel.map(v => v * t / layer.duration) : layer.motion === "orbit" ? [layer.travel[0] * (Math.cos(a) - 1), layer.travel[1] * Math.sin(a), layer.travel[2] * Math.sin(a)] : [0, 0, 0];
 }
 export function layerPoints(layer, time) {
+  const samples=layer.effect.trailSamples;
+  if(samples?.length) {
+    const t=clamp(time,0,samples.at(-1).time), right=samples.findIndex(point=>point.time>=t);
+    const b=samples[Math.max(0,right)],a=samples[Math.max(0,right-1)],alpha=b.time===a.time?0:(t-a.time)/(b.time-a.time);
+    return {a:a.a.map((v,i)=>v+(b.a[i]-v)*alpha),b:a.b.map((v,i)=>v+(b.b[i]-v)*alpha)};
+  }
   const euler = new Euler(...layer.orientation.map(v => v * Math.PI / 180), "XYZ"), a = new Vector3(...layer.effect.attachment0).add(new Vector3(...motionOffset(layer, time)));
   const b = new Vector3(...layer.effect.attachment1).sub(new Vector3(...layer.effect.attachment0)).applyEuler(euler).add(a);
   return { a: a.toArray(), b: b.toArray() };
+}
+function normalizeTrailSamples(samples) {
+  check(Array.isArray(samples)&&samples.length>=2&&samples.length<=65,'Trail capture needs 2–65 samples');
+  return samples.map((point,i)=>{
+    const time=number(point.time,undefined,0,2,'Trail sample time');
+    check(Number.isFinite(time)&&(i===0?time===0:time>samples[i-1].time),'Trail sample times must increase from zero');
+    return {time,a:vector(point.a,[0,0,0]),b:vector(point.b,[0,0,0])};
+  });
 }
 export function sampleLayerVisual(layer, time) {
   const age = time - layer.start, t = clamp(age / layer.duration, 0, 1), e = layer.effect;

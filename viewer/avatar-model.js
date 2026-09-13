@@ -13,7 +13,7 @@ export function avatarOutfitQuery(outfit) {
 // version. Isolate compilation; only the common material/geometry model crosses
 // into our viewport. A live character retains its assembler until disposal.
 async function openAssembler(outfit) {
-  const localOnly = new URLSearchParams(location.search).get('mirror') === '1';
+  const localOnly = new URLSearchParams(location.search).get('localOnly') === '1';
   if (localOnly) {
     const response = await fetch('./avatar/local-only');
     if (!response.ok || (await response.json()).localOnly !== true) throw new Error('Reload BuildKit server to enable cache-only avatar loading');

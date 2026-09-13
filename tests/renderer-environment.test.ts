@@ -10,7 +10,7 @@ it('gives Neon an emissive material, preserving explicit surface emission', () =
   const part = { shape:'Block', size:[2,2,2], material:'Neon', color:[20,220,120] };
   const source = readFileSync(new URL('../viewer/shared.js',import.meta.url),'utf8');
   const body = source.slice(source.indexOf('function materialForPart('),source.indexOf('function faceSpec('));
-  const build = new Function('THREE','ROBLOX_MATERIALS','clampNumber','assetColor','assetNumber','textureOwner','applyMaterialDetail','applyBuiltinTextures','localStudioTexturesOnly',`${body};return materialForPart;`)(THREE,{neon:{roughness:1,metalness:0},rock:{roughness:1,metalness:0}},(v,a,b,f)=>v??f,(v,f)=>v??f,(v,f)=>v??f,()=>()=>{},()=>{},applyBuiltinTextures,false);
+  const build = new Function('THREE','ROBLOX_MATERIALS','clampNumber','assetColor','assetNumber','textureOwner','applyMaterialDetail','applyBuiltinTextures','useStudioMaterialTextures',`${body};return materialForPart;`)(THREE,{neon:{roughness:1,metalness:0},rock:{roughness:1,metalness:0}},(v,a,b,f)=>v??f,(v,f)=>v??f,(v,f)=>v??f,()=>()=>{},()=>{},applyBuiltinTextures,false);
   const material=build(part);
   expect(material.emissiveIntensity).toBe(2); expect(material.emissive.g).toBeGreaterThan(0);
   material.dispose();

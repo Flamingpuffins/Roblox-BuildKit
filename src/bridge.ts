@@ -72,7 +72,8 @@ export class Bridge {
   private lifecycle = 0;
   private stopping = false;
   private mirrorHandler?: MirrorHandler;
-  private photoboothHandler?: MirrorHandler;
+  private forgeHandler?: MirrorHandler;
+  private libraryHandler?: (query: URLSearchParams) => Promise<unknown>;
   private telemetryHandler?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>;
   // Settings from the website settings UI (Open Cloud key, Creator ID, ComfyUI URL,
   // Hunyuan endpoint, bridge token, flags). Seeded from the user-local config file at
@@ -224,8 +225,8 @@ export class Bridge {
   // settings survives a save).
   private static CONFIG_KEYS = ["openCloudKey", "creatorId", "creatorType", "autoUploadImages", "comfyUrl", "hunyuanUrl", "bridgeToken", "autoQA", "robloSecurity"];
   // Keys an empty string may DELETE. The plugin's panel pushes blanks for untouched fields,
-  // so clearing is opt-in per key: only the avatar builder's explicit "forget cookie" uses it.
-  private static CLEARABLE_KEYS = ["robloSecurity"];
+  // so clearing is opt-in: optional service URLs and explicit cookie removal.
+  private static CLEARABLE_KEYS = ["robloSecurity", "comfyUrl", "hunyuanUrl"];
   // Merge a /config push into the in-memory config and persist to the local file.
   // Skip empty-string values so a blank panel field never WIPES a saved secret
   // (the plugin pushes openCloudKey:"" when the panel box is empty). Unknown keys
@@ -287,7 +288,9 @@ export class Bridge {
         const result = await this.httpJson("POST", "/config", incoming, 5000);
         if (result?.ok !== true) return false;
         for (const [k, v] of Object.entries(incoming)) {
-          if (Bridge.CONFIG_KEYS.includes(k) && v !== "" && v != null) this.config[k] = v;
+          if (!Bridge.CONFIG_KEYS.includes(k)) continue;
+          if (v === "" && Bridge.CLEARABLE_KEYS.includes(k)) delete this.config[k];
+          else if (v !== "" && v != null) this.config[k] = v;
         }
         return true;
       } catch {
@@ -357,7 +360,8 @@ export class Bridge {
     this.mirrorHandler = handler;
   }
 
-  setPhotoboothHandler(handler: MirrorHandler) { this.photoboothHandler = handler; }
+  setForgeHandler(handler: MirrorHandler) { this.forgeHandler = handler; }
+  setLibraryHandler(handler: (query: URLSearchParams) => Promise<unknown>) { this.libraryHandler = handler; }
 
   setTelemetryHandler(handler: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>) {
     this.telemetryHandler = handler;
@@ -538,6 +542,18 @@ export class Bridge {
       return;
     }
     const url = req.url || "";
+    if (['GET','POST'].includes(req.method || '') && (url === '/library' || url.startsWith('/library?'))) {
+      if (this.rejectBrowser(req,res) || !this.requireToken(req,res)) return;
+      if (!this.libraryHandler) {res.writeHead(503);res.end('Library unavailable');return;}
+      const query = new URL(url,'http://localhost').searchParams;
+      if ((query.get('action') === 'copy') !== (req.method === 'POST')) {res.writeHead(405);res.end('Copy requires POST; reads require GET');return;}
+      void this.libraryHandler(query).then(result=>{
+        const json = JSON.stringify(result);
+        if (Buffer.byteLength(json)>16*1024*1024) throw Error('Library response exceeds 16 MiB; narrow the selection');
+        res.writeHead(200,{'Content-Type':'application/json'});res.end(json);
+      }).catch(error=>{if (!res.writableEnded) {res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,error:error.message}));}});
+      return;
+    }
     if (req.method === "GET" && url === "/status") {
       if (this.rejectBrowser(req, res) || !this.requireToken(req, res)) return;
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -560,7 +576,11 @@ export class Bridge {
       let identity: any = null;
       const header = req.headers["x-buildkit-plugin"];
       if (typeof header === "string" && header.length <= 4096) {
-        try { identity = JSON.parse(header); } catch { /* legacy/invalid metadata remains unknown */ }
+        try {
+          // Studio permits the hex alphabet in headers, but rejects raw JSON.
+          // Keep accepting JSON from older non-Studio bridge clients.
+          identity = JSON.parse(/^(?:[0-9a-f]{2})+$/i.test(header) ? Buffer.from(header, "hex").toString("utf8") : header);
+        } catch { /* legacy/invalid metadata remains unknown */ }
       }
       const sessionId = typeof identity?.sessionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(identity.sessionId) ? identity.sessionId : null;
       if (place) this.plugins.set(`${ctx}:${sessionId ?? `legacy:${place}`}`, {
@@ -628,11 +648,11 @@ export class Bridge {
 
     // Plugin-side autosync: accept a scene snapshot without queuing a command back to
     // Studio. The owner process writes the mirror and broadcasts it to browser clients.
-    if (req.method === "POST" && (url === "/photobooth" || url === "/mirror" || url.startsWith("/mirror?"))) {
+    if (req.method === "POST" && (url === "/forge" || url === "/photobooth" || url === "/mirror" || url.startsWith("/mirror?"))) {
       if (this.rejectBrowser(req, res)) return;
       if (!this.requireToken(req, res)) return;
       if (!this.requireJson(req, res)) return;
-      const snapshotHandler = url === '/photobooth' ? this.photoboothHandler : this.mirrorHandler;
+      const snapshotHandler = url === '/forge' || url === '/photobooth' ? this.forgeHandler : this.mirrorHandler;
       let body = "", bytes = 0;
       req.on("data", (chunk) => {
         bytes += Buffer.byteLength(chunk);

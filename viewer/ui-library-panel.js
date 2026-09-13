@@ -55,7 +55,8 @@ export function mountUiLibrary(element) {
 </div>
 `;
 }
-import { formatLibraryCard } from './library-card.js';
+import { formatLibraryCard, replaceLibraryCards } from './library-card.js';
+import { uiLibraryThumbnail } from './ui-library-thumbnail.js';
 export function createUiLibrary(root, { loadLibraryItem, deleteLibraryItem, renderReusableImages = () => {}, previewHud, addHud }) {
  const ui = Object.fromEntries([...root.querySelectorAll('[id]')].map(el=>[el.id.replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),el]));
  const isRecord=value=>value && typeof value==='object' && !Array.isArray(value);
@@ -174,7 +175,7 @@ function renderLibraryControls() {
     }
     ui.loadButton.disabled = !selectedLibraryItem();
   }
-  ui.libraryItems.replaceChildren();
+  const cards = [];
   for (const item of visible) {
     const row = document.createElement("div");
     row.className = "library-item";
@@ -189,10 +190,10 @@ function renderLibraryControls() {
     select.type = "button";
     select.textContent = item.type === "react" ? "Open React Stories" : "Open HUD";
     select.onclick = () => void loadLibraryItem(item, select);
-    row.append(name, meta, select);
+    row.append(uiLibraryThumbnail(item), name, meta, select);
     if (item.type === "hud" && previewHud) { const preview=document.createElement("button");preview.type="button";preview.textContent="Preview in React";preview.onclick=()=>previewHud(item,preview);row.append(preview); }
     if (item.type === "hud" && addHud) { const add=document.createElement("button");add.type="button";add.textContent="Add to Positioning";add.dataset.libraryAdd=item.id;add.onclick=()=>addHud(item,add);row.append(add); }
-    ui.libraryItems.append(row);
+    cards.push(row);
     if (deleteLibraryItem) {
       const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
       remove.dataset.libraryDelete = item.id;
@@ -203,6 +204,7 @@ function renderLibraryControls() {
     }
     formatLibraryCard(row);
   }
+  replaceLibraryCards(ui.libraryItems,cards);
   if (!visible.length) {
     const empty = document.createElement("span");
     empty.className = "muted-readout";

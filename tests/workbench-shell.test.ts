@@ -95,21 +95,33 @@ it("React uses the shared movable panels and all workbench menus stay usable at 
     expect(await page.$eval('#story-controls', el=>el.getAttribute('data-dock-slot'))).toBe('bottom');
     expect(errors).toEqual([]);
     await page.goto(`http://127.0.0.1:${address.port}/empty.html`);
-    for (const [file, key, label] of [['stage', 'stage', 'Stage'], ['stage', 'mirror', 'Mirror'], ['avatar', 'avatar', 'Avatar'], ['director', 'director', 'Director'], ['vfx', 'vfx', 'VFX'], ['animation', 'animation', 'Animator'], ['photobooth', 'photobooth', 'Photobooth'], ['ui', 'positioning', 'UI'], ['ui', 'connections', 'Connections'], ['react', 'react', 'React'], ['analytics', 'analytics', 'Analytics']]) {
+    for (const [file, key, label] of [['stage', 'stage', 'Stage'], ['stage', 'mirror', 'Mirror'], ['avatar', 'avatar', 'Avatar'], ['director', 'director', 'Director'], ['vfx', 'vfx', 'VFX'], ['animation', 'animation', 'Animator'], ['forge', 'forge', 'Forge'], ['ui', 'positioning', 'UI'], ['ui', 'connections', 'Connections'], ['react', 'react', 'React'], ['analytics', 'analytics', 'Analytics']]) {
       const html = (await readFile(path.join(root, `${file}.html`), 'utf8')).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
       await page.setContent(html, { waitUntil: 'load' });
       await page.evaluate(`import('/workbench-nav.js').then(({applyWorkbenchNavigation}) => applyWorkbenchNavigation(document, {page:${JSON.stringify(key)}, mirrorMode:${key==='mirror'}}))`);
-      expect(await page.$eval('.brand-lockup', el => (el as HTMLElement).innerText.replace(/\s+/g, ' ').trim())).toBe(`BUILDKIT / ${label}`);
+      expect(await page.$eval('.brand-lockup', el => (el as HTMLElement).innerText.replace(/\s+/g, ' ').trim())).toBe(`BUILDKIT ${label}`);
       expect(await page.$eval('#toolbar', el => [...el.children].slice(0,2).map(child => child.className))).toEqual(['brand-lockup', 'mode-actions']);
       expect(await page.$$eval('#toolbar nav > details', els => els.map(el => el.id))).toEqual(['builder-menu', 'hud-menu', 'insights-menu']);
       expect(await page.$$eval('#toolbar nav a[aria-current="page"]', els => els.map(el => el.id))).toEqual([`mode-${key==='positioning'?'ui':key}`]);
       for (const width of [1280, 390]) {
         await page.setViewport({ width, height:800 });
-        for (const id of ['builder-menu', 'hud-menu', 'insights-menu']) {
+        for (const id of ['buildkit-menu', 'builder-menu', 'hud-menu', 'insights-menu']) {
           await page.click(`#${id} > summary`);
           expect(await page.$eval(`#${id} .toolbar-menu-popover`, el => { const r=el.getBoundingClientRect(); return r.width>0 && r.left>=0 && r.right<=innerWidth; }), `${file}/${key}/${width}/${id}`).toBe(true);
           await page.click(`#${id} > summary`);
         }
+        await page.click('#buildkit-menu > summary');
+        await page.click('#buildkit-menu button');
+        expect(await page.$eval('#universal-settings', el => {
+          const r=el.getBoundingClientRect();
+          return el.matches(':modal') && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+        }), `${file}/${key}/${width}/settings`).toBe(true);
+        expect(await page.$$eval('#universal-settings label input:not([type=checkbox]),#universal-settings select', els=>els.every(el=>{
+          const r=el.getBoundingClientRect(),parent=el.parentElement!.getBoundingClientRect();
+          return r.width>=parent.width-2 && r.left>=parent.left-1 && r.right<=parent.right+1;
+        })),`${file}/${key}/${width}/settings field width`).toBe(true);
+        await page.keyboard.press('Escape');
+        expect(await page.$eval('#universal-settings', el => el.matches(':modal'))).toBe(false);
       }
       // Exercise native keyboard disclosure behavior with the real page styles.
       const sections = await page.$$('details.panel-section');

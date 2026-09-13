@@ -160,7 +160,7 @@ beforeEach(async () => {
   await mkdir(path.join(directory, "viewer"));
   await cp(path.join(repo, "viewer", "seam-qa.js"), path.join(directory, "viewer", "seam-qa.js"));
   await cp(path.join(repo, "viewer", "build-primitives.js"), path.join(directory, "viewer", "build-primitives.js"));
-  for (const asset of ["director-vfx-model.js", "director-scene.js", "library-card.js", "animation-quality.js"]) {
+  for (const asset of ["director-vfx-model.js", "director-scene.js", "library-card.js", "animation-quality.js", "ui-library-thumbnail.js", "react-dom.js", "react-visuals.js"]) {
     await cp(path.join(repo, "viewer", asset), path.join(directory, "viewer", asset));
   }
   for (const asset of ["ui-effects.js", "ui-effects-renderer.js", "ui-effects-editor.js", "ui-effects-editor.css", "ui-motion.js", "ui.html", "ui.css", "ui.js", "ui-actions.js", "ui-library-panel.js", "ui-library-panel.css", "ui-positioning.js", "ui-positioning.css", "panel-layout.js", "panel-layout.css", "toolbar.css", "workbench-nav.js", "color-wheel.js", "color-wheel.css", "animation-model.js", "animation-project.js", "vfx-model.js", "vfx-curves.js", "video-options.js", "terrain-data.js", "terrain-stream-data.js"]) {

@@ -4,7 +4,7 @@
 import * as THREE from "three";
 import { ADDITION, INTERSECTION, SUBTRACTION, Brush, Evaluator } from "three-bvh-csg";
 import { createViewport, invalidateViewports } from "./viewport.js";
-import { loadAssetTexture, textureOwner, applyBuiltinTextures, localStudioTexturesOnly } from './material-textures.js';
+import { loadAssetTexture, textureOwner, applyBuiltinTextures, useStudioMaterialTextures } from './material-textures.js';
 
 // Roblox and three.js use the SAME coordinate system: right-handed, Y-up, forward = -Z
 // (Roblox's CFrame.LookVector is its -Z column). The earlier code assumed Roblox was
@@ -245,7 +245,7 @@ function materialForPart(part) {
   // Synthesised built-in-material detail. Runs BEFORE the asset loop below so a real
   // SurfaceAppearance/Texture always wins over the approximation.
   const cloneTexture = textureOwner(material);
-  if(!localStudioTexturesOnly)applyMaterialDetail(material, part, profile, cloneTexture);
+  if(!useStudioMaterialTextures)applyMaterialDetail(material, part, profile, cloneTexture);
   if(!surface&&!assets.some(asset=>asset?.kind==='MeshPartTexture')&&!materialVariant) {
     const span=Math.max(1,Math.min(12,Math.max(...(part.size||[4,4,4]))/4));
     applyBuiltinTextures(material,String(materialName),{version:part.materialVersion,repeat:span,clone:cloneTexture});
@@ -375,29 +375,44 @@ const ROBLOX_MATERIALS = {
 // pos/rot here are Roblox-space (see robloxToThree* above); color is a 0-255 [r,g,b].
 export function geometryForMeshPreview(preview, size) {
   if (!preview || preview.version !== 1 || !Array.isArray(preview.meshes) || !preview.bounds || preview.triangles > 20000) throw new Error("Invalid imported mesh preview");
-  const positions = [], colors = [];
+  const positions = [], colors = [], uvs = [], normals = [];
   const point = new THREE.Vector3();
   for (const source of preview.meshes) {
     const matrix = new THREE.Matrix4().fromArray(source.transform);
     const color = new THREE.Color().setRGB(...(source.color || [180, 180, 180]).map(value => value / 255));
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(matrix);
     for (const index of source.indices) {
       if (positions.length >= 180000 || !Number.isInteger(index) || index < 0 || index * 3 + 2 >= source.vertices.length) throw new Error("Invalid imported mesh index or triangle cap");
       point.fromArray(source.vertices, index * 3).applyMatrix4(matrix);
       positions.push(...point.toArray().map((value, axis) => (value - preview.bounds.center[axis]) * size[axis] / Math.max(preview.bounds.size[axis], .001)));
       colors.push(color.r, color.g, color.b);
+      if (source.uvs) uvs.push(source.uvs[index*2],source.uvs[index*2+1]);
+      if (source.normals) {
+        const normal = new THREE.Vector3().fromArray(source.normals,index*3).applyMatrix3(normalMatrix);
+        normal.divide(new THREE.Vector3(...size.map((value,axis)=>value/Math.max(preview.bounds.size[axis],.001)))).normalize();
+        normals.push(...normal.toArray());
+      }
     }
   }
   if (!positions.length || positions.some(value => !Number.isFinite(value))) throw new Error("Invalid imported mesh geometry");
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geometry.computeVertexNormals(); geometry.computeBoundingBox();
+  if (uvs.length) {
+    if (uvs.length!==positions.length/3*2 || !uvs.every(Number.isFinite)) throw Error('Invalid imported mesh UVs');
+    geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+  }
+  if (normals.length) {
+    if (normals.length!==positions.length || !normals.every(Number.isFinite)) throw Error('Invalid imported mesh normals');
+    geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
+  } else geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
   return geometry;
 }
 export function meshForPart(part) {
   const geo = part.meshPreview ? geometryForMeshPreview(part.meshPreview, part.size) : geometryFor(part.shape, part.size);
   const mesh = new THREE.Mesh(geo, materialForPart(part));
-  if (part.meshPreview) { mesh.material.vertexColors = true; mesh.material.color.set(0xffffff); }
+  if (part.meshPreview && !part.meshId) { mesh.material.vertexColors = true; mesh.material.color.set(0xffffff); }
   mesh.position.copy(robloxToThreePos(part.pos));
   mesh.setRotationFromEuler(robloxToThreeEuler(part.rot));
   const castShadow = part.castShadow ?? part.CastShadow;

@@ -7,8 +7,8 @@
 -- BuildKit's entry Script wires the shared context before loading modules.
 local Modules = script.Modules
 require(Modules.Ctx).plugin = plugin
--- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"1d9d7b40eef7a1685c7c98bfe18f945656af605e","gitDirty":true,"builtAt":"2026-09-12T21:05:11.615Z","revision":"c56c959c29ecba209d338145bbe4bc05f1ff3c7f51ed25e80660386958bbef6c"}
-require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"1d9d7b40eef7a1685c7c98bfe18f945656af605e\",\"gitDirty\":true,\"builtAt\":\"2026-09-12T21:05:11.615Z\",\"revision\":\"c56c959c29ecba209d338145bbe4bc05f1ff3c7f51ed25e80660386958bbef6c\"}")
+-- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"41c1ed589472a09128352c4867e9f0b839eed2c3","gitDirty":true,"builtAt":"2026-09-13T02:30:52.468Z","revision":"cece667d6f40aa00e4f0db5b48bec6e0785e645f1aaca5c772a7dd28067afa65"}
+require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"41c1ed589472a09128352c4867e9f0b839eed2c3\",\"gitDirty\":true,\"builtAt\":\"2026-09-13T02:30:52.468Z\",\"revision\":\"cece667d6f40aa00e4f0db5b48bec6e0785e645f1aaca5c772a7dd28067afa65\"}")
 require(Modules.Ctx).sessionId = game:GetService("HttpService"):GenerateGUID(false)
 require(Modules.Core)
 require(Modules.Geometry)
@@ -68,7 +68,10 @@ local Lighting = game:GetService("Lighting")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 
 local BASE = "http://127.0.0.1:44760"
-local PLACE = tostring(game.Name)
+local function PLACE()
+	local name = tostring(game.Name)
+	return game.PlaceId > 0 and (name .. " [" .. tostring(game.PlaceId) .. "]") or name
+end
 local Core = {}
 Core.RUNNING = true
 
@@ -92,7 +95,10 @@ local RUNTIME_SOURCE = [==[
 -- BuildKitRuntime (installed by rbx_runtime). Runs in the PLAY datamodel.
 local HttpService = game:GetService("HttpService")
 local BASE = "http://127.0.0.1:44760"
-local PLACE = tostring(game.Name)
+local function PLACE()
+	local name = tostring(game.Name)
+	return game.PlaceId > 0 and (name .. " [" .. tostring(game.PlaceId) .. "]") or name
+end
 local BRIDGE_TOKEN = "__BRIDGE_TOKEN__"
 
 local function reqHeaders()
@@ -160,7 +166,7 @@ task.spawn(function()
 	while true do
 		local ok, res = pcall(function()
 			return HttpService:RequestAsync({
-				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE) .. "&ctx=runtime",
+				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE()) .. "&ctx=runtime",
 				Method = "GET",
 				Headers = reqHeaders(),
 			})
@@ -1110,6 +1116,20 @@ local function privateParent(parentName)
 	return current
 end
 
+local function resolveBuildParent(parentName)
+	if not parentName then return workspace end
+	local path = tostring(parentName):gsub("^game%.Workspace%.", ""):gsub("^[Ww]orkspace%.", "")
+	if path == "Workspace" or path == "workspace" or path == "game.Workspace" then return workspace end
+	local found = workspace
+	if not tostring(parentName):find(".",1,true) then
+		found = workspace:FindFirstChild(path,true)
+	else
+		for segment in path:gmatch("[^%.]+") do found = found and found:FindFirstChild(segment) end
+	end
+	assert(found and (found:IsA("Model") or found:IsA("Folder")), "Build parent must resolve to a Workspace Model or Folder: " .. tostring(parentName))
+	return found
+end
+
 local function getOrMakeModel(parentName, name)
 	if Detail._buildParent then
 		if Detail._buildThread ~= coroutine.running() then
@@ -1125,13 +1145,7 @@ local function getOrMakeModel(parentName, name)
 	if Detail._regenTarget then
 		return Detail._regenTarget
 	end
-	local parent = workspace
-	if parentName then
-		local found = workspace:FindFirstChild(parentName, true)
-		if found and found:IsA("Model") then
-			parent = found
-		end
-	end
+	local parent = resolveBuildParent(parentName)
 	local m = Instance.new("Model")
 	m.Name = name
 	m.Parent = parent
@@ -1153,11 +1167,7 @@ local function adoptModel(model, parentName)
 		if Detail._buildCreated then table.insert(Detail._buildCreated, model) end
 		return model
 	end
-	local parent = workspace
-	if parentName then
-		local found = workspace:FindFirstChild(parentName, true)
-		if found and found:IsA("Model") then parent = found end
-	end
+	local parent = resolveBuildParent(parentName)
 	model.Parent = parent
 	return model
 end
@@ -10657,7 +10667,10 @@ local TerrainStream = require(script.Parent.TerrainStream)
 local function reqHeaders()
 	local h = { ["Content-Type"] = "application/json" }
 	local Ctx = require(script.Parent.Ctx)
-	h["X-BuildKit-Plugin"] = HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build })
+	-- Studio rejects JSON punctuation (and URL-encoding percent signs) in headers.
+	h["X-BuildKit-Plugin"] = (HttpService:JSONEncode({ sessionId = Ctx.sessionId, build = Ctx.build }):gsub(".", function(c)
+		return string.format("%02x", string.byte(c))
+	end))
 	if BRIDGE_TOKEN ~= "" then
 		h["X-BuildKit-Token"] = BRIDGE_TOKEN
 	end
@@ -11055,7 +11068,7 @@ local function pushMirror()
 	local okJson, json = pcall(function() return HttpService:JSONEncode(dump) end)
 	if not okJson then return false end
 	if json == mirrorJson then return true end
-	if post("/mirror", { place = PLACE, dump = dump }) then
+	if post("/mirror", { place = PLACE(), dump = dump }) then
 		mirrorJson = json
 		return true
 	end
@@ -11090,7 +11103,7 @@ task.spawn(function()
 		end
 		local ok, res = pcall(function()
 			return HttpService:RequestAsync({
-				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE),
+				Url = BASE .. "/poll?place=" .. HttpService:UrlEncode(PLACE()),
 				Method = "GET",
 				Headers = reqHeaders(),
 			})
@@ -11126,7 +11139,13 @@ task.spawn(function()
 				task.wait(0.1)
 			end
 		else
-			-- Server down: back off exponentially to avoid hammering.
+			-- Report the first failure in each retry cycle, without exposing auth tokens.
+			if backoff == 1.0 then
+				local message = ok and ("HTTP " .. tostring(res and res.StatusCode)) or tostring(res)
+				if BRIDGE_TOKEN ~= "" then message = table.concat(string.split(message, BRIDGE_TOKEN), "[redacted]") end
+				warn("[BuildKit] Studio connection failed: " .. string.sub(message, 1, 500) .. "; retrying " .. BASE)
+			end
+			-- Server down: back off exponentially to avoid forge.
 			task.wait(backoff)
 			backoff = math.min(backoff * 2, 10)
 		end
@@ -11299,6 +11318,150 @@ return { info = Stream.info, handle = Stream.handle, dispose = Stream.dispose }
 			</Item>
 			<Item class="ModuleScript" referent="RBX18">
 				<Properties>
+					<string name="Name">Forge</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+local Core = require(script.Parent.Core)
+local Geometry = require(script.Parent.Geometry)
+local handlers = require(script.Parent.Handlers).handlers
+local AssetService = game:GetService('AssetService')
+
+local function capture(roots)
+	local models,total,triangles,cache,trailCaptures={},0,0,{},{}
+	local function xyz(v) return {v.X,v.Y,v.Z} end
+	local function curve(sequence,color)
+		local keys={};for _,key in ipairs(sequence.Keypoints) do table.insert(keys,color and {time=key.Time,color={key.Value.R*255,key.Value.G*255,key.Value.B*255}} or {time=key.Time,value=key.Value}) end;return keys
+	end
+	for _,root in ipairs(roots) do
+		local dump=Geometry.sceneDump(root,20000,nil,true)
+		assert(not dump.truncated and (#dump.parts>0 or root==workspace),'Selection is empty or exceeds 20000 parts')
+		total+=#dump.parts;assert(total<=20000,'Selection exceeds 20000 parts')
+		local sources={}
+		local function remember(item) if item:IsA('BasePart') then sources[item:GetFullName()]=item end end
+		remember(root);for _,item in ipairs(root:GetDescendants()) do remember(item) end
+		for _,part in ipairs(dump.parts) do
+			local source=sources[part.fullPath]
+			local special=source and source:FindFirstChildWhichIsA('SpecialMesh')
+			local meshId=source and source:IsA('MeshPart') and source.MeshId or special and special.MeshId
+			if meshId and meshId~='' then
+				part.meshId=meshId
+				local preview=cache[meshId]
+				if preview==nil then
+					local editable
+					local ok,result=pcall(function()
+						editable=AssetService:CreateEditableMeshAsync(Content.fromUri(meshId))
+						assert(editable,'Mesh memory budget exhausted')
+						local faces=editable:GetFaces();assert(#faces>0 and #faces<=20000,'Mesh exceeds 20000 triangles')
+						local vertices,indices,uvs,normals={},{},{},{}
+						local low,high=Vector3.new(math.huge,math.huge,math.huge),Vector3.new(-math.huge,-math.huge,-math.huge)
+						for _,face in ipairs(faces) do
+							local faceVertices,faceUVs,faceNormals=editable:GetFaceVertices(face),editable:GetFaceUVs(face),editable:GetFaceNormals(face)
+							assert(#faceVertices==3,'Non-triangle mesh face')
+							for index,vertex in ipairs(faceVertices) do
+								local position=editable:GetPosition(vertex);low=low:Min(position);high=high:Max(position)
+								table.insert(indices,#vertices/3);table.insert(vertices,position.X);table.insert(vertices,position.Y);table.insert(vertices,position.Z)
+								local uv=editable:GetUV(faceUVs[index]);table.insert(uvs,uv.X);table.insert(uvs,uv.Y)
+								local normal=editable:GetNormal(faceNormals[index]);table.insert(normals,normal.X);table.insert(normals,normal.Y);table.insert(normals,normal.Z)
+							end
+						end
+						local center,size=(low+high)/2,high-low
+						return {version=1,triangles=#faces,pivot={0,0,0},bounds={min={low.X,low.Y,low.Z},max={high.X,high.Y,high.Z},center={center.X,center.Y,center.Z},size={size.X,size.Y,size.Z}},meshes={{name='Mesh',vertices=vertices,indices=indices,uvs=uvs,normals=normals,transform={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}}}}
+					end)
+					if editable then editable:Destroy() end
+					preview=ok and result or tostring(result);cache[meshId]=preview
+				end
+				if type(preview)=='table' and triangles+preview.triangles<=60000 then
+					triangles+=preview.triangles;part.meshPreview=preview
+					if special then
+						local size=Vector3.new(table.unpack(preview.bounds.size))*special.Scale
+						part.exactSize={math.max(.001,size.X),math.max(.001,size.Y),math.max(.001,size.Z)}
+						part.cframe={ (source.CFrame*CFrame.new(special.Offset)):GetComponents() }
+						if special.TextureId~='' then part.assets=part.assets or {};table.insert(part.assets,{kind='MeshPartTexture',id=tonumber(special.TextureId:match('%d+'))}) end
+					end
+				else part.meshError=type(preview)=='string' and preview or 'Capture exceeds 60000 mesh triangles' end
+			end
+		end
+		local particles,warnings={},{}
+		for _,item in ipairs(root:GetDescendants()) do
+			if item:IsA('ParticleEmitter') then
+				local host=item.Parent
+				local frame=host:IsA('Attachment') and host.WorldCFrame or host:IsA('BasePart') and host.CFrame
+				if frame and #particles<8 then
+					table.insert(particles,{enabled=item.Enabled,cframe={frame:GetComponents()},effect={kind='emitter',name=item.Name:sub(1,80),texture=item.Texture,rate=math.min(item.Rate,200),lifetime={item.Lifetime.Min,item.Lifetime.Max},speed={item.Speed.Min,item.Speed.Max},size=curve(item.Size),transparency=curve(item.Transparency),colors=curve(item.Color,true),direction=item.EmissionDirection.Name,spread={item.SpreadAngle.X,item.SpreadAngle.Y},acceleration={item.Acceleration.X,item.Acceleration.Y,item.Acceleration.Z},drag=item.Drag,lightEmission=item.LightEmission,lockedToPart=item.LockedToPart}})
+					local effect=particles[#particles].effect
+					effect.rotation={item.Rotation.Min,item.Rotation.Max};effect.rotSpeed={item.RotSpeed.Min,item.RotSpeed.Max};effect.brightness=math.min(10,item.Brightness)
+					-- Acceleration is world-space in Studio; preview origin is attachment-local.
+					effect.acceleration=xyz(frame:VectorToObjectSpace(item.Acceleration))
+					if item.Shape.Name~='Box' or item.FlipbookLayout.Name~='None' or item.TimeScale~=1 or item.VelocityInheritance~=0 then table.insert(warnings,'Emitter shape, flipbook, time scale or inherited velocity uses a browser approximation') end
+				else table.insert(warnings,'Emitter skipped: unsupported host or more than 8 effects') end
+			elseif item:IsA('Beam') or item:IsA('Trail') then
+				local a,b=item.Attachment0,item.Attachment1
+				if a and b and #particles<8 then
+					local frame=a.WorldCFrame
+					local endpoint=frame:PointToObjectSpace(b.WorldPosition)
+					local effect={kind=item:IsA('Beam') and 'beam' or 'trail',name=item.Name:sub(1,80),texture=item.Texture,colors=curve(item.Color,true),transparency=curve(item.Transparency),lightEmission=item.LightEmission,attachment0={0,0,0},attachment1=xyz(endpoint),textureLength=math.max(.01,item.TextureLength)}
+					if item:IsA('Beam') then
+						effect.width=math.max(.001,item.Width0);effect.width1=math.max(.001,item.Width1);effect.textureSpeed=item.TextureSpeed
+						effect.control0={item.CurveSize0,0,0};effect.control1=xyz(frame:PointToObjectSpace(b.WorldPosition-b.WorldCFrame.RightVector*item.CurveSize1))
+						if not item.FaceCamera then table.insert(warnings,'Beam preview faces the camera; native fixed-plane orientation may differ') end
+					else
+						effect.width=1;effect.size=curve(item.WidthScale);effect.lifetime={item.Lifetime,item.Lifetime};effect.textureSpeed=0
+						effect.trailSamples={{time=0,a={0,0,0},b=xyz(endpoint)}}
+						if #trailCaptures<8 then table.insert(trailCaptures,{a=a,b=b,frame=frame,effect=effect}) else effect.trailSamples=nil;table.insert(warnings,'Trail motion capture capped at 8 trails') end
+						table.insert(warnings,'Trail captures the next 1 second of attachment movement, not pre-existing native trail history')
+					end
+					table.insert(particles,{enabled=item.Enabled,cframe={frame:GetComponents()},effect=effect})
+				else table.insert(warnings,'Beam/Trail skipped: missing attachments or more than 8 effects') end
+			elseif item:IsA('Fire') or item:IsA('Smoke') or item:IsA('Sparkles') then table.insert(warnings,item.ClassName..' preview is not transferred; use ParticleEmitter') end
+		end
+		table.insert(models,{id=Core.HttpService:GenerateGUID(false),name=root.Name,pivot={root:GetPivot():GetComponents()},parts=dump.parts,particles=particles,particleWarnings=warnings})
+	end
+	-- ponytail: 32 read-only samples over one second; no source objects are moved or scripted.
+	if #trailCaptures>0 then
+		local started=os.clock()
+		for i=1,32 do
+			task.wait(1/32)
+			local elapsed=math.min(2,os.clock()-started)
+			for _,trail in ipairs(trailCaptures) do
+				table.insert(trail.effect.trailSamples,{time=elapsed,a=xyz(trail.frame:PointToObjectSpace(trail.a.WorldPosition)),b=xyz(trail.frame:PointToObjectSpace(trail.b.WorldPosition))})
+			end
+			if elapsed>=1 then break end
+		end
+	end
+	return {models=models}
+end
+
+function handlers.forge_import(args)
+	assert(type(args)=='table' and type(args.ids)=='table' and #args.ids>0 and #args.ids<=20,'Import 1–20 asset IDs')
+	assert(args.kind=='asset' or args.kind=='mesh','Choose asset or mesh import')
+	local copies={}
+	local ok,result=pcall(function()
+		for _,id in ipairs(args.ids) do
+			assert(type(id)=='number' and id>0 and id%1==0 and id<=9007199254740991,'Invalid Roblox asset ID')
+			local model=args.kind=='mesh' and AssetService:CreateMeshPartAsync(Content.fromAssetId(id)) or game:GetService('InsertService'):LoadAsset(id)
+			table.insert(copies,model)
+			-- Never parent downloaded scripts into the DataModel or execute them.
+			for _,child in ipairs(model:GetDescendants()) do if child:IsA('LuaSourceContainer') then child:Destroy() end end
+			model.Name='Asset '..tostring(id)
+		end
+		return capture(copies)
+	end)
+	for _,copy in ipairs(copies) do copy:Destroy() end
+	if not ok then error(result) end
+	return result
+end
+function handlers.forge_scene()
+	local result=capture({workspace})
+	result.models[1].name='Studio scene'
+	return result
+end
+--#region exports (generated — do not hand-edit)
+return { capture = capture }
+--#endregion
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX19">
+				<Properties>
 					<string name="Name">Toolbar</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
 --#region imports (generated — do not hand-edit)
@@ -11308,12 +11471,14 @@ local BASE = Core.BASE
 local handlers = require(script.Parent.Handlers).handlers
 local watchBuildKit = require(script.Parent.Parametric).watchBuildKit
 local scanBuildKit = require(script.Parent.Parametric).scanBuildKit
+local Library = require(script.Parent.Library)
+local Forge = require(script.Parent.Forge)
 --#endregion
 
 -- ---------- toolbar toggle ---------------------------------------------------
--- Editing stays in the browser; Photobooth only sends a read-only selection snapshot.
+-- Editing stays in the browser; Forge only sends a read-only selection snapshot.
 local toolbar = plugin:CreateToolbar("BuildKit")
-local btn = toolbar:CreateButton("BuildKit", "Toggle BuildKit connection", "")
+local btn = toolbar:CreateButton("BuildKit", "Toggle BuildKit connection", "rbxassetid://83960267361652")
 btn:SetActive(Core.RUNNING)
 btn.Click:Connect(function()
 	Core.RUNNING = not Core.RUNNING
@@ -11322,45 +11487,65 @@ btn.Click:Connect(function()
 end)
 
 local selection = game:GetService("Selection")
-local photoButton = toolbar:CreateButton("Photobooth", "Copy selected models into BuildKit Photobooth", "", "Photobooth")
+local photoButton = toolbar:CreateButton("Forge", "Copy selected models into BuildKit Forge", "rbxassetid://83960267361652", "Forge")
 photoButton.ClickableWhenViewportHidden = true
-local photo = plugin:CreateDockWidgetPluginGui("BuildKitPhotobooth", DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, false, false, 340, 320, 260, 220))
-photo.Title = "BuildKit / Photobooth"
+Library.mount(toolbar)
+local photo = plugin:CreateDockWidgetPluginGui("BuildKitForge", DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, false, false, 340, 320, 260, 220))
+photo.Title = "BuildKit / Forge"
 local background = Instance.new("Frame")
 background.Size = UDim2.fromScale(1, 1)
 background.BackgroundColor3 = Color3.fromRGB(19, 23, 35)
+background.BorderSizePixel = 0
 background.Parent = photo
 local list = Instance.new("ScrollingFrame")
-list.Position = UDim2.fromOffset(12, 12)
-list.Size = UDim2.new(1, -24, 1, -92)
+list.Position = UDim2.fromOffset(12, 44)
+list.Size = UDim2.new(1, -24, 1, -124)
 list.BackgroundTransparency = 1
 list.BorderSizePixel = 0
 list.AutomaticCanvasSize = Enum.AutomaticSize.Y
 list.CanvasSize = UDim2.new()
 list.ScrollBarThickness = 5
+list.ScrollBarImageColor3 = Color3.fromRGB(87, 119, 158)
 list.Parent = background
+local grid = Instance.new("UIGridLayout")
+grid.CellSize = UDim2.new(0.5, -6, 0, 150)
+grid.CellPadding = UDim2.fromOffset(6, 8)
+grid.SortOrder = Enum.SortOrder.LayoutOrder
+grid.Parent = list
 local names = Instance.new("TextLabel")
-names.Size = UDim2.new(1, -10, 0, 0)
-names.AutomaticSize = Enum.AutomaticSize.Y
+names.Position = UDim2.fromOffset(12, 8)
+names.Size = UDim2.new(1, -24, 0, 32)
 names.BackgroundTransparency = 1
 names.TextColor3 = Color3.fromRGB(201, 215, 237)
 names.TextSize = 14
+names.Font = Enum.Font.GothamMedium
 names.TextWrapped = true
 names.TextXAlignment = Enum.TextXAlignment.Left
 names.TextYAlignment = Enum.TextYAlignment.Top
-names.Parent = list
+names.Parent = background
 local send = Instance.new("TextButton")
 send.Position = UDim2.new(0, 12, 1, -68)
 send.Size = UDim2.new(1, -24, 0, 34)
-send.Text = "Send copies to Photobooth"
-send.BackgroundColor3 = Color3.fromRGB(45, 68, 99)
+send.Text = "Send copies to Forge"
+send.BackgroundColor3 = Color3.fromRGB(43, 83, 132)
+send.BorderSizePixel = 0
+send.Font = Enum.Font.GothamMedium
+send.TextSize = 13
 send.TextColor3 = Color3.fromRGB(228, 237, 250)
 send.Parent = background
+local sendCorner = Instance.new("UICorner")
+sendCorner.CornerRadius = UDim.new(0, 6)
+sendCorner.Parent = send
+local sendStroke = Instance.new("UIStroke")
+sendStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+sendStroke.Color = Color3.fromRGB(76, 124, 183)
+sendStroke.Parent = send
 local message = Instance.new("TextLabel")
 message.Position = UDim2.new(0, 12, 1, -30)
 message.Size = UDim2.new(1, -24, 0, 26)
 message.BackgroundTransparency = 1
-message.TextColor3 = names.TextColor3
+message.TextColor3 = Color3.fromRGB(146, 165, 192)
+message.Font = Enum.Font.Gotham
 message.TextSize = 12
 message.TextWrapped = true
 message.Text = "Originals stay untouched."
@@ -11377,36 +11562,114 @@ local function photoRoots()
 	return roots
 end
 local busy = false
+local function clearPhotoCards()
+	for _, child in ipairs(list:GetChildren()) do if child:IsA("Frame") then child:Destroy() end end
+end
+
+local function createPhotoCard(item, order)
+	local card = Instance.new("Frame")
+	card.Name = "SelectionCard"
+	card.LayoutOrder = order
+	card.BackgroundColor3 = Color3.fromRGB(26, 33, 47)
+	card.BorderSizePixel = 0
+	card.Parent = list
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = card
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(65, 90, 122)
+	stroke.Parent = card
+	local label = Instance.new("TextLabel")
+	label.Name = "ModelName"
+	label.Position = UDim2.new(0, 6, 1, -32)
+	label.Size = UDim2.new(1, -12, 0, 28)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(201, 215, 237)
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 12
+	label.TextWrapped = true
+	label.TextTruncate = Enum.TextTruncate.AtEnd
+	label.Text = item.Name
+	label.Parent = card
+	local viewport = Instance.new("ViewportFrame")
+	viewport.Name = "Preview"
+	viewport.Position = UDim2.fromOffset(6, 6)
+	viewport.Size = UDim2.new(1, -12, 1, -44)
+	viewport.BackgroundTransparency = 1
+	viewport.Ambient = Color3.fromRGB(170, 180, 200)
+	viewport.LightColor = Color3.fromRGB(255, 242, 222)
+	viewport.LightDirection = Vector3.new(-1, -1, -1)
+	viewport.Parent = card
+	local world = Instance.new("WorldModel")
+	world.Parent = viewport
+	local ok = pcall(function()
+		local copy = item:Clone()
+		assert(copy, "Not archivable")
+		-- Only preview copies are modified; scripts never enter the viewport.
+		for _, child in ipairs(copy:GetDescendants()) do
+			if child:IsA("LuaSourceContainer") then child:Destroy()
+			elseif child:IsA("BasePart") then child.Anchored = true end
+		end
+		if copy:IsA("BasePart") then copy.Anchored = true end
+		copy.Parent = world
+		assert(copy:IsA("BasePart") or copy:FindFirstChildWhichIsA("BasePart", true), "Empty model")
+		local center, size
+		if copy:IsA("Model") then center, size = copy:GetBoundingBox() else center, size = copy.CFrame, copy.Size end
+		copy:PivotTo(CFrame.new(-center.Position) * copy:GetPivot())
+		local camera = Instance.new("Camera")
+		camera.FieldOfView = 35
+		camera.Parent = viewport
+		viewport.CurrentCamera = camera
+		local function frame()
+			local pixels = viewport.AbsoluteSize
+			local aspect = pixels.Y > 0 and math.max(0.1, pixels.X / pixels.Y) or 1
+			local halfFov = math.atan(math.tan(math.rad(camera.FieldOfView / 2)) * math.min(1, aspect))
+			local distance = math.max(size.Magnitude / 2, 0.1) / math.sin(halfFov) * 1.1
+			camera.CFrame = CFrame.lookAt(Vector3.new(1, 0.65, 1).Unit * distance, Vector3.zero)
+		end
+		viewport:GetPropertyChangedSignal("AbsoluteSize"):Connect(frame)
+		frame()
+	end)
+	if not ok then
+		viewport:Destroy()
+		label.Size = UDim2.new(1, -12, 1, -12)
+		label.Position = UDim2.fromOffset(6, 6)
+		label.Text = item.Name .. "\nPreview unavailable"
+	end
+	return card
+end
+
 local function refreshPhoto()
-	local roots, lines = photoRoots(), {}
-	for _, item in ipairs(roots) do table.insert(lines, item.Name) end
-	names.Text = #roots > 0 and ("Selected models (%d)\n\n%s"):format(#roots, table.concat(lines, "\n")) or "Select models or parts in Studio.\n\nEach selection becomes an isolated Photobooth model."
+	clearPhotoCards()
+	local roots = photoRoots()
+	names.Text = #roots > 0 and ("Selected models (%d)"):format(#roots) or "Select models or parts in Studio."
+	if photo.Enabled and #roots <= 100 then
+		for order, item in ipairs(roots) do createPhotoCard(item, order) end
+	elseif #roots > 100 then names.Text = "Select at most 100 models or parts." end
 	send.Active = not busy and #roots > 0 and #roots <= 100
 	send.AutoButtonColor = send.Active
+	send.BackgroundColor3 = send.Active and Color3.fromRGB(43, 83, 132) or Color3.fromRGB(32, 42, 58)
+	send.TextColor3 = send.Active and Color3.fromRGB(228, 237, 250) or Color3.fromRGB(126, 145, 171)
 end
-photoButton.Click:Connect(function() photo.Enabled = not photo.Enabled; refreshPhoto() end)
-photo:GetPropertyChangedSignal("Enabled"):Connect(function() photoButton:SetActive(photo.Enabled) end)
+photoButton.Click:Connect(function() photo.Enabled = not photo.Enabled end)
+photo:GetPropertyChangedSignal("Enabled"):Connect(function() photoButton:SetActive(photo.Enabled); refreshPhoto() end)
 photoButton:SetActive(photo.Enabled)
-selection.SelectionChanged:Connect(refreshPhoto)
+local selectionConnection = selection.SelectionChanged:Connect(refreshPhoto)
+plugin.Unloading:Connect(function() selectionConnection:Disconnect(); clearPhotoCards(); photo:Destroy() end)
+refreshPhoto()
 send.Activated:Connect(function()
 	local roots = photoRoots()
 	if busy or #roots == 0 or #roots > 100 then return end
 	busy = true; message.Text = "Sending copies..."; refreshPhoto()
 	local ok, err = pcall(function()
-		local models, total = {}, 0
-		for _, item in ipairs(roots) do
-			local dump = require(script.Parent.Geometry).sceneDump(item, 20000, nil, true)
-			assert(not dump.truncated and #dump.parts > 0, "Selection is empty or exceeds 20000 parts")
-			total += #dump.parts; assert(total <= 20000, "Selection exceeds 20000 parts")
-			table.insert(models, { id = Core.HttpService:GenerateGUID(false), name = item.Name, pivot = { item:GetPivot():GetComponents() }, parts = dump.parts })
-		end
+		local models = Forge.capture(roots).models
 		local headers = { ["Content-Type"] = "application/json" }
 		if Core.BRIDGE_TOKEN ~= "" then headers["X-BuildKit-Token"] = Core.BRIDGE_TOKEN end
-		local response = Core.HttpService:RequestAsync({ Url = BASE .. "/photobooth", Method = "POST", Headers = headers,
-			Body = Core.HttpService:JSONEncode({ place = game.Name, dump = { parts = {}, models = models } }) })
+		local response = Core.HttpService:RequestAsync({ Url = BASE .. "/forge", Method = "POST", Headers = headers,
+			Body = Core.HttpService:JSONEncode({ place = Core.PLACE(), dump = { parts = {}, models = models } }) })
 		assert(response.Success, "BuildKit rejected the copy: " .. tostring(response.StatusCode))
 	end)
-	busy = false; message.Text = ok and "Sent. Open Photobooth in BuildKit." or tostring(err); refreshPhoto()
+	busy = false; message.Text = ok and "Sent. Open Forge in BuildKit." or tostring(err); refreshPhoto()
 end)
 
 print("[BuildKit] plugin loaded, polling " .. BASE)
@@ -11442,7 +11705,219 @@ return { toolbar = toolbar }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX19">
+			<Item class="ModuleScript" referent="RBX20">
+				<Properties>
+					<string name="Name">Library</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Shared saved libraries; no generators are executed and inserts always own a new root.
+local Core = require(script.Parent.Core)
+local handlers = require(script.Parent.Handlers).handlers
+local plugin = require(script.Parent.Ctx).plugin
+local Selection = game:GetService('Selection')
+local function ui(class, parent, properties)
+	local node = Instance.new(class)
+	for key, value in pairs(properties or {}) do node[key] = value end
+	node.Parent = parent
+	return node
+end
+local colors = {base=Color3.fromRGB(19,23,35),surface=Color3.fromRGB(26,33,47),line=Color3.fromRGB(65,90,122),text=Color3.fromRGB(201,215,237),blue=Color3.fromRGB(43,83,132)}
+local function text(class,parent,value,size)
+	return ui(class,parent,{Text=value,Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=colors.text,BackgroundColor3=colors.surface,BorderSizePixel=0,Size=size or UDim2.new(1,0,0,28),TextWrapped=true})
+end
+local function fetch(tab, action, id, offset, search)
+	local headers = {}
+	if Core.BRIDGE_TOKEN ~= '' then headers['X-BuildKit-Token'] = Core.BRIDGE_TOKEN end
+	local url = Core.BASE .. '/library?tab=' .. Core.HttpService:UrlEncode(tab) .. '&action=' .. action .. '&id=' .. Core.HttpService:UrlEncode(id or '') .. '&offset=' .. tostring(offset or 0) .. '&search=' .. Core.HttpService:UrlEncode(search or '')
+	local response = Core.HttpService:RequestAsync({Url=url,Method=action=='copy' and 'POST' or 'GET',Headers=headers})
+	local ok, data = pcall(function() return Core.HttpService:JSONDecode(response.Body) end)
+	assert(response.Success and ok and data.ok, ok and data.error or ('BuildKit library: HTTP ' .. response.StatusCode))
+	return data
+end
+local function insert(entry)
+	assert(not game:GetService('RunService'):IsRunning(),'Stop Play before inserting a library item')
+	if entry.kind == 'publish_ui' then
+		entry.payload.name = entry.name .. '_' .. Core.HttpService:GenerateGUID(false):sub(1,8)
+		entry.payload.documentId = Core.HttpService:GenerateGUID(false)
+		return handlers.publish_ui(entry.payload)
+	end
+	return Core.recorded('BuildKit library insert',function()
+		local root = Instance.new(entry.kind == 'image' and 'ScreenGui' or 'Model')
+		root.Name = entry.name .. '_' .. Core.HttpService:GenerateGUID(false):sub(1,8)
+		local ok, result = pcall(function()
+			root.Parent = entry.kind == 'image' and game:GetService('StarterGui') or workspace
+			if entry.kind == 'image' then
+				assert(tostring(entry.assetId):match('^%d+$'),'Invalid image asset ID')
+				ui('ImageLabel',root,{Name='Image',Image='rbxassetid://'..entry.assetId,Size=UDim2.fromOffset(256,256),AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),BackgroundTransparency=1,ScaleType=Enum.ScaleType.Fit})
+			elseif entry.kind == 'build' then
+				for _, op in ipairs(entry.payload) do
+					assert(op.action=='build','Only saved build operations are insertable')
+					op.args.parent = root:GetFullName(); handlers.build(op.args)
+				end
+			elseif entry.kind == 'avatar_insert' or entry.kind == 'vfx_insert' then
+				entry.payload.parent = root:GetFullName(); handlers[entry.kind](entry.payload)
+				if entry.kind=='vfx_insert' then
+					-- Static display for library placement. Keep the authored VfxPlayer for explicit runtime playback.
+					for _, item in ipairs(root:GetDescendants()) do
+						if item:IsA('ParticleEmitter') then item.Enabled=true; item:Emit(math.min(50,math.max(1,item.Rate)))
+						elseif item:IsA('Beam') then item.Enabled=true end
+					end
+				end
+			elseif entry.kind == 'animation_scene' then
+				root.ModelStreamingMode=Enum.ModelStreamingMode.Persistent
+				local data=entry.payload
+				local actors=ui('Folder',root,{Name='Actors'})
+				local props=ui('Folder',root,{Name='Props'})
+				local effects=ui('Folder',root,{Name='Effects'})
+				local sequences=ui('Folder',root,{Name='Sequences'})
+				local companions=ui('Folder',root,{Name='Companions'})
+				for _,actor in ipairs(data.project.actors) do
+					local outfit=actor.outfit or {assets={}}
+					outfit.name=actor.id;outfit.parent=actors:GetFullName();outfit.rigType=actor.rig;outfit.anchored=true
+					local result=handlers.avatar_insert(outfit)
+					assert(result.rigType==actor.rig,'Avatar assets changed the requested rig; replace incompatible head assets first')
+					local model=assert(actors:FindFirstChild(actor.id),'Inserted avatar is missing')
+					model:SetAttribute('BuildKitActorName',actor.name)
+					local bounds,size=model:GetBoundingBox()
+					local delta=CFrame.new(table.unpack(actor.position))*CFrame.Angles(table.unpack(actor.rotation))*CFrame.new(-bounds.X,-(bounds.Y-size.Y/2),-bounds.Z)
+					model:PivotTo(delta*model:GetPivot())
+				end
+				for _,prop in ipairs(data.project.props or {}) do
+					local group=ui('Model',props,{Name=prop.name})
+					for _,op in ipairs(prop.ops) do op.args.parent=group:GetFullName();handlers.build(op.args) end
+					assert(group:FindFirstChildWhichIsA('BasePart',true),'Scene prop geometry was not inserted into its group: '..prop.name)
+					group.WorldPivot=CFrame.identity;group:ScaleTo(prop.scale)
+					group:PivotTo(CFrame.new(table.unpack(prop.position))*CFrame.Angles(math.rad(prop.rotation[1]),math.rad(prop.rotation[2]),math.rad(prop.rotation[3])))
+				end
+				handlers.animation_apply({parent=sequences:GetFullName(),sequences=data.sequences})
+				for _,sequence in ipairs(data.sequences) do sequences[sequence.sequence.name]:SetAttribute('BuildKitActorId',sequence.actorId) end
+				for _,item in ipairs(data.effects) do
+					local cue=item.cue
+					local holder=ui('Model',effects,{Name=cue.id})
+					item.request.parent=holder:GetFullName();handlers.vfx_insert(item.request)
+					holder.WorldPivot=CFrame.identity
+					local base=CFrame.identity
+					if cue.actorId then base=assert(actors[cue.actorId]:FindFirstChild(cue.joint),'VFX joint missing').CFrame end
+					holder:PivotTo(base*CFrame.new(table.unpack(cue.position))*CFrame.Angles(table.unpack(cue.rotation)))
+					holder:SetAttribute('BuildKitCueTime',cue.time);holder:SetAttribute('BuildKitCueEnabled',cue.enabled)
+				end
+				for _,file in ipairs(data.files) do
+					if file.name:sub(-12)=='.client.luau' then ui('Script',companions,{Name=file.name:sub(1,-13),Source=file.source,RunContext=Enum.RunContext.Client})
+					elseif file.name:sub(-5)=='.luau' then ui('ModuleScript',companions,{Name=file.name:sub(1,-6),Source=file.source})
+					else ui('StringValue',companions,{Name=file.name,Value=file.source}) end
+				end
+				root:SetAttribute('BuildKitAnimationScene',true)
+				root:SetAttribute('AutoPlay',false);root:SetAttribute('AutoPlayCamera',true)
+			else error('Open this reference in its workbench page') end
+			if entry.kind~='animation_scene' and root:IsA('Model') and root:FindFirstChildWhichIsA('BasePart',true) then
+				local camera=workspace.CurrentCamera
+				local bounds,size=root:GetBoundingBox()
+				if camera then root:PivotTo(CFrame.new(camera.CFrame.Position+camera.CFrame.LookVector*math.max(12,size.Magnitude)-bounds.Position)*root:GetPivot()) end
+			end
+			Selection:Set({root});return {name=root.Name}
+		end)
+		if not ok then root:Destroy();error(result) end
+		return result
+	end)
+end
+
+-- Uses the same saved-item route as the card; useful for bounded Studio verification.
+function handlers.library_insert(args)
+	return insert(fetch(args.tab,'read',args.id).entry)
+end
+function handlers.animation_scene_insert(args)
+	return insert({kind='animation_scene',name=args.project.name,payload=args})
+end
+
+local function mount(toolbar)
+	local button=toolbar:CreateButton('Library','Browse all saved BuildKit libraries','rbxassetid://83960267361652','Library');button.ClickableWhenViewportHidden=true
+	local dock=plugin:CreateDockWidgetPluginGui('BuildKitLibrary',DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float,false,false,540,620,330,300));dock.Title='BuildKit / Library'
+	local background=ui('Frame',dock,{Size=UDim2.fromScale(1,1),BackgroundColor3=colors.base,BorderSizePixel=0})
+	local tabs=ui('ScrollingFrame',background,{Size=UDim2.new(1,-20,0,72),Position=UDim2.fromOffset(10,8),BackgroundTransparency=1,BorderSizePixel=0,AutomaticCanvasSize=Enum.AutomaticSize.Y,CanvasSize=UDim2.new(),ScrollBarThickness=4})
+	ui('UIGridLayout',tabs,{CellSize=UDim2.fromOffset(94,28),CellPadding=UDim2.fromOffset(4,4),SortOrder=Enum.SortOrder.LayoutOrder})
+	local search=text('TextBox',background,'',UDim2.new(1,-110,0,28));search.Position=UDim2.fromOffset(10,84);search.PlaceholderText='Search name or asset ID';search.ClearTextOnFocus=false
+	local refresh=text('TextButton',background,'Refresh',UDim2.fromOffset(84,28));refresh.Position=UDim2.new(1,-94,0,84)
+	local undo=text('TextButton',background,'Undo',UDim2.fromOffset(80,26));undo.Position=UDim2.fromOffset(10,118)
+	local redo=text('TextButton',background,'Redo',UDim2.fromOffset(80,26));redo.Position=UDim2.fromOffset(96,118)
+	local hint=text('TextLabel',background,'Studio history',UDim2.new(1,-190,0,26));hint.Position=UDim2.fromOffset(182,118);hint.BackgroundTransparency=1
+	local list=ui('ScrollingFrame',background,{Position=UDim2.fromOffset(10,150),Size=UDim2.new(1,-20,1,-210),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=5})
+	ui('UIGridLayout',list,{CellSize=UDim2.new(.5,-6,0,230),CellPadding=UDim2.fromOffset(6,8),SortOrder=Enum.SortOrder.LayoutOrder})
+	local message=text('TextLabel',background,'Saved items stay unchanged.',UDim2.new(1,-112,0,44));message.Position=UDim2.new(0,10,1,-50);message.BackgroundTransparency=1
+	local previous=text('TextButton',background,'←',UDim2.fromOffset(40,28));previous.Position=UDim2.new(1,-98,1,-42)
+	local nextPage=text('TextButton',background,'→',UDim2.fromOffset(40,28));nextPage.Position=UDim2.new(1,-50,1,-42)
+	local tab,offset,busy,total='Stage',0,false,0
+	local function run(work)
+		if busy then return end;busy=true;message.Text='Working…'
+		local ok,result=pcall(work);message.Text=ok and (result or 'Done') or tostring(result);busy=false
+	end
+	local function load()
+		run(function()
+			local data=fetch(tab,'list',nil,offset,search.Text);total=data.total
+			for _,child in ipairs(list:GetChildren()) do if child:IsA('Frame') then child:Destroy() end end
+			for order,entry in ipairs(data.entries) do
+				local card=ui('Frame',list,{LayoutOrder=order,BackgroundColor3=colors.surface,BorderSizePixel=0});ui('UICorner',card,{CornerRadius=UDim.new(0,6)});ui('UIStroke',card,{Color=colors.line})
+				if entry.assetId then ui('ImageLabel',card,{Size=UDim2.new(1,-12,0,86),Position=UDim2.fromOffset(6,6),BackgroundTransparency=1,Image='rbxthumb://type=Asset&id='..entry.assetId..'&w=150&h=150',ScaleType=Enum.ScaleType.Fit})
+				else local icon=text('TextLabel',card,({build='▧',avatar_insert='◉',animation_scene='▶',vfx_insert='✦',publish_ui='▤'})[entry.kind] or '▣',UDim2.new(1,-12,0,86));icon.Position=UDim2.fromOffset(6,6);icon.TextSize=36;icon.BackgroundTransparency=1 end
+				if tab=='Images' then
+					local imageTab=tab
+					task.spawn(function()
+						local editable
+						local ok,failure=pcall(function()
+							local preview=fetch(imageTab,'preview',entry.id).preview
+							if not card.Parent then return end
+							assert(preview.width>=1 and preview.width<=96 and preview.height>=1 and preview.height<=96,'Invalid preview size')
+							assert(#preview.rgba==preview.width*preview.height*8 and preview.rgba:match('^[%da-f]+$'),'Invalid preview pixels')
+							local pixels=buffer.create(#preview.rgba/2)
+							for index = 1,#preview.rgba,2 do
+								buffer.writeu8(pixels,(index-1)/2,tonumber(preview.rgba:sub(index,index+1),16))
+							end
+							editable=assert(game:GetService('AssetService'):CreateEditableImage({Size=Vector2.new(preview.width,preview.height)}),'Studio image memory unavailable')
+							editable:WritePixelsBuffer(Vector2.zero,editable.Size,pixels)
+							ui('ImageLabel',card,{Size=UDim2.new(1,-12,0,86),Position=UDim2.fromOffset(6,6),BackgroundColor3=colors.surface,BorderSizePixel=0,ImageContent=Content.fromObject(editable),ScaleType=Enum.ScaleType.Fit})
+							card.Destroying:Connect(function()editable:Destroy()end)
+						end)
+						if not ok then if editable then editable:Destroy() end;warn('BuildKit image preview: '..tostring(failure)) end
+					end)
+				end
+				local name=text('TextLabel',card,entry.name,UDim2.new(1,-12,0,30));name.Position=UDim2.fromOffset(6,92);name.TextTruncate=Enum.TextTruncate.AtEnd
+				local note=text('TextLabel',card,entry.note or tab,UDim2.new(1,-12,0,42));note.Position=UDim2.fromOffset(6,122);note.TextSize=10
+				if entry.assetId then
+					local id=text('TextBox',card,entry.assetId,UDim2.new(1,-84,0,26));id.Position=UDim2.fromOffset(6,166);id.ClearTextOnFocus=false
+					local copy=text('TextButton',card,'COPY ID',UDim2.fromOffset(70,26));copy.Position=UDim2.new(1,-76,0,166)
+					copy.Activated:Connect(function() run(function() local ok,result=pcall(fetch,tab,'copy',entry.id);if not ok then id:CaptureFocus();id.SelectionStart=1;id.CursorPosition=#id.Text+1;error(tostring(result)..' — press Ctrl+C / Cmd+C') end;return 'Asset ID copied' end) end)
+				end
+				if entry.insertable then local add=text('TextButton',card,'INSERT',UDim2.new(1,-12,0,28));add.Position=UDim2.new(0,6,1,-34);add.BackgroundColor3=colors.blue
+					add.Activated:Connect(function() run(function() handlers.library_insert({tab=tab,id=entry.id});return 'Inserted '..entry.name..'. Undo is available.' end) end)
+				end
+			end
+			return ('%s · %d–%d / %d'):format(tab,total==0 and 0 or offset+1,math.min(total,offset+24),total)
+		end)
+	end
+	for order,label in ipairs({'Stage','Avatar','Animator','VFX','HUD / React','Images'}) do
+		local item=text('TextButton',tabs,label);item.LayoutOrder=order
+		item.Activated:Connect(function() if busy then return end;tab=label;offset=0;for _,child in ipairs(tabs:GetChildren()) do if child:IsA('TextButton') then child.BackgroundColor3=child==item and colors.blue or colors.surface end end;load() end)
+	end
+	refresh.Activated:Connect(function()offset=0;load()end);search.FocusLost:Connect(function()offset=0;load()end)
+	local function history(redoAction)
+		run(function()
+			assert(not game:GetService('RunService'):IsRunning(),'Stop Play before changing Studio history')
+			local result=handlers.undo({steps=1,redo=redoAction})
+			return result.steps==0 and 'Nothing to '..result.action or 'Studio '..result.action..' complete. Saved library items unchanged.'
+		end)
+	end
+	undo.Activated:Connect(function()history(false)end);redo.Activated:Connect(function()history(true)end)
+	previous.Activated:Connect(function()if not busy then offset=math.max(0,offset-24);load()end end)
+	nextPage.Activated:Connect(function()if not busy and offset+24<total then offset+=24;load()end end)
+	button.Click:Connect(function()dock.Enabled=not dock.Enabled end)
+	dock:GetPropertyChangedSignal('Enabled'):Connect(function()button:SetActive(dock.Enabled);if dock.Enabled then load() end end)
+	plugin.Unloading:Connect(function()dock:Destroy()end)
+end
+--#region exports (generated — do not hand-edit)
+return { mount = mount }
+--#endregion
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX21">
 				<Properties>
 					<string name="Name">Telemetry</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11583,7 +12058,7 @@ return Telemetry
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX20">
+			<Item class="ModuleScript" referent="RBX22">
 				<Properties>
 					<string name="Name">Animation</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11738,7 +12213,7 @@ return Animation
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX21">
+			<Item class="ModuleScript" referent="RBX23">
 				<Properties>
 					<string name="Name">Vfx</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11828,7 +12303,7 @@ local function childPath(root, value)
 	value = tostring(value):gsub("^game%.Workspace%.", ""):gsub("^Workspace%.", ""):gsub("^workspace%.", "")
 	local current = root
 	for segment in tostring(value):gmatch("[^%.]+") do
-		if segment == "" or #segment > 120 or segment:find("[^%w_ %-]" ) then error("parent contains an invalid path segment") end
+		if segment == "" or #segment > 512 or segment:find("[%c]") then error("parent contains an invalid path segment") end
 		current = current:FindFirstChild(segment)
 		if not current then error("parent not found: " .. tostring(value)) end
 	end
@@ -11953,7 +12428,7 @@ return true
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX22">
+			<Item class="ModuleScript" referent="RBX24">
 				<Properties>
 					<string name="Name">VfxRuntime</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12139,7 +12614,7 @@ return Runtime
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX23">
+			<Item class="ModuleScript" referent="RBX25">
 				<Properties>
 					<string name="Name">MeshImport</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12290,7 +12765,7 @@ return { build = MeshImport.build, prepare = MeshImport.prepare }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX24">
+			<Item class="ModuleScript" referent="RBX26">
 				<Properties>
 					<string name="Name">AvatarPreview</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck

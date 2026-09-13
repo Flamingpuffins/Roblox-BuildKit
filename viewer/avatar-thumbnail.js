@@ -40,12 +40,10 @@ const observer = new IntersectionObserver(entries => {
       () => { image.alt = data.name + ' — preview unavailable'; });
   }
 });
-export function clearAvatarThumbnails(root) {
-  for (const image of root.querySelectorAll('.avatar-library-thumbnail')) observer.unobserve(image);
-}
 export function avatarThumbnail(outfit, name) {
   const image = document.createElement('img');
   image.className = 'avatar-library-thumbnail'; image.alt = name + ' — preview loading'; image.width = image.height = 160;
+  image.previewKey = JSON.stringify(outfit); image.cancelPreview = () => observer.unobserve(image);
   pendingImages.set(image, {outfit, name});
   observer.observe(image);
   return image;

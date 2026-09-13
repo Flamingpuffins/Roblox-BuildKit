@@ -3,11 +3,11 @@
 // commands the plugin executes in the Edit datamodel, and screenshots the
 // Studio window for captures the plugin has framed.
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { BuildKitStdioTransport as StdioServerTransport } from "./stdio-transport.js";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFile, readdir, stat, mkdir } from "node:fs/promises";
@@ -45,19 +45,19 @@ import { applyStageConnection, previewStageConnection, type StageConnectionReque
 import { normalizeStageConnections } from "./stage-connections.js";
 import { scanStageIssues, compareStageGeometry } from "../viewer/seam-qa.js";
 import { applyStageReparent, parseStageReparentRequest } from "./stage-reparent.js";
-import { applyStudioMirrorTransforms, type MirrorTransform } from "./mirror-sync.js";
+import { applyStudioMirrorTransforms, refreshStudioMirror, type MirrorTransform } from "./mirror-sync.js";
 import { configureMirrorSync, getMirrorOptions } from "./mirror-options.js";
 import { terrainStreamRequest } from "./terrain-stream.js";
 import { writeAtomicFile } from "./atomic-file.js";
-import { UiService } from "./ui-service.js";
-import { ReactWorkspace } from "./react-workspace.js";
+import { UiService, savedUiInsert } from "./ui-service.js";
+import { ReactWorkspace, readReactBundle, hudReactBundle } from "./react-workspace.js";
 import { createScriptTools, canOverwriteGeneratedMarkdown } from "./script-tools.js";
 import { DEFAULT_DIRECTOR_SCENE, directorSceneSchema, terrainRegionSchema, DirectorStore, handleDirectorRequest } from "./director.js";
 import { DirectorRenderer } from "./director-render.js";
 import { renderWorkbenchVideo, videoRequestSchema, readVideoArtifact } from "./video-render.js";
 import { DirectorStudioStore, handleDirectorStudioRequest } from "./director-studio.js";
 import { animationRequestSchema, animationToolHandler, animationHttpHandler, animationOperations } from "./animation.js";
-import { createVfxHttpHandler, VfxLibrary, saveVfxExport } from "./vfx.js";
+import { createVfxHttpHandler, VfxLibrary, saveVfxExport, toRobloxInsert } from "./vfx.js";
 import { MeshImportService } from "./mesh-import.js";
 import { runInputQa } from "./input-qa.js";
 import { addNativeContactReport, nativeContactOptionsSchema } from "./native-contact-qa.js";
@@ -66,13 +66,14 @@ import { createTelemetryRouter, TelemetryStore, summarizeTelemetry } from "./tel
 import { handleGenerateDataStore, handleGenerateMonetization, handleSimulateEconomy } from "./game-scaffolds.js";
 import { loadPreviewImage, readRobloxContent } from "./react-assets.js";
 import { DATA_DIR } from "./data-paths.js";
-import { PhotoboothLibrary, photoboothScene } from './photobooth.js';
+import { ForgeLibrary, forgeScene } from './forge.js';
+import { libraryImagePreview } from './library-image-preview.js';
 import { deleteAnimationLibrary } from './animation-store.js';
 import { readUiSettings, uploadUiImage, pollUiImage } from './ui-images.js';
 import { migrateLegacyData } from "./data-migration.js";
 import { saveGeneratedFiles } from "./generated-files.js";
 import { loadAnimation, saveAnimation, saveAnimationExport, listAnimationLibrary, saveAnimationLibrary } from "./animation-store.js";
-import { validateAnimation } from "./animation-project.js";
+import { validateAnimation, animationSceneInsert } from "./animation-project.js";
 import { UI_WORKBENCH_DIRECTORY } from "./ui-workbench.js";
 import { diffMapRules, MapWatcher, type MapFileState, type MapPlacementRule } from "./map-workflow.js";
 import {
@@ -2320,13 +2321,65 @@ function currentMirrorSnapshot(): Record<string, unknown> | null {
   return mirrorDump ? structuredClone(mirrorDump) as Record<string, unknown> : null;
 }
 
-const photoboothLibrary = new PhotoboothLibrary(path.join(DATA_DIR, 'photobooth-library.json'));
-let photoboothCapture: { id: string; place: string; scene: z.infer<typeof photoboothScene> } | null = null;
-bridge.setPhotoboothHandler(async (place, dump) => {
+const forgeLibrary = new ForgeLibrary(path.join(DATA_DIR, 'forge-library.json'), path.join(DATA_DIR, 'photobooth-library.json'));
+const photoUploads = new Map<string,Promise<unknown>>();
+// Studio reads the same stores as the workbench. It never evaluates generator files
+// or changes the active browser document just to insert a saved item.
+bridge.setLibraryHandler(async query => {
+  const tab = z.enum(['Stage','Avatar','Animator','VFX','HUD / React','Images']).parse(query.get('tab') || 'Stage');
+  const id = query.get('id'), action = z.enum(['list','read','copy','preview']).parse(query.get('action') || 'list');
+  const offset = z.coerce.number().int().min(0).max(10000).parse(query.get('offset') || 0);
+  const search = z.string().max(200).parse(query.get('search') || '').toLowerCase();
+  type Row = {id:string;name:string;assetId?:string;kind:string;note?:string;payload?:unknown};
+  let rows: Row[] = [];
+  if (tab === 'Stage') rows = (await libraryStore.discover()).filter(entry=>entry.kind==='saved').map(entry=>({id:entry.file,name:entry.name,kind:'build',payload:entry.ops,note:entry.origin === 'ai' ? 'AI Library' : 'My Library'}));
+  if (tab === 'Avatar') rows = (await avatarLibrary.list()).map(entry=>({id:entry.id,name:entry.name,kind:'avatar_insert',payload:{...entry.outfit,name:entry.name,anchored:true}}));
+  if (tab === 'Animator') rows = (await listAnimationLibrary()).map(entry=>({id:entry.id,name:entry.name,kind:'animation_scene',payload:entry.document,note:'Full scene · avatars, props, sequences, camera and VFX companions'}));
+  if (tab === 'VFX') rows = (await vfxLibrary.list()).map(entry=>({id:entry.id,name:entry.name,kind:'vfx_insert',payload:entry.effect}));
+  if (tab === 'Images') rows = [
+    ...(await directorStore.list()).map(entry=>({id:'director:'+entry.id,name:entry.name,kind:'reference',note:'Director image',payload:entry})),
+    ...(await forgeLibrary.list()).filter(entry=>entry.image).map(entry=>({id:'forge:'+entry.id,name:entry.name,kind:entry.upload?.assetId?'image':'reference',assetId:entry.upload?.assetId,payload:entry.image,note:'Forge image'+(entry.folder?' · '+entry.folder:'')})),
+    ...(await uiService.library.listImages()).map(entry=>({id:'hud:'+entry.id,name:entry.name,kind:entry.assetId?'image':'reference',assetId:entry.assetId,note:entry.assetId?'HUD image · ImageLabel in a new ScreenGui':'HUD image · upload explicitly in HUD first'})),
+  ];
+  if (tab === 'HUD / React') rows = (await uiService.library.list()).map(entry=>({id:entry.bucket+':'+entry.id,name:entry.name,kind:entry.type==='react'?'reference':'publish_ui',payload:entry,note:entry.type==='react'?'React workspace — use React export/sync':entry.bucket+' HUD Library'}));
+  if (action === 'list') {
+    rows = rows.filter(row=>`${row.name} ${row.assetId || ''}`.toLowerCase().includes(search));
+    return {ok:true,total:rows.length,offset,entries:rows.slice(offset,offset+24).map(({payload,...row})=>({...row,insertable:row.kind!=='reference'}))};
+  }
+  const row = rows.find(row=>row.id===id); if (!row) throw Error('Saved library item not found; refresh the library');
+  if(action==='preview') {
+    if(tab!=='Images') throw Error('No local image preview for this item');
+    let png:Buffer;
+    if(row.id.startsWith('director:')) png=await readFile(directorStore.imagePath(row.payload as Awaited<ReturnType<DirectorStore['list']>>[number]));
+    else if(row.id.startsWith('forge:')) png=Buffer.from(String(row.payload).slice(22),'base64');
+    else {
+      const image=await uiService.library.loadImage(row.id.slice(4),true);
+      if(image.mimeType!=='image/png' || !image.dataBase64) throw Error('Local preview requires a PNG image');
+      png=Buffer.from(image.dataBase64,'base64');
+    }
+    return {ok:true,preview:libraryImagePreview(png)};
+  }
+  if (action==='copy') {
+    const assetId = z.string().regex(/^[1-9]\d{0,16}$/).parse(row.assetId);
+    if (process.platform !== 'win32') throw Error('Use the selected asset-ID field and your system Copy shortcut on this platform');
+    await new Promise<void>((resolve,reject)=>execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',`Set-Clipboard -Value '${assetId}'`],{windowsHide:true,timeout:5000},error=>error?reject(error):resolve()));
+    return {ok:true,assetId};
+  }
+  if (row.kind==='animation_scene') row.payload = animationSceneInsert(row.payload);
+  if (row.kind==='vfx_insert') row.payload = toRobloxInsert(row.payload,'Workspace');
+  if (row.kind==='publish_ui') {
+    const entry = row.payload as {id:string;bucket:string};
+    const loaded = await uiService.library.load(entry.id,entry.bucket);
+    row.payload = savedUiInsert(loaded.document);
+  }
+  return {ok:true,entry:row};
+});
+let forgeCapture: { id: string; place: string; scene: z.infer<typeof forgeScene> } | null = null;
+bridge.setForgeHandler(async (place, dump) => {
   const activePlace = bridge.getActivePlace();
   if (activePlace && !place.toLowerCase().includes(activePlace.toLowerCase())) return false;
-  const scene = z.object({ models: photoboothScene.shape.models }).parse(dump);
-  photoboothCapture = { id: crypto.randomUUID(), place, scene };
+  const scene = z.object({ models: forgeScene.shape.models }).parse(dump);
+  forgeCapture = { id: crypto.randomUUID(), place, scene };
   return true;
 });
 
@@ -4104,16 +4157,32 @@ function startViewerServer(): Promise<void> {
       viewerJson(res, 503, { ok: false, error: "BuildKit is shutting down" });
       return;
     }
-    const url = req.url || "/";
+    // Legacy bookmarks and clients use the same store, never a second library.
+    const url = (req.url || "/").replace(/^\/photobooth(?=[/.?-]|$)/, '/forge');
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
-    if (eventPath === '/photobooth/upload') {
+    if (eventPath === '/forge/upload') {
       if (req.method === 'GET') {
         const { openCloudKeySet, creatorId, creatorType } = readUiSettings(bridge);
         viewerJson(res, 200, { openCloudKeySet, creatorId, creatorType }); return;
       }
       if (req.method !== 'POST' || !isJsonRequest(req)) { viewerJson(res, 405, { error: 'Expected GET or JSON POST' }); return; }
       const body = await readViewerJson(req, 28 * 1024 * 1024);
+      if (body.entryId !== undefined) {
+        const {entryId}=z.object({entryId:z.string().uuid()}).strict().parse(body);
+        let task=photoUploads.get(entryId);
+        if (!task) {
+          task=(async()=>{
+            const item=(await forgeLibrary.list()).find(item=>item.id===entryId);
+            if (!item?.image) throw Error('Saved image not found');
+            if (item.upload?.status==='ready') return item.upload;
+            const result=item.upload?.operationPath ? await pollUiImage(bridge,item.upload.operationPath) : await uploadUiImage(bridge,{id:item.id,name:item.name,dataBase64:item.image.slice(22),mimeType:'image/png'});
+            return forgeLibrary.updateUpload(entryId,result);
+          })();
+          photoUploads.set(entryId,task);task.finally(()=>photoUploads.delete(entryId)).catch(()=>{});
+        }
+        viewerJson(res,200,{result:await task});return;
+      }
       if (body.operationPath !== undefined) {
         const operation = z.object({ operationPath: z.string().regex(/^operations\/[A-Za-z0-9_-]+$/) }).strict().parse(body);
         viewerJson(res, 200, { result: await pollUiImage(bridge, operation.operationPath) }); return;
@@ -4121,14 +4190,21 @@ function startViewerServer(): Promise<void> {
       const image = z.object({ name: z.string().trim().min(1).max(80), dataBase64: z.string().min(1).max(28 * 1024 * 1024) }).strict().parse(body);
       viewerJson(res, 200, { result: await uploadUiImage(bridge, { ...image, id: randomUUID(), mimeType: 'image/png' }) }); return;
     }
-    if (eventPath === '/photobooth/library') {
-      if (req.method === 'GET') { viewerJson(res, 200, { entries: await photoboothLibrary.list() }); return; }
-      if (req.method === 'DELETE') { const removed = await photoboothLibrary.remove(requestUrl.searchParams.get('id') || ''); viewerJson(res, removed ? 200 : 404, {ok:removed}); return; }
-      if (req.method === 'POST' && isJsonRequest(req)) { viewerJson(res, 200, { entry: await photoboothLibrary.save(await readViewerJson(req, 32 * 1024 * 1024)) }); return; }
+    if (eventPath === '/forge/library') {
+      if (req.method === 'GET') { viewerJson(res, 200, { entries: await forgeLibrary.list() }); return; }
+      if (req.method === 'DELETE') { const removed = await forgeLibrary.remove(requestUrl.searchParams.get('id') || ''); viewerJson(res, removed ? 200 : 404, {ok:removed}); return; }
+      if (req.method === 'POST' && isJsonRequest(req)) { viewerJson(res, 200, { entry: await forgeLibrary.save(await readViewerJson(req, 32 * 1024 * 1024)) }); return; }
       viewerJson(res, 405, { error: 'Expected GET or JSON POST' }); return;
     }
-    if (eventPath === '/photobooth/selection' && req.method === 'GET') {
-      viewerJson(res, 200, { capture: photoboothCapture }); return;
+    if (eventPath === '/forge/scene' && req.method === 'POST') {
+      const input=z.object({terrainRegion:terrainRegionSchema.optional()}).strict().parse(await readViewerJson(req));
+      const captured:any=await bridge.sendCommand('forge_scene',{},120000);
+      if(input.terrainRegion) captured.models[0].terrain=await directorStudio.captureTerrain(input.terrainRegion);
+      const scene=forgeScene.parse(captured);
+      viewerJson(res,200,{scene});return;
+    }
+    if (eventPath === '/forge/selection' && req.method === 'GET') {
+      viewerJson(res, 200, { capture: forgeCapture }); return;
     }
     if (eventPath === "/runtime/status" && req.method === "GET") {
       if (!guardUiRequest(req, res)) return;
@@ -4191,7 +4267,9 @@ function startViewerServer(): Promise<void> {
     if (eventPath === "/animation/insert" && req.method === "POST") {
       if (!guardUiRequest(req, res)) return;
       if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
-      viewerJson(res, 200, await insertAnimation(await readViewerJson(req))); return;
+      const input=z.object({document:z.unknown()}).strict().parse(await readViewerJson(req));
+      const payload=animationSceneInsert(input.document);
+      viewerJson(res,200,await bridge.sendCommand('animation_scene_insert',payload,120000)); return;
     }
     if (eventPath === "/animation/action" && req.method === "POST") {
       if (!guardUiRequest(req, res)) return;
@@ -4338,6 +4416,32 @@ function startViewerServer(): Promise<void> {
       }
       return;
     }
+    if (eventPath === "/mirror/refresh" && req.method === "POST") {
+      if (!guardUiRequest(req, res)) return;
+      if (!isJsonRequest(req)) { viewerJson(res, 415, { ok: false, error: "expected application/json" }); return; }
+      try {
+        await readViewerJson(req, 8192);
+        const activePlace = bridge.getActivePlace();
+        const target = await bridge.resolveEditTarget();
+        const pinnedBridge = { sendCommand: (action: string, args: unknown, timeoutMs: number) =>
+          bridge.sendCommand(action, args, timeoutMs, "edit", target.sessionId) };
+        await refreshStudioMirror(pinnedBridge, async dump => {
+          if (activePlace !== bridge.getActivePlace()) throw new Error("active Studio place changed during refresh; retry");
+          if (shutdownStarted) throw new Error("server is shutting down");
+          await writeMirror(dump, true);
+        });
+        viewerJson(res, 200, { ok: true, dump: currentMirrorSnapshot() });
+      } catch (error) {
+        viewerJson(res, 503, { ok: false, error: `Studio refresh failed: ${error instanceof Error ? error.message : String(error)}` });
+      }
+      return;
+    }
+    if (eventPath === '/forge/import' && req.method === 'POST') {
+      if (!isJsonRequest(req)) {viewerJson(res,415,{error:'Expected JSON'});return;}
+      const input = z.object({kind:z.enum(['asset','mesh']),ids:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(20)}).strict().parse(await readViewerJson(req,4096));
+      const scene = forgeScene.parse(await bridge.sendCommand('forge_import',input,120000));
+      viewerJson(res,200,{ok:true,scene});return;
+    }
     if (eventPath === "/mirror/options" && req.method === "GET") {
       try {
         viewerJson(res, 200, await getMirrorOptions(bridge));
@@ -4438,6 +4542,19 @@ function startViewerServer(): Promise<void> {
         const args = inputQaSchema.parse(await readViewerJson(req, 4 * 1024 * 1024));
         viewerJson(res, 200, { report: runInputQa(args, args) });
       } catch (error) { viewerJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+    if (eventPath === '/ui/library-preview' && req.method === 'GET') {
+      if (!guardUiRequest(req,res)) return;
+      const query = new URL(req.url!, 'http://localhost').searchParams;
+      const id = query.get('id'), bucket = query.get('bucket') || 'my';
+      if (query.get('type') === 'react') {
+        const saved = await uiService.library.loadReact(id,bucket), bundle = await readReactBundle(saved.root);
+        viewerJson(res,200,{bundle,story:saved.story,controls:saved.controls});
+      } else {
+        const {document} = await uiService.library.load(id,bucket), bundle = hudReactBundle({revision:0,document});
+        viewerJson(res,200,{bundle,story:bundle.stories[0],controls:{}});
+      }
       return;
     }
     if (eventPath === "/ui/state" && req.method === "GET") {
@@ -5220,11 +5337,13 @@ function requestShutdown(code: number, reason: string): Promise<void> {
   return shutdownPromise;
 }
 
-function installLifecycle(transport: StdioServerTransport) {
+function installLifecycle(transport: StdioServerTransport, standalone = false) {
   stdioTransport = transport;
   const onStdinEnd = () => { void requestShutdown(0, "stdio EOF"); };
-  process.stdin.on("end", onStdinEnd);
-  process.stdin.on("close", onStdinEnd);
+  if (!standalone) {
+    process.stdin.on("end", onStdinEnd);
+    process.stdin.on("close", onStdinEnd);
+  }
   const onStdioError = (stream: string, error: Error) => {
     if (!shutdownStarted) console.error(`[buildkit] ${stream} error: ${error.message}`);
     void requestShutdown(1, `${stream} error`);
@@ -5243,7 +5362,7 @@ function installLifecycle(transport: StdioServerTransport) {
   };
 
   const parentPid = process.ppid;
-  if (parentPid > 0 && parentPid !== process.pid) {
+  if (!standalone && parentPid > 0 && parentPid !== process.pid) {
     parentPollTimer = setInterval(() => {
       try {
         process.kill(parentPid, 0);
@@ -5256,12 +5375,13 @@ function installLifecycle(transport: StdioServerTransport) {
     }, 5_000);
     parentPollTimer.unref();
   }
-  if (process.stdin.readableEnded) queueMicrotask(onStdinEnd);
+  if (!standalone && process.stdin.readableEnded) queueMicrotask(onStdinEnd);
 }
 
 async function main() {
+  const standalone = process.argv.includes("--standalone");
   const transport = new StdioServerTransport();
-  installLifecycle(transport);
+  installLifecycle(transport, standalone);
   try {
     const migratedData = await migrateLegacyData();
     if (migratedData.copied.length) console.error(`[buildkit] generated data copied into ${DATA_DIR}; original files preserved`);
@@ -5280,9 +5400,9 @@ async function main() {
     ensureRunning();
     await startViewerServer();
     ensureRunning();
-    await server.connect(transport);
+    if (!standalone) await server.connect(transport);
     ensureRunning();
-    console.error("[buildkit] MCP server ready (stdio)");
+    console.error(standalone ? "[buildkit] standalone viewer/bridge ready" : "[buildkit] MCP server ready (stdio)");
     if (!HAS_PIPELINE) {
       console.error(`[buildkit] rbx_gen_mesh disabled — no local-gen pipeline at ${PIPELINE_PY}`);
     }

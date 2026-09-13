@@ -53,7 +53,7 @@ universal template.
   atlas only when the task explicitly calls for it and independent regions are
   supported. Reusing the same icon in multiple locations is fine.
 - Choose the asset workflow from the request: existing art, image generation, or
-  a real Stage model captured through Photobooth. When Stage/Photobooth is requested,
+  a real Stage model captured through Forge. When Stage/Forge is requested,
   use that pipeline rather than substituting an AI-generated image. Whichever
   route is chosen, unfinished primitive placeholders are not finished icon art.
 - Inspect each asset on the intended background and at its actual UI size.

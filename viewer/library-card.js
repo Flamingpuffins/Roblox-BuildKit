@@ -28,3 +28,13 @@ export function libraryDeleteButton(name, url, refresh, body) {
   };
   return button;
 }
+
+export function replaceLibraryCards(root, cards) {
+  const old = new Map([...root.querySelectorAll('img,.bk-ui-preview')].map(image=>[image.previewKey || image.getAttribute('src'),image]));
+  for (const card of cards) for (const image of card.querySelectorAll('img,.bk-ui-preview')) {
+    const key = image.previewKey || image.getAttribute('src'), existing = key && old.get(key);
+    if (existing) { image.cancelPreview?.(); image.replaceWith(existing); old.delete(key); }
+  }
+  for (const image of old.values()) image.cancelPreview?.();
+  root.replaceChildren(...cards);
+}

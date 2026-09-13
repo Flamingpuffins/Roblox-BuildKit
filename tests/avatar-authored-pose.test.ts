@@ -2,6 +2,16 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 
+it('treats an empty Studio pose as neutral and converts authored degrees at the avatar boundary',()=>{
+  const source=readFileSync(new URL('../viewer/stage-avatar.js',import.meta.url),'utf8');
+  const body=source.slice(source.indexOf('export function stagePoseToRadians('),source.indexOf('export function stagePoseFromRadians(')).replace('export ','');
+  const context:any={THREE:{MathUtils:{degToRad:(v:number)=>v*Math.PI/180}},invertPose:(pose:any)=>pose};
+  runInNewContext(body,context);
+  expect(context.stagePoseToRadians({})).toBeUndefined();
+  expect(context.stagePoseToRadians(undefined)).toBeUndefined();
+  expect(context.stagePoseToRadians({Elbow:{rotation:[90,0,0]}}).poses.Elbow.rotation[0]).toBeCloseTo(Math.PI/2);
+});
+
 it("restores the original pose across edits and rejects ambiguous joints and repeated aliases atomically", () => {
   const source = readFileSync(new URL("../viewer/avatar.js", import.meta.url), "utf8");
   const body = source.slice(source.indexOf("function currentMotors("), source.indexOf("function listAuthoredJoints("));
