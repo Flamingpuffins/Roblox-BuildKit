@@ -7,8 +7,8 @@
 -- BuildKit's entry Script wires the shared context before loading modules.
 local Modules = script.Modules
 require(Modules.Ctx).plugin = plugin
--- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"77031e9a75da8de6b5cb5020d672f9ce451383d8","gitDirty":true,"builtAt":"2026-09-13T10:12:52.514Z","revision":"caa403997606c3ae336e52d9f0176036a88067aca6f2a5b93689876744e90968"}
-require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"77031e9a75da8de6b5cb5020d672f9ce451383d8\",\"gitDirty\":true,\"builtAt\":\"2026-09-13T10:12:52.514Z\",\"revision\":\"caa403997606c3ae336e52d9f0176036a88067aca6f2a5b93689876744e90968\"}")
+-- BUILDKIT_BUILD_INFO {"schemaVersion":1,"packageVersion":"0.1.0","gitCommit":"55a51052befd6debe52aa80ccab5acd7f5826cba","gitDirty":true,"builtAt":"2026-09-13T18:14:50.499Z","revision":"af790d71ebd568334002f1fd4cef11f686c4cade80074b805b931a4886983ae7"}
+require(Modules.Ctx).build = game:GetService("HttpService"):JSONDecode("{\"schemaVersion\":1,\"packageVersion\":\"0.1.0\",\"gitCommit\":\"55a51052befd6debe52aa80ccab5acd7f5826cba\",\"gitDirty\":true,\"builtAt\":\"2026-09-13T18:14:50.499Z\",\"revision\":\"af790d71ebd568334002f1fd4cef11f686c4cade80074b805b931a4886983ae7\"}")
 require(Modules.Ctx).sessionId = game:GetService("HttpService"):GenerateGUID(false)
 require(Modules.Core)
 require(Modules.Geometry)
@@ -698,7 +698,15 @@ local function copyTable(source)
 	return copy
 end
 
-local function partCounts(parts, root, entryByPart)
+local function partCounts(parts, root, entryByPart, cache)
+	local previous = cache and cache.counts
+	if previous and #previous.parts == #parts then
+		local same = true
+		for i, part in ipairs(parts) do
+			if part ~= previous.parts[i] or (entryByPart[part] ~= nil) ~= previous.admitted[part] then same = false; break end
+		end
+		if same then return previous.total, previous.dumped end
+	end
 	local totalByNode = {}
 	local dumpedByNode = {}
 	for _, part in ipairs(parts) do
@@ -714,11 +722,17 @@ local function partCounts(parts, root, entryByPart)
 			current = current.Parent
 		end
 	end
+	if cache then
+		local admitted = {}
+		for _, part in ipairs(parts) do admitted[part] = entryByPart[part] ~= nil end
+		cache.counts = { parts = parts, admitted = admitted, total = totalByNode, dumped = dumpedByNode }
+	end
 	return totalByNode, dumpedByNode
 end
 
-local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedByNode, isRoot)
-	local fullPath = fullPathOf(inst)
+local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedByNode, isRoot, cache)
+	local fullPath = cache and cache.paths[inst] or fullPathOf(inst)
+	if cache then cache.paths[inst] = fullPath end
 	local relativePath = relativePathOf(fullPath, rootPath)
 	local entry = entryByPart[inst]
 	if entry then
@@ -743,8 +757,8 @@ local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedBy
 	end
 
 	local children = {}
-	for _, child in ipairs(inst:GetChildren()) do
-		local childNode = treeNode(child, root, rootPath, entryByPart, totalByNode, dumpedByNode, false)
+	for _, child in ipairs(cache and cache:childrenOf(inst) or inst:GetChildren()) do
+		local childNode = treeNode(child, root, rootPath, entryByPart, totalByNode, dumpedByNode, false, cache)
 		if childNode then
 			table.insert(children, childNode)
 		end
@@ -771,9 +785,10 @@ local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedBy
 	return node
 end
 
-local function sceneDump(inst, cap, includePart, precise)
+local function sceneDump(inst, cap, includePart, precise, cache, timings)
+	local phase = os.clock()
 	local parts, omittedTerrain = {}, 0
-	for _, part in ipairs(partsOf(inst)) do
+	for _, part in ipairs(cache and cache.parts or partsOf(inst)) do
 		-- Terrain inherits BasePart but Size is not voxel geometry. Never serialize
 		-- that container as a solid box or let it consume the part budget.
 		if part:IsA("Terrain") then
@@ -782,6 +797,8 @@ local function sceneDump(inst, cap, includePart, precise)
 			table.insert(parts, part)
 		end
 	end
+	if timings then timings.collectMs = (os.clock() - phase) * 1000 end
+	phase = os.clock()
 	local out = {}
 	local entryByPart = {}
 	local rootPath = fullPathOf(inst)
@@ -791,6 +808,16 @@ local function sceneDump(inst, cap, includePart, precise)
 			break
 		end
 		local rx, ry, rz = p.CFrame:ToOrientation()
+		local cached = not precise and cache and cache.entries[p]
+		if cached then
+			if timings then timings.partCacheHits = (timings.partCacheHits or 0) + 1 end
+			local entry = copyTable(cached)
+			entry.pos = { p.Position.X, p.Position.Y, p.Position.Z }
+			entry.rot = { rx, ry, rz }
+			table.insert(out, entry)
+			entryByPart[p] = entry
+			continue
+		end
 		local path = fullPathOf(p)
 		local parentPath = fullPathOf(p.Parent)
 		local entry = {
@@ -853,8 +880,14 @@ local function sceneDump(inst, cap, includePart, precise)
 		end
 		table.insert(out, entry)
 		entryByPart[p] = entry
+		if cache then cache.entries[p] = entry end
 	end
-	local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)
+	if timings then timings.geometryMs = (os.clock() - phase) * 1000 end
+	phase = os.clock()
+	local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart, cache)
+	local tree = treeNode(inst, inst, rootPath, entryByPart, totalByNode, dumpedByNode, true, cache)
+	if timings then timings.hierarchyMs = (os.clock() - phase) * 1000 end
+	phase = os.clock()
 	local admitted = {}
 	for _, part in ipairs(parts) do
 		if entryByPart[part] then admitted[part] = true end
@@ -906,22 +939,28 @@ local function sceneDump(inst, cap, includePart, precise)
 		seenAvatars[model] = true
 		local partPaths = {}
 		local complete = true
-		for _, child in ipairs(model:GetDescendants()) do
+		for _, child in ipairs(cache and cache:descendantsOf(model) or model:GetDescendants()) do
 			if child:IsA("BasePart") then
 				partPaths[#partPaths + 1] = fullPathOf(child)
 				if not admitted[child] then complete = false end
 			end
 		end
 		local humanoid = model:FindFirstChildOfClass("Humanoid")
-		local outfit = decodeAttribute(model, "BuildKitAvatarOutfit")
-		if not outfit and humanoid then outfit = legacyOutfit(model, humanoid) end
+		local savedOutfit = cache and cache.outfits[model]
+		local outfit
+		if savedOutfit then outfit = savedOutfit.value
+		else
+			outfit = decodeAttribute(model, "BuildKitAvatarOutfit")
+			if not outfit and humanoid then outfit = legacyOutfit(model, humanoid) end
+			if cache then cache.outfits[model] = { value = outfit } end
+		end
 		local rootPart = model:FindFirstChild("HumanoidRootPart")
 		if not rootPart or not rootPart:IsA("BasePart") or not outfit then return end
 		local root = rootPart.CFrame
 		local scale = model:GetScale()
 		local pose = {}
 		local jointCount = 0
-		for _, joint in ipairs(model:GetDescendants()) do
+		for _, joint in ipairs(cache and cache:descendantsOf(model) or model:GetDescendants()) do
 			if joint:IsA("Motor6D") and joint.Part0 and joint.Part1 then
 				jointCount += 1
 				if jointCount > 64 or pose[joint.Name] then complete = false; break end
@@ -943,9 +982,10 @@ local function sceneDump(inst, cap, includePart, precise)
 		}
 	end
 	if isAvatarModel(inst) then addAvatar(inst) end
-	for _, child in ipairs(inst:GetDescendants()) do
+	for _, child in ipairs(cache and cache.models or inst:GetDescendants()) do
 		if isAvatarModel(child) then addAvatar(child) end
 	end
+	if timings then timings.avatarsMs = (os.clock() - phase) * 1000 end
 	return {
 		parts = out,
 		omittedTerrain = omittedTerrain,
@@ -953,7 +993,7 @@ local function sceneDump(inst, cap, includePart, precise)
 		dumped = #out,
 		truncated = #parts > limit,
 		coverage = #parts > limit and "truncated" or "complete",
-		tree = treeNode(inst, inst, rootPath, entryByPart, totalByNode, dumpedByNode, true),
+		tree = tree,
 		avatars = avatars,
 	}
 end
@@ -10639,6 +10679,219 @@ return { commit = commit, enter = enter, leave = leave }
 			</Item>
 			<Item class="ModuleScript" referent="RBX16">
 				<Properties>
+					<string name="Name">MirrorCache</string>
+					<ProtectedString name="Source"><![CDATA[--!nocheck
+-- Live-only cache. Explicit scene_dump calls deliberately bypass this module.
+local Cache = {}
+Cache.__index = Cache
+local RECONCILE_SECONDS = 30
+
+function Cache.new(root)
+	return setmetatable({ root = root, revision = 1, acknowledged = 0, lastReconcile = os.clock(),
+		connections = {}, watched = {}, parents = {}, entries = {}, outfits = {}, paths = {},
+		children = {}, descendants = {}, parts = {}, models = {}, lights = {}, structureDirty = true,
+		counts = nil, disposed = false }, Cache)
+end
+
+function Cache.invalidateAll(self)
+	self.revision += 1
+	self.entries, self.outfits, self.paths, self.children, self.descendants = {}, {}, {}, {}, {}
+	self.counts = nil
+	self.structureDirty = true
+end
+
+function Cache.changed(self, inst, property)
+	if self.disposed then return end
+	self.revision += 1
+	if property == "Name" or property == "Parent" then
+		self:invalidateAll()
+		return
+	end
+	-- Transforms are refreshed cheaply during capture; keep appearance and outfit caches.
+	if property == "CFrame" or property == "Position" or property == "Orientation" or property == "Transform" then return end
+	local current = inst
+	while current do
+		self.entries[current] = nil
+		self.outfits[current] = nil
+		if current == self.root then break end
+		current = current.Parent
+	end
+end
+
+local function disconnect(list)
+	for _, connection in ipairs(list) do connection:Disconnect() end
+end
+
+function Cache.watch(self, inst)
+	if self.watched[inst] then return end
+	local list = {}
+	self.watched[inst] = list
+	self.parents[inst] = inst.Parent
+	-- Name/parent changes affect paths even for otherwise nonvisual containers.
+	list[#list + 1] = inst:GetPropertyChangedSignal("Name"):Connect(function() self:changed(inst, "Name") end)
+	list[#list + 1] = inst.AncestryChanged:Connect(function()
+		if self.parents[inst] ~= inst.Parent then
+			self.parents[inst] = inst.Parent
+			self:changed(inst, "Parent")
+		end
+	end)
+	local visual = inst:IsA("BasePart") or inst:IsA("Model") or inst:IsA("Light") or inst:IsA("Attachment")
+		or inst:IsA("DataModelMesh") or inst:IsA("Decal") or inst:IsA("SurfaceAppearance")
+		or inst:IsA("Humanoid") or inst:IsA("HumanoidDescription") or inst:IsA("JointInstance")
+		or inst:IsA("Clothing") or inst:IsA("ShirtGraphic") or inst:IsA("BodyColors") or inst:IsA("ValueBase")
+		or inst:IsA("Sky") or inst:IsA("PostEffect") or inst:IsA("Atmosphere")
+		or inst:IsA("Lighting") or inst:IsA("MaterialService") or inst:IsA("MaterialVariant")
+	if visual then
+		-- ValueBase.Changed supplies a value, not a property name; that still invalidates safely.
+		list[#list + 1] = inst.Changed:Connect(function(property)
+			if property ~= "Name" and property ~= "Parent" then
+				if inst:IsA("MaterialService") or inst:IsA("MaterialVariant") then self:invalidateAll()
+				else self:changed(inst, property) end
+			end
+		end)
+	end
+	list[#list + 1] = inst.AttributeChanged:Connect(function(name)
+		if string.sub(name, 1, 8) == "BuildKit" then self:changed(inst, name) end
+	end)
+end
+
+function Cache.attach(self, lighting, materials, world, selection, history, trackSelection)
+	self.lighting, self.materials, self.world = lighting, materials, world
+	local function structural() self:invalidateAll() end
+	for _, source in ipairs({ self.root, lighting, materials }) do
+		self.connections[#self.connections + 1] = source.DescendantAdded:Connect(structural)
+		self.connections[#self.connections + 1] = source.DescendantRemoving:Connect(structural)
+	end
+	self.connections[#self.connections + 1] = world:GetPropertyChangedSignal("CurrentCamera"):Connect(structural)
+	if trackSelection then self.connections[#self.connections + 1] = selection.SelectionChanged:Connect(structural) end
+	self.connections[#self.connections + 1] = history.OnUndo:Connect(structural)
+	self.connections[#self.connections + 1] = history.OnRedo:Connect(structural)
+	-- Terrain can affect a workspace stream even if the selected subtree has no parts.
+	if world.Terrain then self.connections[#self.connections + 1] = world.Terrain.Changed:Connect(structural) end
+	self:refresh()
+end
+
+function Cache.refresh(self)
+	if not self.structureDirty then return end
+	self.structureDirty = false
+	self.children, self.descendants, self.paths = {}, {}, {}
+	self.parts, self.models, self.lights = {}, {}, {}
+	local keep = {}
+	local function add(inst, scene)
+		keep[inst] = true
+		self:watch(inst)
+		if scene then
+			if inst:IsA("BasePart") then self.parts[#self.parts + 1] = inst end
+			if inst:IsA("Model") then self.models[#self.models + 1] = inst end
+			if inst:IsA("Light") and inst ~= self.root then self.lights[#self.lights + 1] = inst end
+		end
+	end
+	add(self.root, true)
+	local descendants = self.root:GetDescendants()
+	self.descendants[self.root] = descendants
+	for _, inst in ipairs(descendants) do add(inst, true) end
+	for _, source in ipairs({ self.lighting, self.materials }) do
+		add(source, false)
+		for _, inst in ipairs(source:GetDescendants()) do add(inst, false) end
+	end
+	local ancestor = self.root.Parent
+	while ancestor do add(ancestor, false); ancestor = ancestor.Parent end
+	local camera = self.world.CurrentCamera
+	if camera ~= self.camera then
+		if self.cameraConnections then disconnect(self.cameraConnections) end
+		self.cameraConnections = {}
+		self.camera = camera
+		if camera then
+			local function structural() self:invalidateAll() end
+			self.cameraConnections = { camera.DescendantAdded:Connect(structural), camera.DescendantRemoving:Connect(structural) }
+		end
+	end
+	if camera then
+		add(camera, false)
+		for _, inst in ipairs(camera:GetDescendants()) do add(inst, false) end
+	end
+	for inst, list in pairs(self.watched) do
+		if not keep[inst] then
+			disconnect(list)
+			self.watched[inst], self.parents[inst], self.entries[inst], self.outfits[inst] = nil, nil, nil, nil
+		end
+	end
+end
+
+function Cache.descendantsOf(self, inst)
+	if not self.descendants[inst] then self.descendants[inst] = inst:GetDescendants() end
+	return self.descendants[inst]
+end
+
+function Cache.childrenOf(self, inst)
+	if not self.children[inst] then self.children[inst] = inst:GetChildren() end
+	return self.children[inst]
+end
+
+function Cache.shouldCapture(self, now, running)
+	if now - self.lastReconcile >= RECONCILE_SECONDS then
+		self.lastReconcile = now
+		self:invalidateAll()
+	end
+	return running or self.revision ~= self.acknowledged
+end
+
+function Cache.acknowledge(self, revision)
+	-- A capture/HTTP yield may have allowed newer changes; never acknowledge those.
+	self.acknowledged = revision
+end
+
+function Cache.dispose(self)
+	if self.disposed then return end
+	self.disposed = true
+	disconnect(self.connections)
+	if self.cameraConnections then disconnect(self.cameraConnections) end
+	for _, list in pairs(self.watched) do disconnect(list) end
+	self.connections, self.cameraConnections, self.watched, self.parents = {}, {}, {}, {}
+	self.entries, self.outfits, self.children, self.descendants, self.paths = {}, {}, {}, {}, {}
+	self.parts, self.models, self.lights, self.counts = {}, {}, {}, nil
+end
+
+-- Bounded diagnostics live in status, never in snapshots (which would defeat deduplication).
+function Cache.diagnostics()
+	local stats = { scans = 0, skipped = 0, unchanged = 0, sent = 0, failures = 0, samples = {} }
+	function stats.record(self, sample)
+		self.scans += 1
+		self.samples[#self.samples + 1] = sample
+		if #self.samples > 64 then table.remove(self.samples, 1) end
+	end
+	function stats.status(self)
+		local result = { scans = self.scans, skipped = self.skipped, unchanged = self.unchanged,
+			sent = self.sent, failures = self.failures, sampleCount = #self.samples, reconcileSeconds = RECONCILE_SECONDS,
+			last = self.samples[#self.samples], timingsMs = {} }
+		local values = {}
+		for _, sample in ipairs(self.samples) do
+			for key, value in pairs(sample) do
+				if string.sub(key, -2) == "Ms" then
+					values[key] = values[key] or {}
+					values[key][#values[key] + 1] = value
+				end
+			end
+		end
+		for key, list in pairs(values) do
+			table.sort(list)
+			local sum = 0
+			for _, value in ipairs(list) do sum += value end
+			result.timingsMs[key] = { mean = sum / #list, max = list[#list], p95 = list[math.ceil(#list * 0.95)] }
+		end
+		return result
+	end
+	return stats
+end
+
+--#region exports
+return { new = Cache.new, diagnostics = Cache.diagnostics }
+--#endregion
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX17">
+				<Properties>
 					<string name="Name">Poll</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
 --#region imports (generated — do not hand-edit)
@@ -10656,6 +10909,15 @@ local partsOf = require(script.Parent.Geometry).partsOf
 local r1 = require(script.Parent.Geometry).r1
 local TerrainStream = require(script.Parent.TerrainStream)
 --#endregion
+local MirrorCache = require(script.Parent.MirrorCache)
+local liveCache = nil
+local syncGeneration = 0
+local diagnostics = MirrorCache.diagnostics()
+local function clearLiveCache()
+	syncGeneration += 1
+	if liveCache then liveCache:dispose(); liveCache = nil end
+end
+plugin.Unloading:Connect(clearLiveCache)
 
 -- ---------- long-poll loop ---------------------------------------------------
 -- Optional shared-secret bridge auth: must match the server's BRIDGE_TOKEN (env) or
@@ -10677,14 +10939,20 @@ local function reqHeaders()
 	return h
 end
 
-local function post(path, body)
+local function post(path, body, timings)
 	local ok, res = pcall(function()
-		return HttpService:RequestAsync({
+		local started = os.clock()
+		local encoded = HttpService:JSONEncode(body)
+		if timings then timings.payloadEncodeMs = (os.clock() - started) * 1000; timings.payloadBytes = #encoded end
+		started = os.clock()
+		local response = HttpService:RequestAsync({
 			Url = BASE .. path,
 			Method = "POST",
 			Headers = reqHeaders(),
-			Body = HttpService:JSONEncode(body),
+			Body = encoded,
 		})
+		if timings then timings.httpMs = (os.clock() - started) * 1000 end
+		return response
 	end)
 	return ok and res and res.Success == true
 end
@@ -10782,10 +11050,10 @@ local function inRegion(pos, region)
 		and pos[3] >= region.min[3] and pos[3] <= region.max[3]
 end
 
-local function bboxOfRegion(inst, region)
+local function bboxOfRegion(inst, region, cache)
 	local min, max
 	local count = 0
-	for _, part in ipairs(partsOf(inst)) do
+	for _, part in ipairs(cache and cache.parts or partsOf(inst)) do
 		if part:IsA("Terrain") then continue end
 		local position = part.Position
 		if inRegion({ position.X, position.Y, position.Z }, region) then
@@ -10810,8 +11078,8 @@ local function bboxOfRegion(inst, region)
 	return (min + max) / 2, max - min, count
 end
 
-local function bboxDump(inst, scope)
-	local center, size, totalParts = bboxOfRegion(inst, scope.region)
+local function bboxDump(inst, scope, cache)
+	local center, size, totalParts = bboxOfRegion(inst, scope.region, cache)
 	if not center then return emptyDump(scope, "complete") end
 	local path = inst:GetFullName()
 	return {
@@ -10883,7 +11151,7 @@ local function captureTerrain(raw)
 	return { version = 1, resolution = 4, origin = lo, dimensions = dimensions, palette = palette, cells = cells }
 end
 
-local function captureEnvironment(inst, dump)
+local function captureEnvironment(inst, dump, cache)
 	local lighting = game:GetService("Lighting")
 	local function rgb(color) return { color.R * 255, color.G * 255, color.B * 255 } end
 	local function xyz(value) return { value.X, value.Y, value.Z } end
@@ -10923,7 +11191,7 @@ local function captureEnvironment(inst, dump)
 		end
 	end
 	local lightCount = 0
-	for _, light in ipairs(inst:GetDescendants()) do
+	for _, light in ipairs(cache and cache.lights or inst:GetDescendants()) do
 		if light:IsA("Light") and light.Enabled then
 			local parent = light.Parent
 			if parent:IsA("Attachment") or parent:IsA("BasePart") then
@@ -10952,7 +11220,7 @@ local function captureEnvironment(inst, dump)
 	return env
 end
 
-local function scopedSceneDump(args, allowMissing)
+local function scopedSceneDump(args, allowMissing, live, timings)
 	local scope = normalizeScope(args or {}, { target = "workspace", lod = "parts", maxParts = DEFAULT_SYNC_PARTS })
 	local inst
 	if args and (args.selection == true or args.target == "selection") then
@@ -10964,14 +11232,31 @@ local function scopedSceneDump(args, allowMissing)
 		inst = findInst(scope.target or "workspace") or (scope.region and workspace)
 	end
 	if not inst then
+		if live then clearLiveCache(); live.generation = syncGeneration end
 		if allowMissing then return emptyDump(scope) end
 		error("target not found: " .. tostring(scope.target))
 	end
-	if scope.lod == "bbox" then return bboxDump(inst, scope) end
+	local cache
+	if live then
+		local started = os.clock()
+		if not liveCache or liveCache.root ~= inst then
+			clearLiveCache()
+			liveCache = MirrorCache.new(inst)
+			liveCache:attach(game:GetService("Lighting"), game:GetService("MaterialService"), workspace,
+				game:GetService("Selection"), game:GetService("ChangeHistoryService"), scope.target == "selection")
+		else liveCache:refresh() end
+		cache = liveCache
+		live.cache, live.revision, live.generation = cache, cache.revision, syncGeneration
+		if timings then
+			timings.registryMs = (os.clock() - started) * 1000
+			timings.sceneInstances = #cache:descendantsOf(inst) + 1
+		end
+	end
+	if scope.lod == "bbox" then return bboxDump(inst, scope, cache) end
 	local dump = sceneDump(inst, scope.maxParts, scope.region and function(part)
 		local position = part.Position
 		return inRegion({ position.X, position.Y, position.Z }, scope.region)
-	end or nil, args ~= nil and args.precise == true)
+	end or nil, args ~= nil and args.precise == true, cache, timings)
 	if scope.region then
 		-- The hierarchy was built before the region filter; omit it rather than expose
 		-- a tree that contains nodes outside the requested scope.
@@ -10979,13 +11264,17 @@ local function scopedSceneDump(args, allowMissing)
 	end
 	dump.lod = scope.lod
 	dump.scope = scope
-	dump.environment = captureEnvironment(inst, dump)
+	local started = os.clock()
+	dump.environment = captureEnvironment(inst, dump, cache)
+	if timings then timings.environmentMs = (os.clock() - started) * 1000 end
+	started = os.clock()
 	if args and args.terrainRegion ~= nil then
 		dump.terrain = captureTerrain(args.terrainRegion); dump.omittedTerrain = 0
 	elseif (not args or args.terrain ~= false) and (inst == workspace or inst == workspace.Terrain) then
 		local ok, result = pcall(TerrainStream.info, scope.region)
 		if ok then dump.terrainStream = result; dump.omittedTerrain = 0 else dump.terrainError = tostring(result) end
 	end
+	if timings then timings.terrainMs = (os.clock() - started) * 1000 end
 	return dump
 end
 
@@ -11012,6 +11301,7 @@ local mirrorJson = nil
 
 local function liveSyncStatus()
 	local result = { enabled = liveSyncEnabled, intervalMs = liveSyncIntervalMs, lod = liveSyncScope.lod, maxParts = liveSyncScope.maxParts }
+	result.diagnostics = diagnostics:status()
 	if liveSyncScope.target then result.target = liveSyncScope.target else result.region = liveSyncScope.region end
 	return result
 end
@@ -11030,6 +11320,7 @@ local function configureLiveSync(args)
 	plugin:SetSetting("bk_liveSync", liveSyncEnabled)
 	plugin:SetSetting("bk_liveSyncIntervalMs", liveSyncIntervalMs)
 	-- Re-enable/reconfigure sends a fresh snapshot, including after a bridge restart.
+	clearLiveCache()
 	mirrorJson = nil
 	return liveSyncStatus()
 end
@@ -11063,22 +11354,51 @@ handlers.set_setting = function(args)
 end
 
 local function pushMirror()
-	local ok, dump = pcall(function() return scopedSceneDump(liveSyncScope, true) end)
-	if not ok then return false end
-	local okJson, json = pcall(function() return HttpService:JSONEncode(dump) end)
-	if not okJson then return false end
-	if json == mirrorJson then return true end
-	if post("/mirror", { place = PLACE(), dump = dump }) then
-		mirrorJson = json
+	local started = os.clock()
+	if liveCache and not liveCache:shouldCapture(started, game:GetService("RunService"):IsRunning()) and mirrorJson ~= nil then
+		diagnostics.skipped += 1
 		return true
 	end
-	return false
+	local sample, live = {}, { generation = syncGeneration }
+	local ok, dump = pcall(function() return scopedSceneDump(liveSyncScope, true, live, sample) end)
+	sample.captureMs = (os.clock() - started) * 1000
+	local function finish(success)
+		sample.totalMs = (os.clock() - started) * 1000
+		if not success then diagnostics.failures += 1 end
+		diagnostics:record(sample)
+		return success
+	end
+	if not ok then return finish(false) end
+	sample.totalParts, sample.dumpedParts = dump.totalParts, dump.dumped
+	local encodedAt = os.clock()
+	local okJson, json = pcall(function() return HttpService:JSONEncode(dump) end)
+	sample.jsonMs = (os.clock() - encodedAt) * 1000
+	if not okJson then return finish(false) end
+	sample.snapshotBytes = #json
+	local function acknowledge()
+		if live.generation == syncGeneration then
+			mirrorJson = json
+			if live.cache and live.cache == liveCache then live.cache:acknowledge(live.revision) end
+		end
+	end
+	if json == mirrorJson then
+		diagnostics.unchanged += 1
+		acknowledge()
+		return finish(true)
+	end
+	if post("/mirror", { place = PLACE(), dump = dump }, sample) then
+		diagnostics.sent += 1
+		acknowledge()
+		return finish(true)
+	end
+	return finish(false)
 end
 
 task.spawn(function()
 	local backoff = 1.0
 	while true do
 		if not Core.RUNNING or not liveSyncEnabled then
+			if liveCache then clearLiveCache(); mirrorJson = nil end
 			task.wait(0.5)
 		else
 			local ok = pushMirror()
@@ -11096,6 +11416,7 @@ end)
 
 task.spawn(function()
 	local backoff = 1.0
+	local connected = false
 	while true do
 	if not Core.RUNNING then
 			task.wait(0.5)
@@ -11109,6 +11430,13 @@ task.spawn(function()
 			})
 		end)
 		if ok and res and res.Success then
+			if not connected then
+				-- A restarted bridge may have lost the scene even when Studio is unchanged.
+				syncGeneration += 1
+				mirrorJson = nil
+				if liveCache then liveCache:invalidateAll() end
+			end
+			connected = true
 			backoff = 1.0 -- server answered; reset the failure backoff
 			if res.Body and #res.Body > 0 then
 				local okd, cmd = pcall(function()
@@ -11140,6 +11468,7 @@ task.spawn(function()
 			end
 		else
 			-- Report the first failure in each retry cycle, without exposing auth tokens.
+			connected = false
 			if backoff == 1.0 then
 				local message = ok and ("HTTP " .. tostring(res and res.StatusCode)) or tostring(res)
 				if BRIDGE_TOKEN ~= "" then message = table.concat(string.split(message, BRIDGE_TOKEN), "[redacted]") end
@@ -11158,7 +11487,7 @@ return { post = post, configureLiveSync = configureLiveSync }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX17">
+			<Item class="ModuleScript" referent="RBX18">
 				<Properties>
 					<string name="Name">TerrainStream</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11316,7 +11645,7 @@ return { info = Stream.info, handle = Stream.handle, dispose = Stream.dispose }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX18">
+			<Item class="ModuleScript" referent="RBX19">
 				<Properties>
 					<string name="Name">Forge</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11460,7 +11789,7 @@ return { capture = capture }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX19">
+			<Item class="ModuleScript" referent="RBX20">
 				<Properties>
 					<string name="Name">Toolbar</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11715,7 +12044,7 @@ return { toolbar = toolbar }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX20">
+			<Item class="ModuleScript" referent="RBX21">
 				<Properties>
 					<string name="Name">Library</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -11928,7 +12257,7 @@ return { mount = mount }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX21">
+			<Item class="ModuleScript" referent="RBX22">
 				<Properties>
 					<string name="Name">Telemetry</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12069,7 +12398,7 @@ return Telemetry
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX22">
+			<Item class="ModuleScript" referent="RBX23">
 				<Properties>
 					<string name="Name">Animation</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12224,7 +12553,7 @@ return Animation
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX23">
+			<Item class="ModuleScript" referent="RBX24">
 				<Properties>
 					<string name="Name">Vfx</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12439,7 +12768,7 @@ return true
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX24">
+			<Item class="ModuleScript" referent="RBX25">
 				<Properties>
 					<string name="Name">VfxRuntime</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12625,7 +12954,7 @@ return Runtime
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX25">
+			<Item class="ModuleScript" referent="RBX26">
 				<Properties>
 					<string name="Name">MeshImport</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck
@@ -12776,7 +13105,7 @@ return { build = MeshImport.build, prepare = MeshImport.prepare }
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX26">
+			<Item class="ModuleScript" referent="RBX27">
 				<Properties>
 					<string name="Name">AvatarPreview</string>
 					<ProtectedString name="Source"><![CDATA[--!nocheck

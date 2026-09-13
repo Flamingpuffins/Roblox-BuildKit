@@ -55,7 +55,7 @@ it('keeps toolbar controls usable if Library mounting fails and cleans up on rel
 
 it("preserves precise scene transforms and excludes Terrain before the part budget and region predicate", async () => {
   const source = readFileSync(new URL("../plugin/src/10-geometry.luau", import.meta.url), "utf8");
-  const helper = source.slice(source.indexOf("local function sceneDump("), source.indexOf("local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)"));
+  const helper = source.slice(source.indexOf("local function sceneDump("), source.indexOf("local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart, cache)"));
   const run = state.loadstring(`
     local part = {Name="Part",ClassName="Part",Position={X=0.0123,Y=0,Z=0},Size={X=0.0345,Y=1,Z=1},Color={R=1,G=1,B=1},Material={Name="Plastic"},Transparency=0,
       CFrame={ToOrientation=function() return 0.01234,0.02345,0.03456 end},GetAttribute=function() return nil end,IsA=function() return false end}

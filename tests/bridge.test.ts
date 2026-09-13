@@ -322,6 +322,31 @@ describe("endpoint guards", () => {
     expect(res.status).toBe(400);
   });
 
+  it("accepts large Mirror snapshots while retaining bounded Mirror and Forge requests", async () => {
+    const port = await freePort();
+    const b = await startBridge(port);
+    let mirrors = 0, forges = 0;
+    const warnings: Array<string | null> = [];
+    b.setMirrorWarningHandler(message => warnings.push(message));
+    b.setMirrorHandler(() => { mirrors++; return true; });
+    b.setForgeHandler(() => { forges++; return true; });
+    const headers = { "Content-Type": "application/json" };
+    const body = { place: "TestPlace", dump: { parts: [], metadata: "x".repeat(17 * 1024 * 1024) } };
+    expect((await req(port, "POST", "/mirror", body, headers)).status).toBe(200);
+    expect((await req(port, "POST", "/mirror?source=plugin", body, headers)).status).toBe(200);
+    expect((await req(port, "POST", "/forge", body, headers)).status).toBe(413);
+    expect(warnings).toEqual([]);
+    body.dump.metadata = "x".repeat(64 * 1024 * 1024);
+    expect((await req(port, "POST", "/mirror", body, headers)).status).toBe(413);
+    expect(mirrors).toBe(2);
+    expect(forges).toBe(0);
+    expect(b.getMirrorWarning()).toMatch(/64 MiB.*not updated/);
+    expect(warnings).toHaveLength(1);
+    expect((await req(port, "POST", "/mirror", { place: "TestPlace", dump: { parts: [] } }, headers)).status).toBe(200);
+    expect(b.getMirrorWarning()).toBeNull();
+    expect(warnings.at(-1)).toBeNull();
+  });
+
   it('routes Forge copies independently without replacing Mirror', async () => {
     const port = await freePort(), bridge = await startBridge(port);
     const photos: unknown[] = [], mirrors: unknown[] = [];

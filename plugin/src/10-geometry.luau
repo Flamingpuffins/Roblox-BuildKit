@@ -457,7 +457,15 @@ local function copyTable(source)
 	return copy
 end
 
-local function partCounts(parts, root, entryByPart)
+local function partCounts(parts, root, entryByPart, cache)
+	local previous = cache and cache.counts
+	if previous and #previous.parts == #parts then
+		local same = true
+		for i, part in ipairs(parts) do
+			if part ~= previous.parts[i] or (entryByPart[part] ~= nil) ~= previous.admitted[part] then same = false; break end
+		end
+		if same then return previous.total, previous.dumped end
+	end
 	local totalByNode = {}
 	local dumpedByNode = {}
 	for _, part in ipairs(parts) do
@@ -473,11 +481,17 @@ local function partCounts(parts, root, entryByPart)
 			current = current.Parent
 		end
 	end
+	if cache then
+		local admitted = {}
+		for _, part in ipairs(parts) do admitted[part] = entryByPart[part] ~= nil end
+		cache.counts = { parts = parts, admitted = admitted, total = totalByNode, dumped = dumpedByNode }
+	end
 	return totalByNode, dumpedByNode
 end
 
-local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedByNode, isRoot)
-	local fullPath = fullPathOf(inst)
+local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedByNode, isRoot, cache)
+	local fullPath = cache and cache.paths[inst] or fullPathOf(inst)
+	if cache then cache.paths[inst] = fullPath end
 	local relativePath = relativePathOf(fullPath, rootPath)
 	local entry = entryByPart[inst]
 	if entry then
@@ -502,8 +516,8 @@ local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedBy
 	end
 
 	local children = {}
-	for _, child in ipairs(inst:GetChildren()) do
-		local childNode = treeNode(child, root, rootPath, entryByPart, totalByNode, dumpedByNode, false)
+	for _, child in ipairs(cache and cache:childrenOf(inst) or inst:GetChildren()) do
+		local childNode = treeNode(child, root, rootPath, entryByPart, totalByNode, dumpedByNode, false, cache)
 		if childNode then
 			table.insert(children, childNode)
 		end
@@ -530,9 +544,10 @@ local function treeNode(inst, root, rootPath, entryByPart, totalByNode, dumpedBy
 	return node
 end
 
-local function sceneDump(inst, cap, includePart, precise)
+local function sceneDump(inst, cap, includePart, precise, cache, timings)
+	local phase = os.clock()
 	local parts, omittedTerrain = {}, 0
-	for _, part in ipairs(partsOf(inst)) do
+	for _, part in ipairs(cache and cache.parts or partsOf(inst)) do
 		-- Terrain inherits BasePart but Size is not voxel geometry. Never serialize
 		-- that container as a solid box or let it consume the part budget.
 		if part:IsA("Terrain") then
@@ -541,6 +556,8 @@ local function sceneDump(inst, cap, includePart, precise)
 			table.insert(parts, part)
 		end
 	end
+	if timings then timings.collectMs = (os.clock() - phase) * 1000 end
+	phase = os.clock()
 	local out = {}
 	local entryByPart = {}
 	local rootPath = fullPathOf(inst)
@@ -550,6 +567,16 @@ local function sceneDump(inst, cap, includePart, precise)
 			break
 		end
 		local rx, ry, rz = p.CFrame:ToOrientation()
+		local cached = not precise and cache and cache.entries[p]
+		if cached then
+			if timings then timings.partCacheHits = (timings.partCacheHits or 0) + 1 end
+			local entry = copyTable(cached)
+			entry.pos = { p.Position.X, p.Position.Y, p.Position.Z }
+			entry.rot = { rx, ry, rz }
+			table.insert(out, entry)
+			entryByPart[p] = entry
+			continue
+		end
 		local path = fullPathOf(p)
 		local parentPath = fullPathOf(p.Parent)
 		local entry = {
@@ -612,8 +639,14 @@ local function sceneDump(inst, cap, includePart, precise)
 		end
 		table.insert(out, entry)
 		entryByPart[p] = entry
+		if cache then cache.entries[p] = entry end
 	end
-	local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)
+	if timings then timings.geometryMs = (os.clock() - phase) * 1000 end
+	phase = os.clock()
+	local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart, cache)
+	local tree = treeNode(inst, inst, rootPath, entryByPart, totalByNode, dumpedByNode, true, cache)
+	if timings then timings.hierarchyMs = (os.clock() - phase) * 1000 end
+	phase = os.clock()
 	local admitted = {}
 	for _, part in ipairs(parts) do
 		if entryByPart[part] then admitted[part] = true end
@@ -665,22 +698,28 @@ local function sceneDump(inst, cap, includePart, precise)
 		seenAvatars[model] = true
 		local partPaths = {}
 		local complete = true
-		for _, child in ipairs(model:GetDescendants()) do
+		for _, child in ipairs(cache and cache:descendantsOf(model) or model:GetDescendants()) do
 			if child:IsA("BasePart") then
 				partPaths[#partPaths + 1] = fullPathOf(child)
 				if not admitted[child] then complete = false end
 			end
 		end
 		local humanoid = model:FindFirstChildOfClass("Humanoid")
-		local outfit = decodeAttribute(model, "BuildKitAvatarOutfit")
-		if not outfit and humanoid then outfit = legacyOutfit(model, humanoid) end
+		local savedOutfit = cache and cache.outfits[model]
+		local outfit
+		if savedOutfit then outfit = savedOutfit.value
+		else
+			outfit = decodeAttribute(model, "BuildKitAvatarOutfit")
+			if not outfit and humanoid then outfit = legacyOutfit(model, humanoid) end
+			if cache then cache.outfits[model] = { value = outfit } end
+		end
 		local rootPart = model:FindFirstChild("HumanoidRootPart")
 		if not rootPart or not rootPart:IsA("BasePart") or not outfit then return end
 		local root = rootPart.CFrame
 		local scale = model:GetScale()
 		local pose = {}
 		local jointCount = 0
-		for _, joint in ipairs(model:GetDescendants()) do
+		for _, joint in ipairs(cache and cache:descendantsOf(model) or model:GetDescendants()) do
 			if joint:IsA("Motor6D") and joint.Part0 and joint.Part1 then
 				jointCount += 1
 				if jointCount > 64 or pose[joint.Name] then complete = false; break end
@@ -702,9 +741,10 @@ local function sceneDump(inst, cap, includePart, precise)
 		}
 	end
 	if isAvatarModel(inst) then addAvatar(inst) end
-	for _, child in ipairs(inst:GetDescendants()) do
+	for _, child in ipairs(cache and cache.models or inst:GetDescendants()) do
 		if isAvatarModel(child) then addAvatar(child) end
 	end
+	if timings then timings.avatarsMs = (os.clock() - phase) * 1000 end
 	return {
 		parts = out,
 		omittedTerrain = omittedTerrain,
@@ -712,7 +752,7 @@ local function sceneDump(inst, cap, includePart, precise)
 		dumped = #out,
 		truncated = #parts > limit,
 		coverage = #parts > limit and "truncated" or "complete",
-		tree = treeNode(inst, inst, rootPath, entryByPart, totalByNode, dumpedByNode, true),
+		tree = tree,
 		avatars = avatars,
 	}
 end

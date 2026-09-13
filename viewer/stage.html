@@ -98,6 +98,7 @@
   }
 
   #hud { display:flex; align-items:center; gap:var(--s1); color:var(--ink-3); }
+  #mirror-limit-warning { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); z-index:30; width:max-content; max-width:min(680px,calc(100vw - 32px)); box-sizing:border-box; padding:12px 16px; border:1px solid var(--warn); border-radius:6px; background:var(--chrome); color:var(--warn); font-size:12px; line-height:1.5; white-space:pre-line; pointer-events:none; }
   .sync-time { color:var(--ink-4); font-size:10px; white-space:nowrap; }
   .mode-switch { display:inline-flex; align-items:center; gap:var(--s1); padding:4px 10px; border:1px solid var(--select-edge); border-radius:var(--r-sm); background:var(--select-dim); color:var(--select); font-weight:600; text-decoration:none; white-space:nowrap; }
   .mode-switch:hover { background:var(--select); color:hsl(228 40% 8%); }
@@ -371,6 +372,7 @@
   <button id="commit" title="Commit staged ops to Roblox">Port to Roblox</button>
   <span id="status" class="status">WASD/Q/E - click a part to select</span>
 </header>
+<div id="mirror-limit-warning" role="status" aria-live="polite" hidden></div>
 <div id="dock-slots" class="dock-slots" aria-hidden="true">
   <div id="dock-left" class="dock-slot" data-slot="left" data-label="Dock left"></div>
   <div id="dock-right" class="dock-slot" data-slot="right" data-label="Dock right"></div>
@@ -464,6 +466,7 @@
 </script>
 <script type="module">
 import * as THREE from "three";
+import { mirrorPartLimitWarning } from "./mirror-warnings.js";
 import { ADDITION, INTERSECTION, SUBTRACTION, Brush, Evaluator } from "three-bvh-csg";
 import { addMirrorParts, addPart, addPlaceholder, geometryFor, hashString, initScene, meshForPart, selectionTargetForHit, sameMirrorValue, updateMirrorTransforms } from "./shared.js";
 import { formatLibraryCard } from './library-card.js';
@@ -1337,6 +1340,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function updateMirrorHud(dump, warnings = []) {
+  renderMirrorLimitWarning(dump);
   const count = `${dump.dumped ?? dump.parts?.length ?? 0}/${dump.totalParts ?? dump.parts?.length ?? 0} parts`;
   hudtext.textContent = count;
   hudtext.title = `${count} · ${mirrorCoverageText(dump)} · lighting/sky preview${warnings.length ? ' · ' + warnings.join('; ') : ''}`;
@@ -4786,7 +4790,32 @@ if (mirrorMode && captureMode) window.__buildkitSetMirrorSnapshot = (dump) => {
   renderMirrorDump(dump);
 };
 const es = mirrorMode && captureMode ? new EventTarget() : new EventSource(stageRequestUrl(mirrorMode ? "/live/events" : "/stage/events"));
+let mirrorTransportWarning = '';
+let mirrorWarningVersion = 0;
+function renderMirrorLimitWarning(dump = stageDump) {
+  const banner = document.getElementById('mirror-limit-warning');
+  const text = mirrorMode && !captureMode ? [mirrorTransportWarning, mirrorPartLimitWarning(dump)].filter(Boolean).join('\n') : '';
+  if (banner.textContent !== text) banner.textContent = text;
+  banner.hidden = !text;
+}
+es.addEventListener('mirror-warning', event => {
+  try {
+    const data = JSON.parse(event.data);
+    mirrorWarningVersion++;
+    mirrorTransportWarning = typeof data.message === 'string' ? data.message : '';
+    renderMirrorLimitWarning();
+  } catch { /* retain the last valid warning */ }
+});
 es.addEventListener("open", () => {
+  if (mirrorMode) {
+    const version = mirrorWarningVersion;
+    fetch(stageRequestUrl('/mirror/warning'), {cache:'no-store'}).then(response => response.ok ? response.json() : null).then(data => {
+      if (data && version === mirrorWarningVersion) {
+        mirrorTransportWarning = typeof data.message === 'string' ? data.message : '';
+        renderMirrorLimitWarning();
+      }
+    }).catch(() => {});
+  }
   dot.className = "dot live";
   if (mirrorMode) { if (stageDump) updateMirrorHud(stageDump, view.environmentWarnings); else hudtext.textContent = "Studio mirror"; }
   else if (opCount === 0) hudtext.textContent = "connected - 0 ops staged";

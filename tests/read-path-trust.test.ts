@@ -29,7 +29,7 @@ describe("read-path coverage contracts", () => {
     expect(end).toBeGreaterThan(start);
     const scoped = poll.slice(start, end);
     expect(scoped).toContain("local scope = normalizeScope(args or {},");
-    expect(scoped).toMatch(/local dump = sceneDump\([\s\S]*?end or nil, args ~= nil and args\.precise == true\)/);
+    expect(scoped).toMatch(/local dump = sceneDump\([\s\S]*?end or nil, args ~= nil and args\.precise == true, cache, timings\)/);
     expect(handlers).toMatch(/function handlers\.scene_dump\(args\)[\s\S]*?return sceneDump\(inst, 800, nil, args\.precise == true\)/);
   });
 

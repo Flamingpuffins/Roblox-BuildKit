@@ -72,6 +72,8 @@ export class Bridge {
   private lifecycle = 0;
   private stopping = false;
   private mirrorHandler?: MirrorHandler;
+  private mirrorWarning: string | null = null;
+  private mirrorWarningHandler?: (message: string | null) => void;
   private forgeHandler?: MirrorHandler;
   private libraryHandler?: (query: URLSearchParams) => Promise<unknown>;
   private telemetryHandler?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>;
@@ -358,6 +360,14 @@ export class Bridge {
   // authenticated localhost boundary as commands. The owner handles the browser fan-out.
   setMirrorHandler(handler: MirrorHandler | undefined) {
     this.mirrorHandler = handler;
+  }
+
+  getMirrorWarning() { return this.mirrorWarning; }
+  setMirrorWarningHandler(handler: (message: string | null) => void) { this.mirrorWarningHandler = handler; }
+  private updateMirrorWarning(message: string | null) {
+    if (message === this.mirrorWarning) return;
+    this.mirrorWarning = message;
+    this.mirrorWarningHandler?.(message);
   }
 
   setForgeHandler(handler: MirrorHandler) { this.forgeHandler = handler; }
@@ -653,11 +663,17 @@ export class Bridge {
       if (!this.requireToken(req, res)) return;
       if (!this.requireJson(req, res)) return;
       const snapshotHandler = url === '/forge' || url === '/photobooth' ? this.forgeHandler : this.mirrorHandler;
+      // Mirror supports 20,000 parts plus hierarchy/asset metadata. Valid snapshots
+      // can exceed 16 MiB; rejecting them makes the plugin repeatedly recapture them.
+      const limitMiB = url === '/mirror' || url.startsWith('/mirror?') ? 64 : 16;
       let body = "", bytes = 0;
       req.on("data", (chunk) => {
         bytes += Buffer.byteLength(chunk);
-        if (bytes <= 16 * 1024 * 1024) body += chunk;
-        else if (!res.writableEnded) { res.writeHead(413); res.end('Snapshot exceeds 16 MiB'); }
+        if (bytes <= limitMiB * 1024 * 1024) body += chunk;
+        else if (!res.writableEnded) {
+          body = ""; res.writeHead(413); res.end(`Snapshot exceeds ${limitMiB} MiB`);
+          if (limitMiB === 64) this.updateMirrorWarning(`Mirror upload exceeded the ${limitMiB} MiB limit. The displayed scene has not updated. Lower Maximum parts in Options or narrow the sync scope.`);
+        }
       });
       req.on("end", () => {
         if (res.writableEnded) return;
@@ -689,6 +705,7 @@ export class Bridge {
             }
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ ok: true }));
+            if (limitMiB === 64) this.updateMirrorWarning(null);
           })
           .catch((e) => {
             res.writeHead(500, { "Content-Type": "application/json" });

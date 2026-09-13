@@ -11,7 +11,7 @@ const initial = fxParts.slice(fxParts.indexOf("local FxParts = {}"), fxParts.ind
 const preset = source("70-prop-presets.luau");
 const scaleP = preset.slice(preset.indexOf("local function scaleP("), preset.indexOf("-- Opt-in CSG for props:"));
 const geometry = source("10-geometry.luau");
-const serializer = geometry.slice(geometry.indexOf("local function sceneDump("), geometry.indexOf("local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)")) + "return out end";
+const serializer = geometry.slice(geometry.indexOf("local function sceneDump("), geometry.indexOf("local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart, cache)")) + "return out end";
 const assetsSerializer = geometry.slice(geometry.indexOf("local function assetsOf("), geometry.indexOf("-- Compact recursive scene readback:"));
 function fromLuau(value: any): any {
   if (Array.isArray(value)) return value.map(fromLuau);

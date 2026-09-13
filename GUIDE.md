@@ -427,6 +427,23 @@ take effect on the next normal Mirror sync. If an options request reports a stal
 restart Studio. When autosync is paused, changing the limit refreshes only the current snapshot.
 Use the toolbar's **Force sync** button to request an immediate refresh.
 
+Live sync checks for relevant edits at that interval and skips clean captures. It caches
+instance lists, part appearance/assets, hierarchy counts/paths and avatar outfits;
+transforms and avatar poses are sampled during captures. Structural edits rebuild the
+registry to preserve traversal order and part-cap coverage. Edit notifications coalesce
+until the next tick. A full reconciliation is due every 30 seconds (on the next tick)
+to catch changes without usable notifications; play mode samples every tick for physics
+motion. Explicit scene captures bypass these caches. Scope changes, reconnects and
+reenabling sync force a fresh snapshot. Pausing releases cache listeners.
+
+For profiling, `GET /mirror/options` and the plugin's read-only `live_sync` status include
+`diagnostics`: scan/skip/send/failure counters, the latest sample, and mean/max/p95
+timings across the last 64 captures. Samples report registry, collection, geometry,
+hierarchy, avatar, environment, terrain, JSON, payload-encoding and HTTP milliseconds,
+part/instance counts, cache hits and payload bytes when those stages run. HTTP and total
+times include request waiting; they are not Studio frame-time measurements. Diagnostics
+are excluded from scene snapshots so reading timings cannot cause another sync.
+
 **Options → Terrain rendering → Chunk loading** selects nearby loading with distant
 mesh release. Turning it off progressively loads the scan region; automatic bounds may
 expand toward Studio's cell-count estimate. Explicit min/max bounds constrain the region.

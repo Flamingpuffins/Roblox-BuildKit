@@ -2400,6 +2400,7 @@ bridge.setMirrorHandler(async (place, dump) => {
   await writeMirror(dump, true);
   return true;
 });
+bridge.setMirrorWarningHandler(message => liveBroadcast("mirror-warning", { message }));
 
 const mirrorScopeFields = {
   target: z.string().optional().describe("Instance full path preferred; an unambiguous name is also accepted. Omit = whole workspace."),
@@ -4457,6 +4458,10 @@ function startViewerServer(): Promise<void> {
       const input = z.object({kind:z.enum(['asset','mesh']),ids:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(20)}).strict().parse(await readViewerJson(req,4096));
       const scene = forgeScene.parse(await bridge.sendCommand('forge_import',input,120000));
       viewerJson(res,200,{ok:true,scene});return;
+    }
+    if (eventPath === "/mirror/warning" && req.method === "GET") {
+      viewerJson(res, 200, { message: bridge.getMirrorWarning() });
+      return;
     }
     if (eventPath === "/mirror/options" && req.method === "GET") {
       try {

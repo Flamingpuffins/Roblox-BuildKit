@@ -15,6 +15,7 @@ window.__mirrorOptionsTest = {
   change() { mirrorMaxPartsInput.dispatchEvent(new Event("change", { bubbles: true })); },
   state() { return { value: mirrorMaxPartsInput.value, output: mirrorMaxPartsValue.textContent, disabled: mirrorMaxPartsInput.disabled, status: document.getElementById("status").textContent, options: mirrorOptionsState.textContent }; },
   sync(dump) { const before = group; es.dispatchEvent(new MessageEvent("mirror-sync", { data: JSON.stringify(dump) })); return { replaced: group !== before, parts: stageDump.parts.length, hud: hudtext.textContent }; },
+  warning(message) { es.dispatchEvent(new MessageEvent('mirror-warning', {data:JSON.stringify({message})})); },
 };
 `;
 
@@ -47,6 +48,7 @@ describe("Mirror options (real browser, mocked private transport)", () => {
         return;
       }
       if (url.hostname !== "stage.test") return request.abort();
+      if (url.pathname === "/mirror-warnings.js") return request.respond({status:200,contentType:"text/javascript",body:readFileSync(new URL("mirror-warnings.js",viewer),"utf8")});
       if (url.pathname === "/library-card.js") return request.respond({ status: 200, contentType: "text/javascript", body: readFileSync(new URL("library-card.js", viewer), "utf8") });
       if (url.pathname === "/stage.html") return request.respond({ status: 200, contentType: "text/html", body: source.replace("</script>\n</body>", `${hooks}</script>\n</body>`).replace("</script>\r\n</body>", `${hooks}</script>\r\n</body>`) });
       if (["viewport.js", "video-options.js", "terrain.js", "terrain-data.js", "terrain-stream.js", "terrain-stream-data.js", "material-assets.js", "material-textures.js", "roblox-environment.js", "avatar-model.js", "avatar-joint-edit.js", "transform-gizmo.js", "stage-avatar.js", "shared.js", "library-preview.js", "stage-delete.js", "stage-bulk-detach.js", "stage-lock.js", "stage-commit.js", "seam-qa.js", "panel-layout.js", "workbench-nav.js", "color-wheel.js", "npc-behavior.js", "mesh-import.js", "script-tools.js"].some(name => url.pathname === `/${name}`)) {
@@ -144,6 +146,19 @@ describe("Mirror options (real browser, mocked private transport)", () => {
       const sync = await page.evaluate(dump => (window as any).__mirrorOptionsTest.sync(dump), nextScene);
       expect(sync).toMatchObject({ replaced: true, parts: 2 });
       expect(sync.hud).toContain("2/2 parts");
+      await page.evaluate(dump => (window as any).__mirrorOptionsTest.sync(dump), {...nextScene, truncated:true, coverage:'truncated', totalParts:21311, scope:{maxParts:20000}});
+      expect(await page.$eval('#mirror-limit-warning', element => element.textContent)).toContain('21,309 omitted');
+      await page.evaluate(() => (window as any).__mirrorOptionsTest.warning('Mirror upload exceeded the 64 MiB limit.'));
+      expect(await page.$eval('#mirror-limit-warning', element => element.textContent)).toContain('64 MiB');
+      await page.setViewport({width:360,height:800});
+      const warningBounds = await page.$eval('#mirror-limit-warning', element => { const r=element.getBoundingClientRect();return {left:r.left,right:r.right}; });
+      expect(warningBounds.left).toBeGreaterThanOrEqual(0);
+      expect(warningBounds.right).toBeLessThanOrEqual(360);
+      await page.screenshot({path:join(tmpdir(),'buildkit-mirror-warning.png')});
+      await page.evaluate(dump => (window as any).__mirrorOptionsTest.sync(dump), nextScene);
+      expect(await page.$eval('#mirror-limit-warning', element => (element as HTMLElement).hidden)).toBe(false);
+      await page.evaluate(() => (window as any).__mirrorOptionsTest.warning(null));
+      expect(await page.$eval('#mirror-limit-warning', element => (element as HTMLElement).hidden)).toBe(true);
       expect(errors).toEqual([]);
     } finally { await page.close(); }
   }, 30_000);

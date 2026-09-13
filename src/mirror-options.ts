@@ -8,6 +8,7 @@ export type MirrorOptions = {
   enabled: boolean;
   intervalMs: number;
   scope: SyncScope;
+  diagnostics?: Record<string, unknown>;
 };
 
 type MirrorBridge = { sendCommand(action: string, args: unknown, timeoutMs: number): Promise<any> };
@@ -53,7 +54,8 @@ export function mirrorOptions(status: any): MirrorOptions {
     throw new Error("connected Studio plugin is stale; restart Studio with the updated BuildKit plugin and retry");
   }
   const scope = normalizeSyncScope({ target: status.target, region: status.region, lod: status.lod, maxParts: status.maxParts });
-  return { ok: true, maxParts: status.maxParts, minParts: 1, maxPartsLimit: MAX_SYNC_PARTS, enabled: status.enabled, intervalMs: status.intervalMs, scope };
+  return { ok: true, maxParts: status.maxParts, minParts: 1, maxPartsLimit: MAX_SYNC_PARTS, enabled: status.enabled, intervalMs: status.intervalMs, scope,
+    ...(status.diagnostics && typeof status.diagnostics === "object" ? { diagnostics: status.diagnostics } : {}) };
 }
 
 export async function getMirrorOptions(bridge: MirrorBridge) {

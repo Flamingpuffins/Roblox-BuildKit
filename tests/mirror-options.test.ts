@@ -3,10 +3,10 @@ import { configureMirrorMaxParts, configureMirrorSync, getMirrorOptions, parseMi
 
 describe("Mirror options backend behavior with a fake plugin", () => {
   it("queries read-only without changing state", async () => {
-    const state = { enabled: false, intervalMs: 2200, target: "Workspace.Model", lod: "parts", maxParts: 800 };
+    const state = { enabled: false, intervalMs: 2200, target: "Workspace.Model", lod: "parts", maxParts: 800, diagnostics: { skipped: 12, scans: 2 } };
     const bridge = { sendCommand: vi.fn(async (_action: string, args: any) => ({ ...state, ...(args.readOnly ? {} : args) })) };
     const before = { ...state };
-    await expect(getMirrorOptions(bridge)).resolves.toMatchObject({ ok: true, maxParts: 800, maxPartsLimit: 20_000, enabled: false, scope: { target: "Workspace.Model" } });
+    await expect(getMirrorOptions(bridge)).resolves.toMatchObject({ ok: true, maxParts: 800, maxPartsLimit: 20_000, enabled: false, scope: { target: "Workspace.Model" }, diagnostics: state.diagnostics });
     expect(bridge.sendCommand).toHaveBeenCalledWith("live_sync", { readOnly: true }, 30_000);
     expect(state).toEqual(before);
   });

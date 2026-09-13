@@ -14,6 +14,15 @@ local partsOf = require(script.Parent.Geometry).partsOf
 local r1 = require(script.Parent.Geometry).r1
 local TerrainStream = require(script.Parent.TerrainStream)
 --#endregion
+local MirrorCache = require(script.Parent.MirrorCache)
+local liveCache = nil
+local syncGeneration = 0
+local diagnostics = MirrorCache.diagnostics()
+local function clearLiveCache()
+	syncGeneration += 1
+	if liveCache then liveCache:dispose(); liveCache = nil end
+end
+plugin.Unloading:Connect(clearLiveCache)
 
 -- ---------- long-poll loop ---------------------------------------------------
 -- Optional shared-secret bridge auth: must match the server's BRIDGE_TOKEN (env) or
@@ -35,14 +44,20 @@ local function reqHeaders()
 	return h
 end
 
-local function post(path, body)
+local function post(path, body, timings)
 	local ok, res = pcall(function()
-		return HttpService:RequestAsync({
+		local started = os.clock()
+		local encoded = HttpService:JSONEncode(body)
+		if timings then timings.payloadEncodeMs = (os.clock() - started) * 1000; timings.payloadBytes = #encoded end
+		started = os.clock()
+		local response = HttpService:RequestAsync({
 			Url = BASE .. path,
 			Method = "POST",
 			Headers = reqHeaders(),
-			Body = HttpService:JSONEncode(body),
+			Body = encoded,
 		})
+		if timings then timings.httpMs = (os.clock() - started) * 1000 end
+		return response
 	end)
 	return ok and res and res.Success == true
 end
@@ -140,10 +155,10 @@ local function inRegion(pos, region)
 		and pos[3] >= region.min[3] and pos[3] <= region.max[3]
 end
 
-local function bboxOfRegion(inst, region)
+local function bboxOfRegion(inst, region, cache)
 	local min, max
 	local count = 0
-	for _, part in ipairs(partsOf(inst)) do
+	for _, part in ipairs(cache and cache.parts or partsOf(inst)) do
 		if part:IsA("Terrain") then continue end
 		local position = part.Position
 		if inRegion({ position.X, position.Y, position.Z }, region) then
@@ -168,8 +183,8 @@ local function bboxOfRegion(inst, region)
 	return (min + max) / 2, max - min, count
 end
 
-local function bboxDump(inst, scope)
-	local center, size, totalParts = bboxOfRegion(inst, scope.region)
+local function bboxDump(inst, scope, cache)
+	local center, size, totalParts = bboxOfRegion(inst, scope.region, cache)
 	if not center then return emptyDump(scope, "complete") end
 	local path = inst:GetFullName()
 	return {
@@ -241,7 +256,7 @@ local function captureTerrain(raw)
 	return { version = 1, resolution = 4, origin = lo, dimensions = dimensions, palette = palette, cells = cells }
 end
 
-local function captureEnvironment(inst, dump)
+local function captureEnvironment(inst, dump, cache)
 	local lighting = game:GetService("Lighting")
 	local function rgb(color) return { color.R * 255, color.G * 255, color.B * 255 } end
 	local function xyz(value) return { value.X, value.Y, value.Z } end
@@ -281,7 +296,7 @@ local function captureEnvironment(inst, dump)
 		end
 	end
 	local lightCount = 0
-	for _, light in ipairs(inst:GetDescendants()) do
+	for _, light in ipairs(cache and cache.lights or inst:GetDescendants()) do
 		if light:IsA("Light") and light.Enabled then
 			local parent = light.Parent
 			if parent:IsA("Attachment") or parent:IsA("BasePart") then
@@ -310,7 +325,7 @@ local function captureEnvironment(inst, dump)
 	return env
 end
 
-local function scopedSceneDump(args, allowMissing)
+local function scopedSceneDump(args, allowMissing, live, timings)
 	local scope = normalizeScope(args or {}, { target = "workspace", lod = "parts", maxParts = DEFAULT_SYNC_PARTS })
 	local inst
 	if args and (args.selection == true or args.target == "selection") then
@@ -322,14 +337,31 @@ local function scopedSceneDump(args, allowMissing)
 		inst = findInst(scope.target or "workspace") or (scope.region and workspace)
 	end
 	if not inst then
+		if live then clearLiveCache(); live.generation = syncGeneration end
 		if allowMissing then return emptyDump(scope) end
 		error("target not found: " .. tostring(scope.target))
 	end
-	if scope.lod == "bbox" then return bboxDump(inst, scope) end
+	local cache
+	if live then
+		local started = os.clock()
+		if not liveCache or liveCache.root ~= inst then
+			clearLiveCache()
+			liveCache = MirrorCache.new(inst)
+			liveCache:attach(game:GetService("Lighting"), game:GetService("MaterialService"), workspace,
+				game:GetService("Selection"), game:GetService("ChangeHistoryService"), scope.target == "selection")
+		else liveCache:refresh() end
+		cache = liveCache
+		live.cache, live.revision, live.generation = cache, cache.revision, syncGeneration
+		if timings then
+			timings.registryMs = (os.clock() - started) * 1000
+			timings.sceneInstances = #cache:descendantsOf(inst) + 1
+		end
+	end
+	if scope.lod == "bbox" then return bboxDump(inst, scope, cache) end
 	local dump = sceneDump(inst, scope.maxParts, scope.region and function(part)
 		local position = part.Position
 		return inRegion({ position.X, position.Y, position.Z }, scope.region)
-	end or nil, args ~= nil and args.precise == true)
+	end or nil, args ~= nil and args.precise == true, cache, timings)
 	if scope.region then
 		-- The hierarchy was built before the region filter; omit it rather than expose
 		-- a tree that contains nodes outside the requested scope.
@@ -337,13 +369,17 @@ local function scopedSceneDump(args, allowMissing)
 	end
 	dump.lod = scope.lod
 	dump.scope = scope
-	dump.environment = captureEnvironment(inst, dump)
+	local started = os.clock()
+	dump.environment = captureEnvironment(inst, dump, cache)
+	if timings then timings.environmentMs = (os.clock() - started) * 1000 end
+	started = os.clock()
 	if args and args.terrainRegion ~= nil then
 		dump.terrain = captureTerrain(args.terrainRegion); dump.omittedTerrain = 0
 	elseif (not args or args.terrain ~= false) and (inst == workspace or inst == workspace.Terrain) then
 		local ok, result = pcall(TerrainStream.info, scope.region)
 		if ok then dump.terrainStream = result; dump.omittedTerrain = 0 else dump.terrainError = tostring(result) end
 	end
+	if timings then timings.terrainMs = (os.clock() - started) * 1000 end
 	return dump
 end
 
@@ -370,6 +406,7 @@ local mirrorJson = nil
 
 local function liveSyncStatus()
 	local result = { enabled = liveSyncEnabled, intervalMs = liveSyncIntervalMs, lod = liveSyncScope.lod, maxParts = liveSyncScope.maxParts }
+	result.diagnostics = diagnostics:status()
 	if liveSyncScope.target then result.target = liveSyncScope.target else result.region = liveSyncScope.region end
 	return result
 end
@@ -388,6 +425,7 @@ local function configureLiveSync(args)
 	plugin:SetSetting("bk_liveSync", liveSyncEnabled)
 	plugin:SetSetting("bk_liveSyncIntervalMs", liveSyncIntervalMs)
 	-- Re-enable/reconfigure sends a fresh snapshot, including after a bridge restart.
+	clearLiveCache()
 	mirrorJson = nil
 	return liveSyncStatus()
 end
@@ -421,22 +459,51 @@ handlers.set_setting = function(args)
 end
 
 local function pushMirror()
-	local ok, dump = pcall(function() return scopedSceneDump(liveSyncScope, true) end)
-	if not ok then return false end
-	local okJson, json = pcall(function() return HttpService:JSONEncode(dump) end)
-	if not okJson then return false end
-	if json == mirrorJson then return true end
-	if post("/mirror", { place = PLACE(), dump = dump }) then
-		mirrorJson = json
+	local started = os.clock()
+	if liveCache and not liveCache:shouldCapture(started, game:GetService("RunService"):IsRunning()) and mirrorJson ~= nil then
+		diagnostics.skipped += 1
 		return true
 	end
-	return false
+	local sample, live = {}, { generation = syncGeneration }
+	local ok, dump = pcall(function() return scopedSceneDump(liveSyncScope, true, live, sample) end)
+	sample.captureMs = (os.clock() - started) * 1000
+	local function finish(success)
+		sample.totalMs = (os.clock() - started) * 1000
+		if not success then diagnostics.failures += 1 end
+		diagnostics:record(sample)
+		return success
+	end
+	if not ok then return finish(false) end
+	sample.totalParts, sample.dumpedParts = dump.totalParts, dump.dumped
+	local encodedAt = os.clock()
+	local okJson, json = pcall(function() return HttpService:JSONEncode(dump) end)
+	sample.jsonMs = (os.clock() - encodedAt) * 1000
+	if not okJson then return finish(false) end
+	sample.snapshotBytes = #json
+	local function acknowledge()
+		if live.generation == syncGeneration then
+			mirrorJson = json
+			if live.cache and live.cache == liveCache then live.cache:acknowledge(live.revision) end
+		end
+	end
+	if json == mirrorJson then
+		diagnostics.unchanged += 1
+		acknowledge()
+		return finish(true)
+	end
+	if post("/mirror", { place = PLACE(), dump = dump }, sample) then
+		diagnostics.sent += 1
+		acknowledge()
+		return finish(true)
+	end
+	return finish(false)
 end
 
 task.spawn(function()
 	local backoff = 1.0
 	while true do
 		if not Core.RUNNING or not liveSyncEnabled then
+			if liveCache then clearLiveCache(); mirrorJson = nil end
 			task.wait(0.5)
 		else
 			local ok = pushMirror()
@@ -454,6 +521,7 @@ end)
 
 task.spawn(function()
 	local backoff = 1.0
+	local connected = false
 	while true do
 	if not Core.RUNNING then
 			task.wait(0.5)
@@ -467,6 +535,13 @@ task.spawn(function()
 			})
 		end)
 		if ok and res and res.Success then
+			if not connected then
+				-- A restarted bridge may have lost the scene even when Studio is unchanged.
+				syncGeneration += 1
+				mirrorJson = nil
+				if liveCache then liveCache:invalidateAll() end
+			end
+			connected = true
 			backoff = 1.0 -- server answered; reset the failure backoff
 			if res.Body and #res.Body > 0 then
 				local okd, cmd = pcall(function()
@@ -498,6 +573,7 @@ task.spawn(function()
 			end
 		else
 			-- Report the first failure in each retry cycle, without exposing auth tokens.
+			connected = false
 			if backoff == 1.0 then
 				local message = ok and ("HTTP " .. tostring(res and res.StatusCode)) or tostring(res)
 				if BRIDGE_TOKEN ~= "" then message = table.concat(string.split(message, BRIDGE_TOKEN), "[redacted]") end

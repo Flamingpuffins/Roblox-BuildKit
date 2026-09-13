@@ -23,6 +23,7 @@ const MODULES = [
 	["92-ui-effects.luau", "UiEffects"],
 	["100-handlers.luau", "Handlers"],
 	["105-stage-commit.luau", "StageCommit"],
+	["108-mirror-cache.luau", "MirrorCache"],
 	["110-poll.luau", "Poll"],
 	["112-terrain-stream.luau", "TerrainStream"],
 	["115-forge.luau", "Forge"],
