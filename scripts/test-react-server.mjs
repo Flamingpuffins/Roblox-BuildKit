@@ -40,7 +40,7 @@ return {controls={title="Browser preview"},story=function(props) return React.cr
  await rpc('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'workbench-test',version:'1'}});
  const catalogResult=await rpc('tools/call',{name:'rbx_list_tools',arguments:{limit:100}});
  const catalog=JSON.parse(catalogResult.content[0].text);
- assert.equal(catalog.workbenches.length,10);
+ assert.deepEqual(catalog.workbenches.map(page=>page.page).sort(),['analytics','animation','avatar','connections','director','forge','mesh-studio','mirror','positioning','react','stage','vfx']);
  for(const page of catalog.workbenches)for(const name of page.tools)assert.ok(catalog.tools.some(tool=>tool.name===name),page.page+': '+name);
  assert.ok(!catalog.tools.some(tool=>tool.name==='rbx_npc_behavior'));
  const positioning=JSON.parse((await rpc('tools/call',{name:'rbx_list_tools',arguments:{query:'positioning'}})).content[0].text);
@@ -124,7 +124,7 @@ return {controls={title="Browser preview"},story=function(props) return React.cr
  assert.equal(JSON.parse(captured.content[1].text).hudLayout.device,'mobile');
  assert.match(await (await fetch(base+'/stage.html')).text(),/setupPanelLayout/);
  assert.ok(!(await (await fetch(base+'/stage.html')).text()).includes('npc-behavior'));
- console.log('PASS: shared HUD/React library, cross-page story loading with saved controls, all ten page tool mappings, Avatar/Animation shared state, NPC removal, mobile HUD guidance, embedded HUD creation/customization, React demo interaction, narrow dialog and model capture');
+ console.log('PASS: shared HUD/React library, cross-page story loading with saved controls, all twelve page tool mappings, Avatar/Animation shared state, NPC removal, mobile HUD guidance, embedded HUD creation/customization, React demo interaction, narrow dialog and model capture');
  if(process.env.BUILDKIT_REACT_TEST_ROOT){
   const stories=(process.env.BUILDKIT_REACT_TEST_STORY||'StarterPlayerScripts/UIKit/Stories/BattlepassUI.story').split(',');
   const failures=[];

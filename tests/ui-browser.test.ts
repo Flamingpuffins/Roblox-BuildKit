@@ -710,7 +710,7 @@ describe("UI Workbench real-browser smoke", () => {
   it("guards dirty navigation and exposes Stage and Mirror mode links", async () => {
     const { page } = await openUi({ clearLayout: true });
     try {
-      expect(await page.$$eval("a[data-mode-link]", (links) => links.map((link) => link.getAttribute("href")))).toEqual(["./stage.html", "./stage.html?mirror=1", "./avatar.html", "./director.html", "./vfx.html", "./animation.html", "./analytics.html"]);
+      expect(await page.$$eval("a[data-mode-link]", (links) => links.map((link) => link.getAttribute("href")))).toEqual(["./stage.html", "./stage.html?mirror=1", "./avatar.html", "./director.html", "./vfx.html", "./animation.html", "./mesh-studio.html", "./analytics.html"]);
       expect(await page.$eval("#hud-menu #mode-forge", el => el.getAttribute("href"))).toBe("./forge.html");
       const navigationColors = await page.evaluate(() => {
         const color = (selector: string) => getComputedStyle(document.querySelector(selector)!).color;

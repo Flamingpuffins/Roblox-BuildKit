@@ -32,7 +32,7 @@ import { AvatarLibrary, avatarSaveRequest } from "./avatar-library.js";
 import { hudLayoutSchema } from "./ui-hud-layout.js";
 import { WORKBENCH_TOOLS, WORKBENCH_SKILLS, guidanceForTools } from "./workbench-catalog.js";
 import { GUIDANCE_INSTRUCTIONS, readGuidance } from "./guidance.js";
-import { textResult, mapToolResult, animationSummary, compactUiToolResult } from "./tool-results.js";
+import { textResult, mapToolResult, animationSummary, compactUiToolResult, compactMeshToolResult } from "./tool-results.js";
 import { liveSyncPayload, MAX_SYNC_PARTS, normalizeSyncScope, requireRegionEcho } from "./sync-scope.js";
 import { buildDetachedRestartCommand, findListenerPid, runDetachedRestart } from "./dev-reload.js";
 import { LibraryStore, libraryPreview, validateLibraryPreset, type LibraryEntry } from "./library.js";
@@ -59,6 +59,8 @@ import { DirectorStudioStore, handleDirectorStudioRequest } from "./director-stu
 import { animationRequestSchema, animationToolHandler, animationHttpHandler, animationOperations } from "./animation.js";
 import { createVfxHttpHandler, VfxLibrary, saveVfxExport, toRobloxInsert } from "./vfx.js";
 import { MeshImportService } from "./mesh-import.js";
+import { MeshStudio, meshStudioRequest, meshStudioBuildOps } from './mesh-studio.js';
+import { uploadMeshGlb, pollMeshUpload } from './ui-images.js';
 import { runInputQa } from "./input-qa.js";
 import { addNativeContactReport, nativeContactOptionsSchema } from "./native-contact-qa.js";
 import { handlePlaytestRequest } from "./playtest-service.js";
@@ -2322,16 +2324,23 @@ function currentMirrorSnapshot(): Record<string, unknown> | null {
 }
 
 const forgeLibrary = new ForgeLibrary(path.join(DATA_DIR, 'forge-library.json'), path.join(DATA_DIR, 'photobooth-library.json'));
+const meshStudio = new MeshStudio(path.join(DATA_DIR,'mesh-studio'), {upload:(name,bytes)=>uploadMeshGlb(bridge,name,bytes),poll:operation=>pollMeshUpload(bridge,operation),owner:()=>{const c=bridge.getConfig();return `${c.creatorType||'user'}:${c.creatorId||'not configured'}`;}},undefined,`http://127.0.0.1:${VIEWER_PORT}/mesh-studio.html`);
+registerTool('rbx_mesh_studio', {
+  title:'Mesh Studio',
+  description:'AI/manual mesh projects in BuildKit renderer. Read returns revision, topology IDs, diagnostics and history. Edit accepts allowlisted Blender operations; mutations require revision. Import copies supplied GLB/glTF/OBJ/FBX/STL files (base64) with explicit companions. Optimize creates a candidate; accept commits it. Publish uploads only with autoUpload:true; export never uploads. Blender 5.1+ required. No arbitrary code execution.',
+  inputSchema:{...meshStudioRequest.shape,details:z.boolean().optional().describe('Return full documents/previews instead of compact metadata. Required before whole-document replacement; inspect pages geometry. Exports remain complete either way.')},
+}, async input=>{try{const {details,...request}=input;const result=await meshStudio.request(request);if(input.action==='capture')return {content:[...textResult({revision:result.revision,views:result.images.map((i:any)=>i.view)}).content,...result.images.map((i:any)=>({type:'image' as const,mimeType:'image/png',data:i.dataUrl.split(',')[1]}))]};return textResult(compactMeshToolResult(result,details));}catch(error){return errResult(error);}});
 const photoUploads = new Map<string,Promise<unknown>>();
 // Studio reads the same stores as the workbench. It never evaluates generator files
 // or changes the active browser document just to insert a saved item.
 bridge.setLibraryHandler(async query => {
-  const tab = z.enum(['Stage','Avatar','Animator','VFX','HUD / React','Images']).parse(query.get('tab') || 'Stage');
+  const tab = z.enum(['Stage','Avatar','Animator','VFX','HUD / React','Images','Mesh Studio']).parse(query.get('tab') || 'Stage');
   const id = query.get('id'), action = z.enum(['list','read','copy','preview']).parse(query.get('action') || 'list');
   const offset = z.coerce.number().int().min(0).max(10000).parse(query.get('offset') || 0);
   const search = z.string().max(200).parse(query.get('search') || '').toLowerCase();
   type Row = {id:string;name:string;assetId?:string;kind:string;note?:string;payload?:unknown};
   let rows: Row[] = [];
+  if(tab==='Mesh Studio')rows=(await meshStudio.request({action:'library'})).entries.map((entry:any)=>({id:entry.id,name:entry.name,assetId:entry.assetId,kind:entry.assetId?'build':'reference',payload:entry.id,note:entry.assetId?'Published custom mesh · full Roblox model':'Local mesh project · publish before Studio insertion'}));
   if (tab === 'Stage') rows = (await libraryStore.discover()).filter(entry=>entry.kind==='saved').map(entry=>({id:entry.file,name:entry.name,kind:'build',payload:entry.ops,note:entry.origin === 'ai' ? 'AI Library' : 'My Library'}));
   if (tab === 'Avatar') rows = (await avatarLibrary.list()).map(entry=>({id:entry.id,name:entry.name,kind:'avatar_insert',payload:{...entry.outfit,name:entry.name,anchored:true}}));
   if (tab === 'Animator') rows = (await listAnimationLibrary()).map(entry=>({id:entry.id,name:entry.name,kind:'animation_scene',payload:entry.document,note:'Full scene · avatars, props, sequences, camera and VFX companions'}));
@@ -2348,6 +2357,7 @@ bridge.setLibraryHandler(async query => {
   }
   const row = rows.find(row=>row.id===id); if (!row) throw Error('Saved library item not found; refresh the library');
   if(action==='preview') {
+    if(tab==='Mesh Studio'){const entry=await meshStudio.request({action:'library_item',id:row.id});if(!entry.preview)throw Error('Save a preview in Mesh Studio first');return {ok:true,preview:libraryImagePreview(Buffer.from(entry.preview.split(',')[1],'base64'))};}
     if(tab!=='Images') throw Error('No local image preview for this item');
     let png:Buffer;
     if(row.id.startsWith('director:')) png=await readFile(directorStore.imagePath(row.payload as Awaited<ReturnType<DirectorStore['list']>>[number]));
@@ -2366,6 +2376,7 @@ bridge.setLibraryHandler(async query => {
     return {ok:true,assetId};
   }
   if (row.kind==='animation_scene') row.payload = animationSceneInsert(row.payload);
+  if(tab==='Mesh Studio'&&row.assetId){const entry=await meshStudio.request({action:'library_item',id:row.id});row.payload=await meshStudioBuildOps(entry.document,row.assetId);}
   if (row.kind==='vfx_insert') row.payload = toRobloxInsert(row.payload,'Workspace');
   if (row.kind==='publish_ui') {
     const entry = row.payload as {id:string;bucket:string};
@@ -4161,6 +4172,11 @@ function startViewerServer(): Promise<void> {
     const url = (req.url || "/").replace(/^\/photobooth(?=[/.?-]|$)/, '/forge');
     const requestUrl = new URL(url, `http://127.0.0.1:${VIEWER_PORT}`);
     const eventPath = requestUrl.pathname;
+    if(eventPath==='/mesh-studio/api'){
+      if(req.method==='GET'){viewerJson(res,200,await meshStudio.request({action:requestUrl.searchParams.get('action')||'read'}));return;}
+      if(req.method==='POST'&&isJsonRequest(req)){viewerJson(res,200,await meshStudio.request(await readViewerJson(req,48*1024*1024)));return;}
+      viewerJson(res,405,{error:'Expected GET or JSON POST'});return;
+    }
     if (eventPath === '/forge/upload') {
       if (req.method === 'GET') {
         const { openCloudKeySet, creatorId, creatorType } = readUiSettings(bridge);

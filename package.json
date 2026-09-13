@@ -27,6 +27,9 @@
   },
   "devDependencies": {
     "@types/node": "^26.5.0",
+    "three-viewer": "npm:three@0.169.0",
+    "three-bvh-csg": "0.0.17",
+    "three-mesh-bvh": "0.9.1",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0"
   },

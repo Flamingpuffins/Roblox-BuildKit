@@ -57,6 +57,8 @@ entry point, not browser globals or an invented generic command relay:
 | Page | Model entry point | State boundary |
 |---|---|---|
 | Avatar | `rbx_avatar_library`, `rbx_avatar_insert` | Saved outfits; insertion is separate |
+| Mesh Studio | `rbx_mesh_studio` | Shared revision-checked project; inspect before edits, accept optimization candidates explicitly; Publish is separate from export |
+| Forge | Browser/plugin controls | Isolated image scenes; no dedicated MCP authoring tool |
 | Director | `rbx_director` | Explicit scenes/saved shots; unsaved page draft stays local |
 | VFX | `rbx_vfx` | Shared saved presets; export and insert are distinct |
 | Animation | `rbx_animation` | Saved document; reload must not discard unsaved edits |

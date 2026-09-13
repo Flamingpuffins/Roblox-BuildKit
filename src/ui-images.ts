@@ -359,6 +359,13 @@ export async function uploadMeshAsset(bridge: UiReadBridge, name: string, bytes:
   return uploadOpenCloudAsset(bridge, { name, bytes, mimeType: "model/fbx", assetType: "Model" }, options);
 }
 
+export async function uploadMeshGlb(bridge: UiReadBridge, name: string, bytes: Uint8Array, options?: UiImageUploadOptions): Promise<UiImageUploadResult> {
+  if (!/^[^\\/\u0000-\u001f]{1,195}\.glb$/i.test(name) || bytes.length < 20 || bytes.length > 20*1024*1024) throw Error('Expected a GLB filename and at most 20 MiB');
+  const header=Buffer.from(bytes);
+  if(header.toString('ascii',0,4)!=='glTF'||header.readUInt32LE(4)!==2||header.readUInt32LE(8)!==bytes.length)throw Error('Invalid GLB header');
+  return uploadOpenCloudAsset(bridge,{name,bytes,mimeType:'model/gltf-binary',assetType:'Model'},options);
+}
+
 async function uploadOpenCloudAsset(bridge: UiReadBridge, asset: { name: string; bytes: Uint8Array; mimeType: string; assetType: "Decal" | "Model" }, options?: UiImageUploadOptions): Promise<UiImageUploadResult> {
   const config = bridge.getConfig() || {};
   const key = typeof config.openCloudKey === "string" && config.openCloudKey.trim() ? config.openCloudKey : null;

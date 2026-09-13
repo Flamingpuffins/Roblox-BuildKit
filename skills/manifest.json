@@ -6,6 +6,7 @@
     "buildkit-animation-craft": ["buildkit-character-animation", "buildkit-vfx"],
     "buildkit-director": ["buildkit-vfx"],
     "buildkit-forge": ["buildkit-director"],
+    "buildkit-mesh-studio": ["buildkit"],
     "buildkit-gameplay": [],
     "buildkit-mirror": [],
     "buildkit-react": [],

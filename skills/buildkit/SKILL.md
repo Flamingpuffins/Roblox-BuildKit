@@ -5,6 +5,15 @@ description: Route Roblox BuildKit tasks to the relevant building, Mirror, avata
 
 # BuildKit skill index
 
+Route custom vertex/face modeling, UVs, texture baking and optimized mesh assets to
+`buildkit-mesh-studio` (`skills/buildkit-mesh-studio/SKILL.md` through MCP).
+Stage is for scene construction; Forge is for isolated model images. Mesh Studio
+exports are not automatic Stage transfers or published Roblox assets.
+
+For visual creation/refinement, read [deliberate detail](references/detail-craft.md)
+after selecting the page skill. It applies to meshes, Stage, Director/Forge,
+avatars, VFX and HUDs; routine inspection does not require it.
+
 Locate guidance through the active environment, not a remembered checkout path:
 
 - With BuildKit MCP, call `rbx_guidance` without a path for the current feature-to-skill index. Read the selected entrypoint and task-relevant references through the same tool using the returned repo-relative paths.

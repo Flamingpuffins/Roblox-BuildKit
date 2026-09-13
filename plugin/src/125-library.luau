@@ -119,7 +119,8 @@ function handlers.animation_scene_insert(args)
 end
 
 local function mount(toolbar)
-	local button=toolbar:CreateButton('Library','Browse all saved BuildKit libraries','rbxassetid://83960267361652','Library');button.ClickableWhenViewportHidden=true
+	local button=toolbar:CreateButton('BuildKit.Library','Browse all saved BuildKit libraries','rbxassetid://83960267361652','Library')
+	button.Name='BuildKitLibrary';button.Enabled=true;button.ClickableWhenViewportHidden=true
 	local dock=plugin:CreateDockWidgetPluginGui('BuildKitLibrary',DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float,false,false,540,620,330,300));dock.Title='BuildKit / Library'
 	local background=ui('Frame',dock,{Size=UDim2.fromScale(1,1),BackgroundColor3=colors.base,BorderSizePixel=0})
 	local tabs=ui('ScrollingFrame',background,{Size=UDim2.new(1,-20,0,72),Position=UDim2.fromOffset(10,8),BackgroundTransparency=1,BorderSizePixel=0,AutomaticCanvasSize=Enum.AutomaticSize.Y,CanvasSize=UDim2.new(),ScrollBarThickness=4})
@@ -147,7 +148,7 @@ local function mount(toolbar)
 				local card=ui('Frame',list,{LayoutOrder=order,BackgroundColor3=colors.surface,BorderSizePixel=0});ui('UICorner',card,{CornerRadius=UDim.new(0,6)});ui('UIStroke',card,{Color=colors.line})
 				if entry.assetId then ui('ImageLabel',card,{Size=UDim2.new(1,-12,0,86),Position=UDim2.fromOffset(6,6),BackgroundTransparency=1,Image='rbxthumb://type=Asset&id='..entry.assetId..'&w=150&h=150',ScaleType=Enum.ScaleType.Fit})
 				else local icon=text('TextLabel',card,({build='▧',avatar_insert='◉',animation_scene='▶',vfx_insert='✦',publish_ui='▤'})[entry.kind] or '▣',UDim2.new(1,-12,0,86));icon.Position=UDim2.fromOffset(6,6);icon.TextSize=36;icon.BackgroundTransparency=1 end
-				if tab=='Images' then
+				if tab=='Images' or tab=='Mesh Studio' then
 					local imageTab=tab
 					task.spawn(function()
 						local editable
@@ -182,7 +183,7 @@ local function mount(toolbar)
 			return ('%s · %d–%d / %d'):format(tab,total==0 and 0 or offset+1,math.min(total,offset+24),total)
 		end)
 	end
-	for order,label in ipairs({'Stage','Avatar','Animator','VFX','HUD / React','Images'}) do
+	for order,label in ipairs({'Stage','Avatar','Animator','VFX','HUD / React','Images','Mesh Studio'}) do
 		local item=text('TextButton',tabs,label);item.LayoutOrder=order
 		item.Activated:Connect(function() if busy then return end;tab=label;offset=0;for _,child in ipairs(tabs:GetChildren()) do if child:IsA('TextButton') then child.BackgroundColor3=child==item and colors.blue or colors.surface end end;load() end)
 	end

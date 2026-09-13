@@ -19,17 +19,17 @@ test('migrates the previous library without losing images, settings or the origi
 
 test('Studio exposes a separate Forge button and sends read-only selection copies', async () => {
   const source = await readFile(new URL('../plugin/src/120-toolbar.luau', import.meta.url), 'utf8');
-  expect(source).toContain('toolbar:CreateButton("Forge", "Copy selected models into BuildKit Forge", "rbxassetid://83960267361652", "Forge")');
+  expect(source).toContain('toolbar:CreateButton("BuildKit.Forge", "Copy selected models into BuildKit Forge", "rbxassetid://83960267361652", "Forge")');
   expect(source).toContain('photoButton.ClickableWhenViewportHidden = true');
-  expect(source.indexOf('toolbar:CreateButton("BuildKit"')).toBeLessThan(source.indexOf('toolbar:CreateButton("Forge"'));
-  expect(source.indexOf('toolbar:CreateButton("Forge"')).toBeLessThan(source.indexOf('Library.mount(toolbar)'));
+  expect(source.indexOf('toolbar:CreateButton("BuildKit.Connection"')).toBeLessThan(source.indexOf('toolbar:CreateButton("BuildKit.Forge"'));
+  expect(source.indexOf('toolbar:CreateButton("BuildKit.Forge"')).toBeLessThan(source.indexOf('pcall(Library.mount, toolbar)'));
   const librarySource=await readFile(new URL('../plugin/src/125-library.luau',import.meta.url),'utf8');
-  expect(librarySource).toContain("toolbar:CreateButton('Library','Browse all saved BuildKit libraries','rbxassetid://83960267361652','Library')");
+  expect(librarySource).toContain("toolbar:CreateButton('BuildKit.Library','Browse all saved BuildKit libraries','rbxassetid://83960267361652','Library')");
   expect(source).toContain('photoButton.Click:Connect(function() photo.Enabled = not photo.Enabled end)');
   expect(source).toContain('photo:GetPropertyChangedSignal("Enabled"):Connect(function() photoButton:SetActive(photo.Enabled); refreshPhoto() end)');
   expect(source).toContain('send.Text = "Send copies to Forge"');
   const roots = source.slice(source.indexOf('local function photoRoots()'), source.indexOf('local function clearPhotoCards'));
-  const capture = source.slice(source.indexOf('send.Activated:Connect(function()'), source.indexOf('print("[BuildKit] plugin loaded'));
+  const capture = source.slice(source.indexOf('send.Activated:Connect(function()'), source.indexOf('-- A Library UI failure'));
   expect(roots).toContain('selection:Get()');
   expect(capture).toContain('local roots = photoRoots()');
   expect(capture).toContain('Forge.capture(roots)');

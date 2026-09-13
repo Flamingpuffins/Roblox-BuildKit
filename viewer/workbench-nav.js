@@ -13,6 +13,7 @@ export const WORKBENCH_NAV_IDS = Object.freeze({
   vfx: "mode-vfx",
   animation: "mode-animation",
   forge: "mode-forge",
+  'mesh-studio': "mode-mesh-studio",
   analytics: "mode-analytics",
   positioning: "mode-ui",
   connections: "mode-connections",
@@ -40,7 +41,7 @@ export function applyWorkbenchNavigation(root, { mirrorMode, stageSession, page 
     if (!nav) { nav = root.createElement('nav'); toolbar.append(nav); }
     nav.classList.add('mode-actions'); nav.setAttribute('aria-label', 'Workbench navigation');
     for (const [id, title, links] of [
-      ['builder-menu', 'Builder', [['stage', 'Stage'], ['mirror', 'Mirror'], ['avatar', 'Avatar'], ['director', 'Director'], ['vfx', 'VFX creator'], ['animation', 'Animator']]],
+      ['builder-menu', 'Builder', [['stage', 'Stage'], ['mirror', 'Mirror'], ['avatar', 'Avatar'], ['director', 'Director'], ['vfx', 'VFX creator'], ['animation', 'Animator'], ['mesh-studio', 'Mesh Studio']]],
       ['hud-menu', 'HUD', [['connections', 'Connections'], ['positioning', 'Positioning'], ['react', 'React stories'], ['forge', 'Forge']]],
       ['insights-menu', 'Insights', [['analytics', 'Test-session analytics']]],
     ]) {
@@ -64,7 +65,7 @@ export function applyWorkbenchNavigation(root, { mirrorMode, stageSession, page 
     const brand = toolbar.querySelector('.brand-lockup');
     if (brand) {
       const current = page || (mirrorMode ? 'mirror' : nav.querySelector('[aria-current="page"]')?.id.replace('mode-', '')) || 'stage';
-      const label = { ui: 'UI', positioning: 'UI', vfx: 'VFX', animation: 'Animator', analytics: 'Analytics' }[current] || current[0].toUpperCase() + current.slice(1);
+      const label = { ui: 'UI', positioning: 'UI', vfx: 'VFX', animation: 'Animator', analytics: 'Analytics', 'mesh-studio':'Mesh Studio' }[current] || current[0].toUpperCase() + current.slice(1);
       let title = brand.querySelector('.toolbar-title, h1');
       if (!title) { brand.replaceChildren(); title = root.createElement('span'); title.className = 'toolbar-title'; brand.append(title); }
       let prefix = brand.querySelector('.eyebrow');

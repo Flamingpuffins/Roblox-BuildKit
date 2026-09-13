@@ -13,7 +13,11 @@ local Forge = require(script.Parent.Forge)
 -- ---------- toolbar toggle ---------------------------------------------------
 -- Editing stays in the browser; Forge only sends a read-only selection snapshot.
 local toolbar = plugin:CreateToolbar("BuildKit")
-local btn = toolbar:CreateButton("BuildKit", "Toggle BuildKit connection", "rbxassetid://83960267361652")
+-- Stable, namespaced IDs keep our controls distinct in Studio's saved ribbon.
+local btn = toolbar:CreateButton("BuildKit.Connection", "Toggle BuildKit connection", "rbxassetid://83960267361652", "BuildKit")
+btn.Name = "BuildKitConnection"
+btn.Enabled = true
+btn.ClickableWhenViewportHidden = true
 btn:SetActive(Core.RUNNING)
 btn.Click:Connect(function()
 	Core.RUNNING = not Core.RUNNING
@@ -22,9 +26,10 @@ btn.Click:Connect(function()
 end)
 
 local selection = game:GetService("Selection")
-local photoButton = toolbar:CreateButton("Forge", "Copy selected models into BuildKit Forge", "rbxassetid://83960267361652", "Forge")
+local photoButton = toolbar:CreateButton("BuildKit.Forge", "Copy selected models into BuildKit Forge", "rbxassetid://83960267361652", "Forge")
+photoButton.Name = "BuildKitForge"
+photoButton.Enabled = true
 photoButton.ClickableWhenViewportHidden = true
-Library.mount(toolbar)
 local photo = plugin:CreateDockWidgetPluginGui("BuildKitForge", DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, false, false, 340, 320, 260, 220))
 photo.Title = "BuildKit / Forge"
 local background = Instance.new("Frame")
@@ -207,6 +212,11 @@ send.Activated:Connect(function()
 	busy = false; message.Text = ok and "Sent. Open Forge in BuildKit." or tostring(err); refreshPhoto()
 end)
 
+-- A Library UI failure must not prevent the already-created Forge button from
+-- getting its click handler. Keep cleanup even when optional panel mounting fails.
+local libraryOk, libraryError = pcall(Library.mount, toolbar)
+if not libraryOk then warn("[BuildKit] Library panel failed to load: " .. tostring(libraryError)) end
+plugin.Unloading:Connect(function() toolbar:Destroy() end)
 print("[BuildKit] plugin loaded, polling " .. BASE)
 
 -- Self-heal on load: if a previous session died mid-capture (or a tool call failed

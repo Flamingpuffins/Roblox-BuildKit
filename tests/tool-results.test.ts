@@ -1,7 +1,28 @@
 import {expect, it} from 'vitest';
-import {textResult, mapToolResult, animationSummary, compactUiToolResult} from '../src/tool-results.js';
+import {textResult, mapToolResult, animationSummary, compactUiToolResult, compactMeshToolResult} from '../src/tool-results.js';
 import {defaultAnimation} from '../src/animation.js';
 import {toAnimationProject} from '../viewer/animation-project.js';
+
+it('compacts mesh copies without losing diagnostic evidence, exports or source state', () => {
+  const document = {name:'Test',version:1,objects:[{id:'mesh',name:'Blade',position:[0,1,2],vertices:Array(1000).fill({id:'v',position:[1,2,3]}),faces:Array(1000).fill({vertices:['a','b','c']}),materials:[{texture:'x'.repeat(10000)}]}]};
+  const diagnostics={warnings:[{rank:'high',message:'Gap',elements:['f1'],confidence:'limited'}],coverage:'partial'};
+  const value={revision:4,document,previews:['x'.repeat(10000)],diagnostics,history:[{label:'Edit'}],canUndo:true,candidate:{revision:4,document,diagnostics},entry:{id:'saved',document,preview:'x'.repeat(10000)},entries:[{id:'saved',preview:'x'.repeat(10000)}]};
+  const original=JSON.stringify(value), compact=compactMeshToolResult(value);
+  expect(JSON.stringify(value)).toBe(original);
+  expect(compactMeshToolResult(value,true)).toBe(value);
+  expect(compact.document).toBeUndefined();
+  expect(compact.documentSummary.objects[0]).toMatchObject({id:'mesh',vertices:1000,faces:1000,materials:1});
+  expect(compact.diagnostics).toEqual(diagnostics);
+  expect(compact.candidate.diagnostics).toEqual(diagnostics);
+  expect(compact).toMatchObject({revision:4,canUndo:true,history:value.history,detailsOmitted:true});
+  expect(compact.entry.document).toBeUndefined();
+  expect(compact.entries[0]).toEqual({id:'saved',previewAvailable:true,detailsOmitted:true});
+  expect(JSON.stringify(compact).length).toBeLessThan(original.length/10);
+  const exported={data:'binary-base64',triangles:5,owner:'owner',operationId:'pending'};
+  expect(compactMeshToolResult(exported)).toEqual(exported);
+  const inspected={revision:4,selection:{vertices:[{id:'a'}]},diagnostics};
+  expect(compactMeshToolResult(inspected)).toEqual(inspected);
+});
 
 it('compacts JSON losslessly and leaves source-code and Markdown strings untouched', () => {
   const source='  -- Keep indentation\n  print("hello 世界")\n';

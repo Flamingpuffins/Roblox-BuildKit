@@ -1,5 +1,7 @@
 // Model entry points for every page in viewer/workbench-nav.js. No browser-only draft is implied.
 export const WORKBENCH_TOOLS = [
+  { page: "forge", title: "Forge", tools: [], note: "Browser/plugin isolated model capture workflow; read buildkit-forge. No dedicated Forge MCP tool. Capture, local library save, PNG export and Roblox upload are separate actions." },
+  { page: "mesh-studio", title: "Mesh Studio", tools: ["rbx_mesh_studio"], note: "Shared revision-checked mesh project. Blender is a local allowlisted geometry worker; the browser uses BuildKit's renderer. Read before edits; optimization candidates require accept. Reference geometry is excluded from export. Publish uploads only with explicit autoUpload=true; never on import/save." },
   { page: "stage", title: "Stage", tools: ["rbx_stage_inspect", "rbx_stage_patch", "rbx_stage_build", "rbx_stage_render", "rbx_render_video"], note: "Shared Stage state; revision-guarded edits. Studio commit is separate." },
   { page: "mirror", title: "Mirror", tools: ["rbx_map", "rbx_mirror_render", "rbx_script_search", "rbx_script_edit_preview", "rbx_script_edit_apply"], note: "Read Studio geometry and preview/apply explicit script edits. No blind browser mutations." },
   { page: "avatar", title: "Avatar", tools: ["rbx_avatar_library", "rbx_avatar_insert", "rbx_render_video"], note: "List/save the shared outfit library, then load the saved outfit in Avatar. Studio insertion is separate." },
@@ -13,6 +15,8 @@ export const WORKBENCH_TOOLS = [
 ] as const;
 
 export const WORKBENCH_SKILLS: Record<string, string[]> = {
+  forge: ["buildkit-forge"],
+  'mesh-studio': ["buildkit-mesh-studio"],
   stage: ["roblox-building"], mirror: ["buildkit-mirror", "buildkit-gameplay"],
   avatar: ["buildkit-character-animation"], animation: ["buildkit-character-animation"],
   director: ["buildkit-director"], vfx: ["buildkit-vfx"],

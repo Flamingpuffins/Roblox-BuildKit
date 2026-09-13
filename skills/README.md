@@ -53,6 +53,7 @@ are BuildKit-specific and standalone; no external skill collection is required.
 | Avatar / Animator | `buildkit-character-animation`; `buildkit-animation-craft` for motion quality |
 | Director | `buildkit-director` |
 | Forge / isolated model images | [`buildkit-forge`](buildkit-forge/SKILL.md) |
+| Mesh Studio / editable meshes / UVs | [`buildkit-mesh-studio`](buildkit-mesh-studio/SKILL.md) |
 | VFX | `buildkit-vfx` |
 | Connections / Positioning | `roblox-gui` Workbench reference; `buildkit-ui-design` for composition |
 | React | `buildkit-react` |
@@ -63,6 +64,14 @@ are BuildKit-specific and standalone; no external skill collection is required.
 | Data/purchases/economy | `buildkit-gameplay` scaffold reference |
 | Input QA and runtime tests | `buildkit-testing` |
 | Setup, source sync, process/plugin updates | `buildkit-tooling`, `buildkit-studio-mcp` |
+
+All twelve navigation modes are covered above; Avatar and Animator share rig
+guidance, while Connections and Positioning share HUD guidance. The legacy
+`index.html` is a Mirror viewer, not another authoring mode. Universal Settings is
+the shared brand-menu modal: use tooling/bridge guidance for credentials and
+connection setup, never print secrets or place them in saved assets.
+For visual detail work, read [generalized detail craft](buildkit/references/detail-craft.md)
+and the selected page's specialist references. Keep personal examples out of skills.
 
 Read only the references relevant to the task. Live schemas remain authoritative:
 preview, save, export, upload, Studio insertion, and publication are distinct steps.

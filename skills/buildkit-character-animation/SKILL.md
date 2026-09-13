@@ -12,6 +12,11 @@ are different artifacts; name which one the user wants.
 
 ## Avatar outfits
 
+For custom cosmetic geometry, use `buildkit-mesh-studio` (guidance path
+`skills/buildkit-mesh-studio/SKILL.md`). Its Avatar Library/user imports are locked,
+non-exported static fitting references, not rigging, skinning or multi-pose fit
+certification. Keep outfit authoring here; verify cosmetic fit in native poses.
+
 - Read `rbx_avatar_library({action:"list"})` before recreating an outfit. Save with
   `action:"save", name, outfit`. Saving the same name, case-insensitively, replaces
   that saved outfit. Do not overwrite unrelated entries to make a temporary test.
@@ -133,6 +138,20 @@ to obtain asset IDs; never report local files as published IDs. Require the gene
 camera ModuleScript from a LocalScript and call `.play()`; retain its returned stop
 function. The player restores prior camera settings on stop/completion. Synchronize
 the separate skeletal tracks and camera in the game's own playback controller.
+
+## Animator page library and history
+
+Save the full project to retain avatars, scene props, motion, camera and effects.
+Load All replaces the current project after a centered confirmation; preserve
+unsaved work first. Load Animation onto Avatar requires a selected target: it
+replaces that target's motion/attached cues, adds saved props/world effects, and
+loads the saved camera track when present. Outfit, placement and other avatars
+remain; cross-rig translation is approximate. Inspect attachments and framing.
+Delete removes the saved entry, not merely its scene instance.
+
+History supports undo/redo. Reset clears project content but leaves a blank base
+avatar; undo restores the prior project and saved library entries remain unchanged.
+These browser project workflows are distinct from MCP sequence-only insertion.
 
 For runtime integration, reuse the project's Animator/track ownership, verify rig
 and asset permissions, choose priorities deliberately, and clean up tracks and

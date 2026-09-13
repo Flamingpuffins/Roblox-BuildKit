@@ -26,9 +26,9 @@ it("reserves default HUD, checks screen-space placements, and only opts out expl
 
 it("provides model entry points for every workbench navigation page and removes the NPC surface", () => {
   const nav = readFileSync(new URL("../viewer/workbench-nav.js", import.meta.url), "utf8");
-  const ids = [...nav.matchAll(/\['(stage|mirror|avatar|director|vfx|animation|connections|positioning|react|analytics)', '[^']+'\]/g)].map(m => m[1]);
+  const ids = [...nav.matchAll(/\['(stage|mirror|avatar|director|vfx|animation|mesh-studio|forge|connections|positioning|react|analytics)', '[^']+'\]/g)].map(m => m[1]);
   expect([...new Set(ids)].sort()).toEqual(WORKBENCH_TOOLS.map(p => p.page).sort());
-  expect(WORKBENCH_TOOLS.every(p => p.tools.length > 0)).toBe(true);
+  expect(WORKBENCH_TOOLS.filter(p => !p.tools.length).map(p => p.page)).toEqual(['forge']);
   const server = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   expect(server).not.toContain('registerTool("rbx_npc_behavior"');
   expect(server).not.toContain('eventPath === "/npc/action"');

@@ -5,6 +5,12 @@ description: Prepare isolated model icons and editable captures in BuildKit Forg
 
 # Forge model images
 
+Need to reshape a mesh or author UVs/textures first? Use `buildkit-mesh-studio`,
+available through `rbx_guidance` at `skills/buildkit-mesh-studio/SKILL.md`.
+Forge frames and presents existing geometry; it is not a vertex editor. Use a
+supported import/Studio-copy route after authoring, and do not assume Mesh Studio
+library entries automatically appear as Forge scenes.
+
 Use Forge under the HUD menu for model-focused images; use Director for staged
 character relationships and backgrounds. Read the maintained
 [capture workflow](../buildkit-director/references/forge.md) before importing or exporting.

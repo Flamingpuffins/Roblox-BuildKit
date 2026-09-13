@@ -6,6 +6,32 @@ export function textResult(value: unknown) {
   return { content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }] };
 }
 
+// MCP-only projection; explicit exports and diagnostic evidence remain complete.
+export function compactMeshToolResult(value: Record<string, any>, details = false): Record<string, any> {
+  if (details) return value;
+  const result = { ...value };
+  if (result.document) {
+    const { objects, ...metadata } = result.document;
+    result.documentSummary = { ...metadata, objects: objects.map((object: Record<string, any>) => ({
+      id: object.id, name: object.name, position: object.position, rotation: object.rotation,
+      scale: object.scale, visible: object.visible, reference: object.reference, locked: object.locked,
+      vertices: object.vertices.length, faces: object.faces.length, materials: object.materials.length,
+    })) };
+    delete result.document;
+    result.detailsOmitted = true;
+  }
+  for (const key of ['previews', 'preview']) {
+    if (key in result) {
+      result[`${key}Available`] = Boolean(result[key]?.length);
+      delete result[key];
+      result.detailsOmitted = true;
+    }
+  }
+  for (const key of ['candidate', 'entry']) if (result[key]) result[key] = compactMeshToolResult(result[key]);
+  if (result.entries) result.entries = result.entries.map((entry: Record<string, any>) => compactMeshToolResult(entry));
+  return result;
+}
+
 export function mapToolResult(value: Record<string, any>, detail?: 'summary' | 'parts', includeTree = false) {
   const { parts, tree, ...summary } = value;
   return { ...summary, ...(includeTree ? { tree } : {}), ...(detail === 'parts' ? { parts } : {

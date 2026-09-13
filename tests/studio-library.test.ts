@@ -64,7 +64,7 @@ it('compiles the plugin modules and keeps the requested Library tabs and native 
       const source=readFileSync(new URL(`../plugin/src/${name}.luau`,import.meta.url),'utf8');
       expect(typeof state.loadstring(source,name,true)).toBe('function');
       if(name==='125-library') {
-        expect(source).toContain("{'Stage','Avatar','Animator','VFX','HUD / React','Images'}");
+        expect(source).toContain("{'Stage','Avatar','Animator','VFX','HUD / React','Images','Mesh Studio'}");
         expect(source).toContain('handlers.undo({steps=1,redo=redoAction})');
         expect(source).toContain('Content.fromObject(editable)');
         expect(source).toContain("root:SetAttribute('AutoPlay',false)");

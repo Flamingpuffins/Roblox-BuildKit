@@ -39,6 +39,12 @@ Read only the references relevant to the work:
 
 ## Establish the build
 
+For custom mesh silhouettes, topology, UVs or material baking, use the available
+`buildkit-mesh-studio` skill (or `rbx_guidance` path
+`skills/buildkit-mesh-studio/SKILL.md`). Keep primitive/generator assemblies in
+Stage when they meet the brief. Mesh Studio's project/history is separate from
+Stage; export, authorized publication and scene insertion each need verification.
+
 1. Inspect the requested checkout/place, existing generators, models, and reusable
    library pieces. For live work, check `rbx_status`, resolve the intended place,
    and scope `rbx_map` readback. Use `rbx_list_tools` and `rbx_enable_tools` for

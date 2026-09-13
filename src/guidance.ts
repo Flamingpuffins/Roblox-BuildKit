@@ -7,7 +7,8 @@ export const GUIDANCE_INSTRUCTIONS = "Before authoring BuildKit content (includi
 
 export async function readGuidance(relative?: string): Promise<string> {
   if (relative === undefined) {
-    return `${await readFile(path.join(root, "AGENTS.md"), "utf8")}\n${await readFile(path.join(root, "skills/README.md"), "utf8")}`;
+    const index = (await readFile(path.join(root, "skills/README.md"), "utf8")).split(/^## Install\s*$/m)[0];
+    return `${await readFile(path.join(root, "AGENTS.md"), "utf8")}\n${index}\nInstallation: read skills/README.md explicitly for complete setup instructions.`;
   }
   // Only packaged Markdown, including referenced pages; never arbitrary project files.
   if (!/^skills\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.md$/.test(relative)) {

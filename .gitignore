@@ -8,6 +8,7 @@
 !/.github/**
 !/LICENSE
 !/README.md
+!/GUIDE.md
 !/CONTRIBUTING.md
 !/AGENTS.md
 
@@ -77,6 +78,7 @@ dist/
 .opencode/
 .buildkit/
 node_modules/
+__pycache__/
 test-results/
 playwright-report/
 coverage/

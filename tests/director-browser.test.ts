@@ -11,7 +11,6 @@ const { grid: _defaultGrid, ...legacyLighting } = DEFAULT_DIRECTOR_SCENE.lightin
 const fixture = { ...DEFAULT_DIRECTOR_SCENE, cast: [], lighting: { ...legacyLighting, ground: true } };
 let browser: Browser | null = null, server: Server, base: string, saved: any;
 const errors: string[] = [];
-const remoteModules = new Map<string, Promise<string>>();
 const terrainFixture = { version:1, resolution:4, origin:[0,0,0], dimensions:[1,1,1], palette:[{ name:'Grass', color:[40,120,30], opacity:1 }], cells:[[0,0,0,0,1]] };
 let holdDefaults = false;
 let releaseDefaults: (() => void) | null = null;
@@ -74,15 +73,18 @@ async function open(capture = false) {
   page.on('request', request => pending.add(request.url()));
   page.on('requestfinished', request => pending.delete(request.url()));
   page.on('requestfailed', request => { pending.delete(request.url()); errors.push(`${request.failure()?.errorText}: ${request.url()}`); });
-  // Reuse the Workbench fixture's Node transport and cache pinned modules across browser restarts.
+  // Test the exact import-map versions without depending on CDN availability.
   await page.setRequestInterception(true);
   page.on('request', request => { void (async () => {
-    if (new URL(request.url()).hostname !== 'unpkg.com') return request.continue();
-    if (!remoteModules.has(request.url())) remoteModules.set(request.url(), fetch(request.url(), { signal: AbortSignal.timeout(30_000) }).then(async response => {
-      if (!response.ok) throw Error(`Module fetch ${response.status}: ${request.url()}`);
-      return response.text();
-    }));
-    await request.respond({ status:200, contentType:'text/javascript', headers:{'access-control-allow-origin':'*'}, body:await remoteModules.get(request.url()) });
+    const url = new URL(request.url());
+    if (url.hostname !== 'unpkg.com') return request.continue();
+    const match = url.pathname.match(/^\/(three@0\.169\.0|three-bvh-csg@0\.0\.17|three-mesh-bvh@0\.9\.1)\/(.+)$/);
+    if (!match) throw Error(`Unpinned browser module: ${url.href}`);
+    const dependency = match[1].startsWith('three@') ? 'three-viewer' : match[1].split('@')[0];
+    const root = fileURLToPath(new URL(`../node_modules/${dependency}/`, import.meta.url));
+    const file = path.resolve(root, match[2]);
+    if (path.relative(root, file).startsWith('..')) throw Error(`Invalid module path: ${url.href}`);
+    await request.respond({ status:200, contentType:'text/javascript', headers:{'access-control-allow-origin':'*'}, body:await readFile(file, 'utf8') });
   })().catch(async error => { errors.push(String(error)); await request.abort(); }); });
   await page.setViewport({ width: 1280, height: 900 });
   await page.goto(`${base}/director.html${capture ? "?capture=1" : ""}`, { waitUntil: "domcontentloaded", timeout: 60_000 });

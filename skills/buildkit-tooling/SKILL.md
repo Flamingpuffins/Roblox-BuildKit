@@ -25,6 +25,13 @@ attribute, flag, script, constraint, pivot, or hierarchy state.
 
 ## Respect the existing source of truth
 
+Mesh Studio uses the existing BuildKit renderer and an allowlisted Blender 5.1+
+geometry worker. Check its `status` before authoring; `BUILDKIT_BLENDER` selects a
+nonstandard executable. Do not install Blender silently during ordinary setup.
+Its project/library/history live in local runtime storage. Read
+`skills/buildkit-mesh-studio/SKILL.md` through MCP for geometry and export workflows.
+The public quick start is in README; detailed controls and architecture are in GUIDE.
+
 For stale components or build identity, read
 [running component versions](references/runtime-versions.md). Status reports the
 code loaded by each process/plugin, including shared bridge/viewer owners.

@@ -5,6 +5,11 @@ description: Stage readable character poses, relationships, props and background
 
 # BuildKit Director
 
+For custom mesh props, route geometry/UV/material authoring to `buildkit-mesh-studio`
+(MCP guidance path `skills/buildkit-mesh-studio/SKILL.md`). Director poses and stages
+the resulting assets; it does not edit topology. Verify an available import route
+and asset permissions instead of assuming cross-workbench transfer is automatic.
+
 Discover `rbx_director` with `rbx_list_tools`, then `rbx_enable_tools`; use the
 running installation's Director page rather than assuming a port. This is a
 composition workspace, not a Studio camera controller or a cinematic timeline.

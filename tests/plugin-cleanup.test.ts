@@ -8,6 +8,51 @@ beforeAll(async () => {
 });
 afterAll(() => state?.destroy());
 
+it('keeps toolbar controls usable if Library mounting fails and cleans up on reload', async () => {
+  const source = readFileSync(new URL('../plugin/src/120-toolbar.luau', import.meta.url), 'utf8');
+  const library = readFileSync(new URL('../plugin/src/125-library.luau', import.meta.url), 'utf8');
+  const creation = source.slice(source.indexOf('local toolbar ='), source.indexOf('local photo ='));
+  const libraryButton = library.slice(library.indexOf("\tlocal button=toolbar:CreateButton"), library.indexOf('\tlocal dock='));
+  const mount = source.slice(source.indexOf('local libraryOk,'), source.indexOf('print("[BuildKit] plugin loaded'));
+  const click = source.match(/photoButton\.Click:Connect\(function\(\) photo.Enabled = not photo.Enabled end\)/)![0];
+  const run = state.loadstring(`
+    local function signal()
+      return {Connect=function(self,fn) self.callback=fn end}
+    end
+    for _,fail in ipairs({false,true}) do
+      local buttons, warnings = {}, 0
+      local Core={RUNNING=true}
+      local game={GetService=function() return {} end}
+      local plugin={Unloading=signal()}
+      function plugin:CreateToolbar()
+        return {CreateButton=function(_,id,tooltip,icon,label)
+          assert(not buttons[id] and label and label~='')
+          local b={Click=signal(),SetActive=function(self,value) self.active=value end}
+          buttons[id]=b; return b
+        end,Destroy=function() for _,b in pairs(buttons) do b.destroyed=true end end}
+      end
+      local function warn() warnings+=1 end
+      local function print() end
+      local Library={mount=function(toolbar)
+        ${libraryButton}
+        if fail then error('Injected dock failure') end
+      end}
+      ${creation}
+      local photo={Enabled=false}
+      ${click}
+      ${mount}
+      for _,b in pairs(buttons) do assert(b.Name and b.Enabled and b.ClickableWhenViewportHidden) end
+      btn.Click.callback(); assert(not Core.RUNNING and not btn.active)
+      photoButton.Click.callback(); assert(photo.Enabled)
+      assert(warnings==(fail and 1 or 0))
+      plugin.Unloading.callback()
+      for _,b in pairs(buttons) do assert(b.destroyed) end
+    end
+    return true
+  `, 'toolbar-lifecycle', true);
+  expect(await run()).toEqual([true]);
+});
+
 it("preserves precise scene transforms and excludes Terrain before the part budget and region predicate", async () => {
   const source = readFileSync(new URL("../plugin/src/10-geometry.luau", import.meta.url), "utf8");
   const helper = source.slice(source.indexOf("local function sceneDump("), source.indexOf("local totalByNode, dumpedByNode = partCounts(parts, inst, entryByPart)"));

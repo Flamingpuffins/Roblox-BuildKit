@@ -13,13 +13,20 @@ import { WORKBENCH_TOOLS, WORKBENCH_SKILLS, guidanceForTools } from "../src/work
 
 const root = fileURLToPath(new URL("../skills/", import.meta.url));
 
-it("documents existing npm commands and every packaged skill in the README", () => {
+it("keeps human setup concise and links the complete skill and workflow guides", () => {
   const readme = readFileSync(path.join(root, '..', 'README.md'), 'utf8');
   const scripts = JSON.parse(readFileSync(path.join(root, '..', 'package.json'), 'utf8')).scripts;
-  for (const document of [readme, readFileSync(path.join(root, 'README.md'), 'utf8')]) {
+  const skillIndex = readFileSync(path.join(root, 'README.md'), 'utf8');
+  const guide = readFileSync(path.join(root, '..', 'GUIDE.md'), 'utf8');
+  expect(readme.split('\n').length).toBeLessThan(150);
+  expect(readme).toContain('(skills/README.md)');
+  expect(readme).toContain('(GUIDE.md)');
+  expect(readme).toContain('src="viewer/buildkit-hammer.png"');
+  expect(existsSync(path.join(root, '..', 'viewer/buildkit-hammer.png'))).toBe(true);
+  for (const document of [readme, skillIndex, guide]) {
     for (const [, command] of document.matchAll(/npm run ([a-z][a-z0-9:-]*)/g)) expect(scripts, command).toHaveProperty(command);
   }
-  for (const skill of Object.keys(JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8')).skills)) expect(readme).toContain(skill);
+  for (const skill of Object.keys(JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8')).skills)) expect(skillIndex).toContain(skill);
 });
 
 it("resolves every Workbench skill route to packaged guidance", async () => {
@@ -27,7 +34,7 @@ it("resolves every Workbench skill route to packaged guidance", async () => {
     expect(WORKBENCH_SKILLS[page.page]?.length, page.page).toBeGreaterThan(0);
     for (const skill of WORKBENCH_SKILLS[page.page]) {
       expect(await readGuidance(`skills/${skill}/SKILL.md`)).toContain(`name: ${skill}`);
-      expect(guidanceForTools([...page.tools])).toContain(`skills/${skill}/SKILL.md`);
+      if (page.tools.length) expect(guidanceForTools([...page.tools])).toContain(`skills/${skill}/SKILL.md`);
     }
   }
   expect(guidanceForTools(['rbx_animation'])).toEqual(['skills/buildkit-character-animation/SKILL.md']);
@@ -35,6 +42,9 @@ it("resolves every Workbench skill route to packaged guidance", async () => {
     expect(guidanceForTools([tool])).toContain(`skills/${skill}/SKILL.md`);
   }
   const entry = await readGuidance('skills/buildkit/SKILL.md');
+  const nav = readFileSync(path.join(root, '..', 'viewer/workbench-nav.js'), 'utf8');
+  const modes = [...nav.matchAll(/(?:'([^']+)'|(\w+)):\s*"mode-[^"]+"/g)].map(match => match[1] || match[2]);
+  expect(WORKBENCH_TOOLS.map(page => page.page).sort()).toEqual(modes.sort());
   expect(entry).not.toMatch(/[A-Z]:[\\/]|\/Users\/|\/home\//);
 });
 
@@ -42,6 +52,8 @@ it("routes file and MCP authoring to the same packaged guidance and rejects outs
   const index = await readGuidance();
   expect(index).toContain("before writing");
   expect(index).toContain("Feature coverage");
+  expect(index).not.toContain('## Install');
+  expect(await readGuidance('skills/README.md')).toContain('## Install');
   for (const folder of readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())) {
     const relative = `${folder.name}/SKILL.md`;
     expect(await readGuidance(`skills/${relative}`)).toBe(readFileSync(path.join(root, relative), "utf8"));
