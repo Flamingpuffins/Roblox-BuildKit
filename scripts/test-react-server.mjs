@@ -96,10 +96,36 @@ return {controls={title="Browser preview"},story=function(props) return React.cr
   assert.equal(await frame.$eval('#inspector-size',el=>el.value),'180,90');await page.keyboard.press('Tab');
   try { await frame.waitForFunction(async()=>{const s=await(await fetch('/ui/state')).json();const walk=n=>n?.id==='panel'?n:(n?.children||[]).map(walk).find(Boolean);return walk(s.snapshot?.document?.root)?.size==='180,90';}); }
   catch(error){console.log('HUD size edit diagnostic',await frame.evaluate(async()=>({input:document.querySelector('#inspector-size')?.value,error:document.querySelector('#inspector-errors')?.textContent,status:document.querySelector('#status-message')?.textContent,state:await(await fetch('/ui/state')).json()})));throw error;}
-  await page.click('#close-hud-builder');await page.click('#preview-hud');
-  await page.waitForFunction(()=>window.__reactPreview?.ready&&window.__reactPreview.source==='hud',{timeout:25000});
+  await page.click('#close-hud-builder');
+  // Hold a workspace poll until the new HUD is ready: a late response must not replace it.
+  const oldPreview=await (await fetch(base+'/react/state')).text();
+  await page.evaluate(()=>[...document.querySelectorAll('.dock-stack[data-slot="left"] .dock-tab')].find(button=>button.textContent==='Stories').click());
+  await page.click('#reload');
+  await page.waitForFunction(revision=>window.__reactPreview?.ready&&window.__reactPreview.revision===revision,{timeout:25000},JSON.parse(oldPreview).revision);
+  await page.evaluate(()=>[...document.querySelectorAll('.dock-stack[data-slot="left"] .dock-tab')].find(button=>button.textContent==='HUD builder').click());
+  await page.evaluate(oldPreview=>{
+   const fetch=window.fetch;
+   window.fetch=async(...args)=>{
+    if(new URL(args[0],location.href).pathname!=='/react/state')return fetch(...args);
+    window.fetch=fetch;
+    await fetch(...args);
+    await new Promise(resolve=>{window.__releaseOldPoll=resolve;});
+    return new Response(oldPreview,{headers:{'content-type':'application/json'}});
+   };
+  },oldPreview);
+  await page.$eval('#auto',el=>{el.checked=true;});
+  await page.waitForFunction(()=>typeof window.__releaseOldPoll==='function');
+  await page.$eval('#auto',el=>{el.checked=false;});
+  await page.click('#preview-hud');
+  try { await page.waitForFunction(()=>window.__reactPreview?.ready&&window.__reactPreview.source==='hud',{timeout:25000}); }
+  catch(error){console.log('HUD selection diagnostic',await page.evaluate(()=>({report:window.__reactPreview,error:document.querySelector('#error')?.textContent,canvas:document.querySelector('#canvas')?.textContent})));throw error;}
   assert.ok(!(await page.evaluate(()=>window.__reactPreview)).error);
-  assert.ok(await page.$eval('#canvas',el=>el.textContent.includes('Ready')));
+  const hudReady=await page.evaluate(()=>({report:window.__reactPreview,text:document.querySelector('#canvas')?.textContent,html:document.querySelector('#canvas')?.innerHTML}));
+  assert.ok(hudReady.text.includes('Ready'),JSON.stringify(hudReady));
+  await page.evaluate(()=>window.__releaseOldPoll());
+  await page.evaluate(async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
+  assert.deepEqual(await page.evaluate(()=>window.__reactPreview),hudReady.report,'Late workspace poll must preserve the ready HUD');
+  assert.equal(await page.$eval('#canvas',el=>el.textContent),hudReady.text);
   const clickTarget=await page.$eval('#canvas button',el=>{const r=el.getBoundingClientRect();return {button:el.outerHTML,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML,clickable:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
   assert.equal(clickTarget.clickable,true,'Docked panels must not cover the story renderer');
   await mkdir(path.join(repo,'output','playwright'),{recursive:true});await page.screenshot({path:path.join(repo,'output','playwright','hud-react-story.png')});

@@ -133,7 +133,7 @@ function load(data){
  timer=setTimeout(()=>{worker?.terminate();fail('Luau worker failed to initialize within 12 seconds');},12000);
 }
 async function update(args){try{load(await api('select',{expectedRevision:snapshot?.revision,...args}));}catch(error){fail(error);}}
-async function refresh(force=false){if(busy)return;busy=true;try{const response=await fetch('/react/state'+(!force&&snapshot?'?revision='+encodeURIComponent(snapshot.revision):''));const data=await response.json();if(!response.ok)throw Error(data.error);if(!data.unchanged&&(force||data.revision!==snapshot?.revision))load(data);}catch(error){fail(error);}finally{busy=false;}}
+async function refresh(force=false){if(busy)return;busy=true;const epoch=renderEpoch;try{const response=await fetch('/react/state'+(!force&&snapshot?'?revision='+encodeURIComponent(snapshot.revision):''));const data=await response.json();if(epoch!==renderEpoch)return;if(!response.ok)throw Error(data.error);if(!data.unchanged&&(force||data.revision!==snapshot?.revision))load(data);}catch(error){if(epoch===renderEpoch)fail(error);}finally{busy=false;}}
 $('connect').addEventListener('submit',event=>{event.preventDefault();update({root:$('root').value});});
 $('stories').addEventListener('change',()=>update({story:$('stories').value,controls:{}}));
 $('reload').addEventListener('click',()=>refresh(true));

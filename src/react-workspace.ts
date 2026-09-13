@@ -77,10 +77,12 @@ export class ReactWorkspace {
   private source: "workspace" | "hud" = "workspace";
   constructor(private readonly viewerUrl: string, private readonly readHud?: () => HudSnapshot, private readonly library?: UiLibraryStore) {}
   async state() {
-    const hud = this.source === "hud" ? this.readHud?.() : undefined;
-    if (this.source === "hud" && !hud) throw new Error("HUD builder is unavailable");
-    const bundle = hud ? hudReactBundle(hud) : this.root ? await readReactBundle(this.root) : null;
-    return { revision: `${this.sequence}:${bundle?.revision ?? "none"}`, bundle, source: this.source, hudRevision: hud?.revision, story: hud ? bundle!.stories[0] : this.story, controls: this.controls, hudLayout: hudLayout({ width: 1100, height: 720, ignoreInset: hud?.document?.root.ignoreInset }) };
+    // Selection can change while workspace files are read; never mix two selections.
+    const { source, root, story, controls, sequence } = this;
+    const hud = source === "hud" ? this.readHud?.() : undefined;
+    if (source === "hud" && !hud) throw new Error("HUD builder is unavailable");
+    const bundle = hud ? hudReactBundle(hud) : root ? await readReactBundle(root) : null;
+    return { revision: `${sequence}:${bundle?.revision ?? "none"}`, bundle, source, hudRevision: hud?.revision, story: hud ? bundle!.stories[0] : story, controls, hudLayout: hudLayout({ width: 1100, height: 720, ignoreInset: hud?.document?.root.ignoreInset }) };
   }
   action(args: { root?: string; story?: string; source?: "workspace" | "hud"; controls?: Record<string, string | number | boolean>; expectedRevision?: string; action: "state" | "select" | "render" | "librarySave" | "libraryLoad" | "libraryList"; id?: string; name?: string; category?: string; bucket?: "my" | "ai"; width?: number; height?: number; device?: "pc" | "mobile" | "console"; avoidDefaultHud?: boolean }): Promise<any> {
     if (this.closed) return Promise.reject(new Error("React workspace is closed"));

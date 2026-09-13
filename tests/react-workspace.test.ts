@@ -49,6 +49,20 @@ it("previews the shared HUD as a revision-bound React story without requiring so
 });
 
 describe("React workspace", () => {
+  it("keeps an in-flight workspace read consistent when selection switches to HUD", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "react-selection-race-"));
+    const document: UiDocument = { version: 1, id: "race-hud", name: "HUD", root: { id: "label", type: "label", text: "Ready" }, initialState: {}, interactions: [], bindings: [], images: [] };
+    const service = new ReactWorkspace("http://localhost:1/react.html", () => ({ revision: 1, document }));
+    try {
+      await mkdir(path.join(root, "StarterPlayerScripts"));
+      await writeFile(path.join(root, "StarterPlayerScripts", "Old.story.luau"), "return {}");
+      const selected = await service.action({ action: "select", root, controls: { title: "Old" } });
+      const pending = service.state();
+      const hud = await service.action({ action: "select", source: "hud" });
+      expect(hud.source).toBe("hud");
+      expect(await pending).toEqual(selected);
+    } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
+  });
   it("rejects queued and future work when closed", async () => {
     const service = new ReactWorkspace("http://localhost:1/react.html");
     const pending = service.action({ action: "state" });
